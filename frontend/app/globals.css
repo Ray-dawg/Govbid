@@ -1,0 +1,194 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* GovBid AI — Precision Monochrome Design System */
+:root {
+  /* Light mode - inverted ink scale */
+  --ink00: #f4f6f8;
+  --ink05: #e8ecf1;
+  --ink10: #cdd5e0;
+  --ink15: #a8b5c8;
+  --ink20: #8896ab;
+  --ink30: #64748b;
+  --ink40: #475569;
+  --ink50: #343d4e;
+  --ink60: #272e3b;
+  --ink70: #1d222d;
+  --ink80: #171b24;
+  --ink90: #12151c;
+  --ink95: #0d0f14;
+  --ink100: #08090c;
+  --accent: #2b7de9;
+  --ok: #16a87a;
+  --warn: #dc4443;
+  
+  /* Semantic mappings */
+  --background: var(--ink00);
+  --foreground: var(--ink100);
+  --card: #ffffff;
+  --card-foreground: var(--ink100);
+  --popover: #ffffff;
+  --popover-foreground: var(--ink100);
+  --primary: var(--accent);
+  --primary-foreground: #ffffff;
+  --secondary: var(--ink10);
+  --secondary-foreground: var(--ink100);
+  --muted: var(--ink05);
+  --muted-foreground: var(--ink50);
+  --border: var(--ink15);
+  --input: var(--ink15);
+  --ring: var(--accent);
+  --destructive: var(--warn);
+  --destructive-foreground: #ffffff;
+  --radius: 8px;
+  
+  /* Sidebar */
+  --sidebar: var(--ink05);
+  --sidebar-foreground: var(--ink100);
+  --sidebar-border: var(--ink15);
+}
+
+.dark {
+  /* Dark mode - original ink scale */
+  --ink00: #08090c;
+  --ink05: #0d0f14;
+  --ink10: #12151c;
+  --ink15: #171b24;
+  --ink20: #1d222d;
+  --ink30: #272e3b;
+  --ink40: #343d4e;
+  --ink50: #475569;
+  --ink60: #64748b;
+  --ink70: #8896ab;
+  --ink80: #a8b5c8;
+  --ink90: #cdd5e0;
+  --ink95: #e8ecf1;
+  --ink100: #f4f6f8;
+  --accent: #3b9eff;
+  --ok: #2dd4a0;
+  --warn: #ef6461;
+  
+  /* Semantic mappings */
+  --background: var(--ink00);
+  --foreground: var(--ink100);
+  --card: var(--ink10);
+  --card-foreground: var(--ink100);
+  --popover: var(--ink10);
+  --popover-foreground: var(--ink100);
+  --primary: var(--accent);
+  --primary-foreground: #ffffff;
+  --secondary: var(--ink20);
+  --secondary-foreground: var(--ink100);
+  --muted: var(--ink15);
+  --muted-foreground: var(--ink60);
+  --border: var(--ink15);
+  --input: var(--ink20);
+  --ring: var(--accent);
+  --destructive: var(--warn);
+  --destructive-foreground: #ffffff;
+  
+  /* Sidebar */
+  --sidebar: var(--ink05);
+  --sidebar-foreground: var(--ink100);
+  --sidebar-border: var(--ink15);
+}
+
+@theme inline {
+  --font-sans: 'Outfit', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', monospace;
+  
+  --color-ink00: var(--ink00);
+  --color-ink05: var(--ink05);
+  --color-ink10: var(--ink10);
+  --color-ink15: var(--ink15);
+  --color-ink20: var(--ink20);
+  --color-ink30: var(--ink30);
+  --color-ink40: var(--ink40);
+  --color-ink50: var(--ink50);
+  --color-ink60: var(--ink60);
+  --color-ink70: var(--ink70);
+  --color-ink80: var(--ink80);
+  --color-ink90: var(--ink90);
+  --color-ink95: var(--ink95);
+  --color-ink100: var(--ink100);
+  --color-accent: var(--accent);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--ink05);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ink30);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink40);
+}
+
+.dark ::-webkit-scrollbar-track {
+  background: var(--ink05);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: var(--ink30);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: var(--ink40);
+}
+
+/* Kanban drag styles */
+.dragging {
+  opacity: 0.5;
+}
+
+.drag-over {
+  background: var(--ink20);
+}

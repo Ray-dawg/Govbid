@@ -1,0 +1,115 @@
+"""
+ComplianceAgent — validates proposal compliance against RFP requirements.
+
+Parses Claude's structured output into a ``ComplianceResult`` and, when
+findings exist, triggers a HITL approval gate so a human reviewer can
+sign off before the bid advances.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+from govbid.agents.base import BaseAgent
+from govbid.models.enums import AgentStatus
+from govbid.models.schemas import ComplianceFinding, ComplianceResult
+from govbid.tools import (
+    EMBED_EXECUTORS,
+    EMBED_TOOLS,
+    SUPABASE_EXECUTORS,
+    SUPABASE_TOOLS,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ComplianceAgent(BaseAgent):
+    """Validates compliance and gates on HITL approval when findings exist."""
+
+    def __init__(self) -> None:
+        tools = SUPABASE_TOOLS + EMBED_TOOLS
+        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS}
+        super().__init__(name="compliance", tools=tools, executor_map=executors)
+
+    # ------------------------------------------------------------------
+    # Overridden run — parse into ComplianceResult + HITL gate
+    # ------------------------------------------------------------------
+
+    async def run(self, rfp_id: str, context: dict[str, Any]) -> ComplianceResult:
+        """Run compliance check and convert output to ComplianceResult."""
+        # Delegate the agentic loop to BaseAgent
+        base_result = await super().run(rfp_id, context)
+
+        # Parse the structured JSON from Claude's text output
+        findings: list[ComplianceFinding] = []
+        passed = True
+        mandatory_met = 0
+        mandatory_total = 0
+
+        try:
+            raw = json.loads(base_result.output or "{}")
+            mandatory_met = raw.get("mandatory_met", 0)
+            mandatory_total = raw.get("mandatory_total", 0)
+            passed = raw.get("passed", mandatory_met == mandatory_total)
+
+            for f in raw.get("findings", []):
+                findings.append(ComplianceFinding(**f))
+        except (json.JSONDecodeError, TypeError):
+            logger.warning(
+                "[compliance] Could not parse structured output for rfp_id=%s; "
+                "treating raw text as summary",
+                rfp_id,
+            )
+
+        requires_approval = len(findings) > 0
+        status = (
+            AgentStatus.AWAITING_APPROVAL
+            if requires_approval
+            else AgentStatus(base_result.status)
+        )
+
+        result = ComplianceResult(
+            agent_name=self.name,
+            rfp_id=rfp_id,
+            status=status,
+            summary=base_result.output or "",
+            passed=passed,
+            mandatory_met=mandatory_met,
+            mandatory_total=mandatory_total,
+            findings=findings,
+            requires_approval=requires_approval,
+            tokens_used=base_result.tokens_used,
+        )
+
+        # If there are findings, request human approval via the HITL manager
+        if requires_approval:
+            try:
+                from govbid.orchestrator.hitl import HITLManager
+
+                hitl = HITLManager()
+                approval_id = await hitl.request_approval(
+                    rfp_id=rfp_id,
+                    checkpoint_type="compliance_review",
+                    agent_name=self.name,
+                    data={
+                        "passed": passed,
+                        "mandatory_met": mandatory_met,
+                        "mandatory_total": mandatory_total,
+                        "findings": [f.model_dump() for f in findings],
+                    },
+                )
+                logger.info(
+                    "[compliance] HITL approval requested: %s for rfp_id=%s",
+                    approval_id,
+                    rfp_id,
+                )
+            except Exception:
+                logger.exception(
+                    "[compliance] Failed to request HITL approval for rfp_id=%s",
+                    rfp_id,
+                )
+
+        return result
