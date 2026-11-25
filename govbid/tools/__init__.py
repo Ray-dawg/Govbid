@@ -1,37 +1,13 @@
-"""Tool schemas and executors for GovBid AI agent system.
+"""Agent tools.
 
-Each tool module exports:
-- *_TOOLS: list of Anthropic tool-use JSON schemas
-- *_EXECUTORS: dict mapping tool name -> async executor function
+* ``govbid.tools.framework``  typed ``Tool`` / ``RunContext`` and the error contract
+* ``govbid.tools.catalog``    every tool that exists (narrow, typed, bound to the run)
+* ``govbid.tools.registry``   which agent gets which tools (``AGENT_TOOLS``)
+
+The ``*_tools`` modules (``pdf_tools``, ``embed_tools``, ``pricing_tools``, ``assembly_tools``)
+are lower-level helpers that the catalog wraps; agents are never given them directly.
 """
 
-from govbid.tools.assembly_tools import ASSEMBLY_EXECUTORS, ASSEMBLY_TOOLS
-from govbid.tools.db_tools import DB_EXECUTORS, DB_TOOLS
-from govbid.tools.embed_tools import EMBED_EXECUTORS, EMBED_TOOLS
-from govbid.tools.pdf_tools import PDF_EXECUTORS, PDF_TOOLS
-from govbid.tools.pricing_tools import PRICING_EXECUTORS, PRICING_TOOLS
+from govbid.tools.registry import AGENT_TOOLS, build_toolset, tools_for
 
-# Master registry of all available tools
-ALL_TOOLS: list[dict] = PDF_TOOLS + EMBED_TOOLS + DB_TOOLS + PRICING_TOOLS + ASSEMBLY_TOOLS
-ALL_EXECUTORS: dict = {
-    **PDF_EXECUTORS,
-    **EMBED_EXECUTORS,
-    **DB_EXECUTORS,
-    **PRICING_EXECUTORS,
-    **ASSEMBLY_EXECUTORS,
-}
-
-__all__ = [
-    "ALL_TOOLS",
-    "ALL_EXECUTORS",
-    "PDF_TOOLS",
-    "PDF_EXECUTORS",
-    "EMBED_TOOLS",
-    "EMBED_EXECUTORS",
-    "DB_TOOLS",
-    "DB_EXECUTORS",
-    "PRICING_TOOLS",
-    "PRICING_EXECUTORS",
-    "ASSEMBLY_TOOLS",
-    "ASSEMBLY_EXECUTORS",
-]
+__all__ = ["AGENT_TOOLS", "build_toolset", "tools_for"]

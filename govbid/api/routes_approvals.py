@@ -1,13 +1,21 @@
-"""Approval queue endpoints."""
+"""Approval queue endpoints.
+
+The decider is ALWAYS the authenticated user (never a field in the request body). Approving
+requires the ``artifact_hash`` the reviewer saw: the approval authorises that exact artifact
+version and nothing else. Rejecting requires written feedback, which is attached to the bid
+when it is returned to the prior stage.
+"""
 
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
+from govbid.api.deps import require_user
+from govbid.auth.service import Principal
+from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import approvals as approvals_repo
 from govbid.repo.errors import Conflict, NotFound
 
@@ -15,36 +23,58 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-class ApprovalDecision(BaseModel):
-    decided_by: Optional[str] = Field(default=None, max_length=200)
-    notes: Optional[str] = Field(default=None, max_length=5000)
+class ApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_hash: str = Field(min_length=64, max_length=64, description="Hash shown with the approval")
+    notes: str | None = Field(default=None, max_length=5000)
+
+
+class RejectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    notes: str = Field(min_length=1, max_length=5000, description="Feedback returned with the bid")
 
 
 @router.get("/approvals")
 async def list_approvals():
-    """Pending approvals, oldest first."""
+    """Pending approvals, oldest first (each carries the ``artifact_hash`` to approve)."""
     rows = await approvals_repo.list_pending()
     return {"approvals": rows, "count": len(rows)}
 
 
-async def _decide(approval_id: str, status: str, body: ApprovalDecision | None):
-    body = body or ApprovalDecision()
+async def _decide(approval_id: str, principal: Principal, **kwargs):
     try:
-        row = await approvals_repo.decide(
-            approval_id, status=status, decided_by=body.decided_by, notes=body.notes
-        )
+        row = await approvals_repo.decide(approval_id, decided_by=principal.email, **kwargs)
     except NotFound:
         raise HTTPException(status_code=404, detail="Approval item not found") from None
     except Conflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    return {"id": str(row["id"]), "status": row["status"]}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    # Apply right away so the operator sees the effect; the scheduler also applies on a timer.
+    # Applying is idempotent and transactional, and a failure leaves the decision intact.
+    applied = None
+    try:
+        while (outcome := await HITLManager().apply_next_approved()) is not None:
+            if outcome["approval_id"] == str(row["id"]):
+                applied = outcome
+    except Exception:
+        logger.exception("could not apply approval %s yet; it will be retried", row["id"])
+    return {"id": str(row["id"]), "status": row["status"], "applied": applied}
 
 
 @router.post("/approvals/{approval_id}/approve")
-async def approve_item(approval_id: str, body: ApprovalDecision | None = None):
-    return await _decide(approval_id, "approved", body)
+async def approve_item(
+    approval_id: str, body: ApproveBody, principal: Principal = Depends(require_user)
+):
+    return await _decide(
+        approval_id, principal, status="approved", notes=body.notes, artifact_hash=body.artifact_hash
+    )
 
 
 @router.post("/approvals/{approval_id}/reject")
-async def reject_item(approval_id: str, body: ApprovalDecision | None = None):
-    return await _decide(approval_id, "rejected", body)
+async def reject_item(
+    approval_id: str, body: RejectBody, principal: Principal = Depends(require_user)
+):
+    return await _decide(approval_id, principal, status="rejected", notes=body.notes)

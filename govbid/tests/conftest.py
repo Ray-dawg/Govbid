@@ -136,10 +136,20 @@ def db_dsn(admin_dsn: str, db_name: str, monkeypatch: pytest.MonkeyPatch) -> str
 
 
 @pytest_asyncio.fixture
-async def db(db_dsn: str) -> AsyncIterator[Database]:
-    """A fresh, fully migrated database for this test, installed as the process-wide db."""
+async def db(db_dsn: str, request: pytest.FixtureRequest) -> AsyncIterator[Database]:
+    """A fresh, fully migrated database for this test, installed as the process-wide db.
+
+    The shipped defaults are deliberately restrictive (budgets 0: nothing may spend). Tests get
+    generous budgets so agents can run; mark a test ``@pytest.mark.default_controls`` to keep the
+    shipped defaults (used by the tests that prove them).
+    """
     database = await Database.connect(db_dsn, min_size=1, max_size=5)
     govbid_db.set_db(database)
+    if request.node.get_closest_marker("default_controls") is None:
+        await database.execute(
+            "UPDATE system_controls SET daily_token_budget = 10000000, "
+            "per_bid_token_budget = 10000000, updated_by = 'test-fixture'"
+        )
     try:
         yield database
     finally:
@@ -147,15 +157,50 @@ async def db(db_dsn: str) -> AsyncIterator[Database]:
         await database.close()
 
 
-@pytest_asyncio.fixture
-async def client(db: Database) -> AsyncIterator[httpx.AsyncClient]:
-    """In-process HTTP client for the real FastAPI app, on the real per-test database."""
+ADMIN_EMAIL = "operator@example.test"
+ADMIN_PASSWORD = "correct horse battery staple 42"
+
+
+def make_app():
     from govbid.main import create_app
 
-    app = create_app()
-    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    return create_app()
+
+
+@pytest_asyncio.fixture
+async def anon_client(db: Database) -> AsyncIterator[httpx.AsyncClient]:
+    """In-process HTTP client for the real FastAPI app, with NO credentials."""
+    transport = httpx.ASGITransport(app=make_app(), raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+
+@pytest_asyncio.fixture
+async def client(db: Database) -> AsyncIterator[httpx.AsyncClient]:
+    """In-process client already logged in as the test administrator (real login, real session)."""
+    from govbid.auth import service
+
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="admin", db=db)
+    transport = httpx.ASGITransport(app=make_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD})
+        assert r.status_code == 200, r.text
+        c.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
+        yield c
+
+
+async def force_stage(db: Database, rfp_id: Any, stage: str) -> None:
+    """Test SETUP only: put a bid in ``stage`` bypassing the stage guard.
+
+    Production code cannot do this (the guard is a database trigger); tests that need a bid
+    to start in a later stage use this instead of walking it through real approvals.
+    """
+    async with db.transaction() as conn:
+        await conn.execute("ALTER TABLE bid_state DISABLE TRIGGER trg_bid_state_guard_stage")
+        await conn.execute(
+            "UPDATE bid_state SET current_stage = %s WHERE rfp_id = %s", (stage, rfp_id)
+        )
+        await conn.execute("ALTER TABLE bid_state ENABLE TRIGGER trg_bid_state_guard_stage")
 
 
 def conninfo_dbname(dsn: str) -> str:

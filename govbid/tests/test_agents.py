@@ -21,6 +21,7 @@ from govbid.config import ConfigError
 from govbid.db import Database
 from govbid.models.enums import AgentStatus
 from govbid.repo import approvals
+from govbid.tools.framework import ToolExecutionError, ToolInputError
 
 from .conftest import FakeAnthropic, make_bid, text_message, tool_use_message
 
@@ -121,16 +122,32 @@ async def test_unknown_tool_is_reported_to_the_model(llm_env, db: Database):
     assert result.status == AgentStatus.SUCCESS and "not available" in sent
 
 
-async def test_tool_exception_is_reported_to_the_model_not_swallowed_silently(
-    llm_env, db: Database
-):
+async def test_infrastructure_failure_in_a_tool_aborts_the_run(llm_env, db: Database):
+    """Fail closed: a failed read/write is never shown to the model as something to work around."""
+
     async def broken(_: dict) -> dict:
         raise RuntimeError("DB down")
 
-    agent = agent_with([tool_use_message("t"), text_message("recovered")], {"t": broken})
+    agent = agent_with([tool_use_message("t"), text_message("carrying on regardless")], {"t": broken})
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.ERROR and "DB down" in " ".join(result.errors)
+    assert len(agent.client.messages.calls) == 1  # no second model call after the failure
+    row = await db.fetch_one(
+        "SELECT detail FROM audit_log WHERE event_type = 'tool_call' AND detail->>'phase' = 'failed'"
+    )
+    assert "DB down" in row["detail"]["error"]
+
+
+async def test_invalid_tool_input_is_reported_back_so_the_model_can_correct_it(
+    llm_env, db: Database
+):
+    async def picky(_: dict) -> dict:
+        raise ToolInputError("limit must be <= 50")
+
+    agent = agent_with([tool_use_message("t"), text_message("fixed it")], {"t": picky})
     result = await agent.run("", {})
     sent = agent.client.messages.calls[1]["messages"][-1]["content"][0]["content"]
-    assert result.output == "recovered" and "DB down" in sent
+    assert result.status == AgentStatus.SUCCESS and "limit must be <= 50" in sent
 
 
 async def test_transient_api_errors_are_retried(llm_env, db: Database):
@@ -181,26 +198,30 @@ async def test_loop_stops_at_the_iteration_ceiling(llm_env, db: Database):
     assert len(calls) == 10
 
 
-# Known defects, specified now and fixed in Phase 1 ("fail-closed parsers"). strict=True makes
-# the suite fail the moment one is fixed, forcing this marker to be removed.
+# Phase 1 closed the two known defects that used to be strict xfails here.
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 1: hitting the iteration ceiling must be an error")
 async def test_iteration_ceiling_is_an_error(llm_env, db: Database):
     async def t(_: dict) -> dict:
         return {}
 
     agent = agent_with([tool_use_message("t", tool_id=f"id{i}") for i in range(30)], {"t": t})
-    assert (await agent.run("", {})).status == AgentStatus.ERROR
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.ERROR and "ceiling" in " ".join(result.errors)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Phase 1: a truncated (max_tokens) response must be an error"
-)
 async def test_truncated_response_is_an_error(llm_env, db: Database):
     msg = text_message("half a sentence and")
     msg.stop_reason = "max_tokens"
     assert (await agent_with([msg]).run("", {})).status == AgentStatus.ERROR
+
+
+@pytest.mark.parametrize("reason", ["refusal", "pause_turn", "max_tokens", None, "banana"])
+async def test_any_abnormal_stop_reason_is_an_error(llm_env, db: Database, reason):
+    msg = text_message("some text")
+    msg.stop_reason = reason
+    result = await agent_with([msg]).run("", {})
+    assert result.status == AgentStatus.ERROR and "stop_reason" in " ".join(result.errors)
 
 
 def test_build_input_formats_context(llm_env):
@@ -214,7 +235,7 @@ def test_build_input_formats_context(llm_env):
 
 def test_ingestion_agent_tool_sets(llm_env):
     names = set(IngestionAgent().executor_map)
-    assert {"pdf_extract", "pdf_chunk", "embed_text", "supabase_query"} <= names
+    assert {"pdf_extract", "pdf_chunk", "embed_text", "find_rfp_by_solicitation"} <= names
 
 
 def test_ingestion_input_includes_pdf_or_url(llm_env):
@@ -230,98 +251,128 @@ def test_copilot_input_formats_history_and_message(llm_env):
     assert "[user]: hi" in out and "User message: status?" in out and "Active RFP ID: r1" in out
 
 
-QUAL_JSON = {"go_decision": True, "score": 78.5, "risk_flags": ["tight"], "rationale": "fits"}
+QUAL = {"go_decision": True, "score": 78.5, "risk_flags": ["tight"], "rationale": "fits"}
 
 
-async def test_qualification_parses_verdict_and_requests_the_gate(llm_env, db: Database):
+async def test_qualification_result_comes_only_from_submit_result(llm_env, db: Database):
     bid = await make_bid(db)
-    reply = "```json\n" + json.dumps(QUAL_JSON) + "\n```"
-    agent = agent_with([text_message(reply)], cls=QualificationAgent)
+    agent = agent_with([tool_use_message("submit_result", QUAL)], cls=QualificationAgent)
     result = await agent.run(str(bid["id"]), {})
-    assert result.go_decision is True and result.score == 78.5
-    assert result.status == AgentStatus.AWAITING_APPROVAL
-    [row] = await approvals.list_pending(db=db)
-    assert (row["checkpoint_type"], row["stage_from"], row["stage_to"]) == (
-        "qualification",
-        "discovered",
-        "qualified",
+    assert result.status == AgentStatus.SUCCESS
+    assert result.go_decision is True and result.score == 78.5 and result.risk_flags == ["tight"]
+    assert len(agent.client.messages.calls) == 1  # accepted -> the run is over
+    assert "submit_result" in {t["name"] for t in agent.client.messages.calls[0]["tools"]}
+    # agents no longer touch approvals; the orchestrator requests the gate from this result
+    assert await approvals.list_pending(db=db) == []
+
+
+async def test_invalid_submission_is_sent_back_for_correction_then_accepted(llm_env, db: Database):
+    bad = {**QUAL, "score": 180}
+    agent = agent_with(
+        [tool_use_message("submit_result", bad), tool_use_message("submit_result", QUAL, tool_id="b")],
+        cls=QualificationAgent,
     )
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.SUCCESS and result.score == 78.5
+    first_reply = agent.client.messages.calls[1]["messages"][2]["content"][0]["content"]
+    assert "submit_result rejected" in first_reply and "score" in first_reply
 
 
-async def test_unparseable_qualification_is_no_go_and_still_needs_a_human(llm_env, db: Database):
+async def test_unparseable_qualification_is_an_error_not_a_no_go(llm_env, db: Database):
+    """Fail closed: prose, malformed or absent structured output stops the run. It is neither
+    converted into a 'no-go' nor queued for approval."""
     bid = await make_bid(db)
     result = await agent_with([text_message("I think maybe?")], cls=QualificationAgent).run(
         str(bid["id"]), {}
     )
-    assert result.go_decision is False and result.score == 0
-    assert result.status == AgentStatus.AWAITING_APPROVAL
-
-
-async def test_qualification_fails_closed_when_the_approval_cannot_be_recorded(
-    llm_env, db: Database
-):
-    reply = "```json\n" + json.dumps(QUAL_JSON) + "\n```"
-    agent = agent_with([text_message(reply)], cls=QualificationAgent)
-    result = await agent.run("not-a-real-bid-id", {})  # approval insert is impossible
-    assert result.status == AgentStatus.ERROR
-    assert "could not record approval" in " ".join(result.errors)
-
-
-async def test_compliance_with_findings_requests_the_gate(llm_env, db: Database):
-    bid = await make_bid(db)
-    verdict = {
-        "passed": False,
-        "mandatory_met": 3,
-        "mandatory_total": 4,
-        "findings": [{"requirement_id": "M4", "status": "not_met", "notes": "missing"}],
-    }
-    result = await agent_with([text_message(json.dumps(verdict))], cls=ComplianceAgent).run(
-        str(bid["id"]), {}
-    )
-    assert result.passed is False and len(result.findings) == 1
-    assert result.status == AgentStatus.AWAITING_APPROVAL
-    [row] = await approvals.list_pending(db=db)
-    assert (row["checkpoint_type"], row["stage_to"]) == ("compliance", "review")
-
-
-async def test_compliance_without_findings_does_not_request_approval(llm_env, db: Database):
-    bid = await make_bid(db)
-    verdict = {"passed": True, "mandatory_met": 4, "mandatory_total": 4, "findings": []}
-    result = await agent_with([text_message(json.dumps(verdict))], cls=ComplianceAgent).run(
-        str(bid["id"]), {}
-    )
-    assert result.status == AgentStatus.SUCCESS and result.passed is True
+    assert result.status == AgentStatus.ERROR and "submit_result" in " ".join(result.errors)
     assert await approvals.list_pending(db=db) == []
 
 
-# Phase 1 items, specified now.
+async def test_qualification_prose_json_is_not_accepted(llm_env, db: Database):
+    reply = "```json\n" + json.dumps(QUAL) + "\n```"
+    result = await agent_with([text_message(reply)], cls=QualificationAgent).run("", {})
+    assert result.status == AgentStatus.ERROR
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 1: unparseable compliance output must fail closed")
+async def test_injection_or_missing_facts_can_never_yield_a_go(llm_env, db: Database):
+    for flag in ({"injection_suspected": True}, {"needs_input": ["clearance level"]}):
+        result = await agent_with(
+            [tool_use_message("submit_result", {**QUAL, **flag})], cls=QualificationAgent
+        ).run("", {})
+        assert result.status == AgentStatus.SUCCESS and result.go_decision is False
+
+
+COMPLIANCE_OK = {"mandatory_met": 4, "mandatory_total": 4, "findings": [], "summary": "all met"}
+
+
+async def test_compliance_pass_is_derived_from_validated_fields(llm_env, db: Database):
+    bid = await make_bid(db)
+    result = await agent_with(
+        [tool_use_message("submit_result", COMPLIANCE_OK)], cls=ComplianceAgent
+    ).run(str(bid["id"]), {})
+    assert result.status == AgentStatus.SUCCESS and result.passed is True
+    assert result.data["passed"] is True and result.mandatory_total == 4
+
+
+async def test_compliance_with_open_findings_cannot_pass(llm_env, db: Database):
+    report = {
+        "mandatory_met": 3,
+        "mandatory_total": 4,
+        "findings": [{"requirement_id": "M4", "status": "not_met", "notes": "missing"}],
+        "summary": "gap",
+    }
+    result = await agent_with(
+        [tool_use_message("submit_result", report)], cls=ComplianceAgent
+    ).run("", {})
+    assert result.passed is False and len(result.findings) == 1
+
+
+@pytest.mark.parametrize(
+    "tweak",
+    [
+        {"mandatory_total": 0, "mandatory_met": 0},  # nothing to be compliant with is not a pass
+        {"needs_input": ["insurance certificate"]},
+        {"injection_suspected": True},
+        {"findings": [{"requirement_id": "M1", "status": "partial"}]},
+    ],
+)
+async def test_compliance_never_passes_on_weak_evidence(llm_env, db: Database, tweak):
+    result = await agent_with(
+        [tool_use_message("submit_result", {**COMPLIANCE_OK, **tweak})], cls=ComplianceAgent
+    ).run("", {})
+    assert result.status == AgentStatus.SUCCESS and result.passed is False
+
+
+async def test_inconsistent_compliance_numbers_are_rejected(llm_env, db: Database):
+    bad = {**COMPLIANCE_OK, "mandatory_met": 9}
+    agent = agent_with(
+        [tool_use_message("submit_result", bad), text_message("giving up")], cls=ComplianceAgent
+    )
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.ERROR and result.passed is False
+
+
 async def test_prose_wrapped_compliance_json_must_not_pass(llm_env, db: Database):
+    """Was a strict xfail (compliance failed OPEN on prose-wrapped JSON). Now an error."""
     bid = await make_bid(db)
     reply = 'Here is my review:\n{"passed": false, "findings": [{"requirement_id": "M1", "status": "not_met"}]}'
     result = await agent_with([text_message(reply)], cls=ComplianceAgent).run(str(bid["id"]), {})
-    assert result.passed is not True
+    assert result.passed is not True and result.status == AgentStatus.ERROR
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 1: the copilot must be read-only in code")
+async def test_unparseable_compliance_output_is_an_error_not_a_pass(llm_env, db: Database):
+    for reply in ("Looks fine to me!", "{}", '{"passed": true}', "[]"):
+        result = await agent_with([text_message(reply)], cls=ComplianceAgent).run("", {})
+        assert result.status == AgentStatus.ERROR and result.passed is False, reply
+
+
 def test_copilot_has_no_write_tools(llm_env):
-    assert set(CopilotAgent().executor_map) <= {"supabase_query", "embed_search", "embed_text"}
+    """Was a strict xfail. The copilot is read-only IN CODE: every tool it holds is a read tool."""
+    from govbid.tools.catalog import CATALOG
 
-
-def test_agents_cannot_reach_protected_tables_through_their_tools(llm_env):
-    """Interim guard until Phase 1: no tool call can write approvals, stage state or audit."""
-    from govbid.tools import db_tools
-
-    protected = {
-        "approval_queue",
-        "bid_state",
-        "agent_logs",
-        "company_profile",
-        "templates",
-        "user_preferences",
-        "awards",
-        "schema_migrations",
-    }
-    assert protected.isdisjoint(db_tools.WRITABLE_TABLES)
+    agent = CopilotAgent()
+    assert agent.executor_map and set(agent.executor_map) <= set(CATALOG)
+    assert {CATALOG[n].access for n in agent.executor_map} == {"read"}
+    assert set(agent.tool_access.values()) == {"read"}
+    assert agent.output_model is None

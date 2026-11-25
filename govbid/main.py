@@ -1,8 +1,16 @@
 """
 GovBid FastAPI application.
 
-Phase 0 scope: wiring, a real database lifespan, valid JSON logs, loud route registration.
-Phase 1 replaces the shared API key with users/roles and enforces rate limits.
+Security posture (Phase 1):
+  * DEFAULT-CLOSED. Every router requires an authenticated session unless its module is listed in
+    ``_PUBLIC_MODULES``. A new route module is therefore protected until someone deliberately
+    opts it out. There is no shared key and no "open when unconfigured" mode.
+  * Public modules: ``routes_health`` (liveness), ``routes_auth`` (login; its other routes
+    require a session), ``routes_whatsapp`` (authenticated by Meta's HMAC signature + sender
+    allowlist, not by a session).
+  * Rate limits are ENFORCED (global default + stricter limits on login, LLM-starting endpoints
+    and the webhook), per client address.
+  * CORS lists explicit origins only; no wildcard, no credentials (the API uses bearer tokens).
 """
 
 from __future__ import annotations
@@ -13,13 +21,11 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
+from govbid.api.deps import RateLimiter, client_ip, require_user
 from govbid.config import get_settings
 from govbid.db import close_db, open_db
 
@@ -76,54 +82,67 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await close_db()
 
 
-_AUTH_SKIP_PATHS: set[str] = {"/api/health", "/api/whatsapp/webhook", "/docs", "/openapi.json"}
-
 # Routers are imported directly: a broken route module stops the app from starting.
 _ROUTER_MODULES = (
     "routes_health",
+    "routes_auth",
     "routes_bids",
     "routes_approvals",
     "routes_copilot",
     "routes_activity",
     "routes_analytics",
+    "routes_controls",
     "routes_whatsapp",
 )
+
+# Modules that do NOT get the blanket session requirement. Keep this list short and reviewed:
+# the test suite asserts that every other route answers 401 without a valid session.
+_PUBLIC_MODULES = frozenset({"routes_health", "routes_auth", "routes_whatsapp"})
 
 
 def create_app() -> FastAPI:
     import importlib
 
     settings = get_settings()
+    docs_enabled = settings.APP_ENV in ("development", "test")
     app = FastAPI(
         title="GovBid",
         version="0.1.0",
         description="Autonomous bidding system for Government of Canada tenders.",
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
-        allow_credentials=True,
+        allow_headers=["Authorization", "Content-Type"],
+        allow_credentials=False,
     )
 
-    # NOTE: configured but NOT yet enforced; enforcement is a Phase 1 item.
-    limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
-    app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
+    app.state.rate_limiter = RateLimiter()
 
     @app.middleware("http")
-    async def api_key_auth(request: Request, call_next) -> Response:
-        cfg = get_settings()
-        if cfg.API_KEY is None:  # dev mode; replaced by real auth in Phase 1
-            return await call_next(request)
-        if request.url.path in _AUTH_SKIP_PATHS:
-            return await call_next(request)
-        if request.headers.get("X-API-Key") != cfg.API_KEY:
-            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+    async def global_rate_limit(request: Request, call_next) -> Response:
+        if request.method != "OPTIONS" and not app.state.rate_limiter.allow(
+            get_settings().RATE_LIMIT_DEFAULT, "global", client_ip(request)
+        ):
+            return JSONResponse(
+                status_code=429, content={"detail": "Too many requests"}, headers={"Retry-After": "60"}
+            )
         return await call_next(request)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next) -> Response:
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     @app.middleware("http")
     async def request_timing(request: Request, call_next) -> Response:
@@ -145,7 +164,10 @@ def create_app() -> FastAPI:
 
     for name in _ROUTER_MODULES:
         module = importlib.import_module(f"govbid.api.{name}")
-        app.include_router(module.router, prefix="/api")
+        if name in _PUBLIC_MODULES:
+            app.include_router(module.router, prefix="/api")
+        else:
+            app.include_router(module.router, prefix="/api", dependencies=[Depends(require_user)])
 
     return app
 

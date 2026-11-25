@@ -12,7 +12,7 @@ from govbid.models.enums import PipelineStage
 from govbid.repo import approvals, audit, bids, stats
 from govbid.repo.errors import Conflict, NotFound
 
-from .conftest import make_bid
+from .conftest import force_stage, make_bid
 
 
 async def test_create_bid_creates_rfp_and_bid_state_together(db: Database):
@@ -31,7 +31,7 @@ async def test_create_bid_is_atomic(db: Database):
 async def test_list_bids_filters_and_pages(db: Database):
     a = await make_bid(db, department="PSPC")
     await make_bid(db, department="DND")
-    await db.execute("UPDATE bid_state SET current_stage='qualified' WHERE rfp_id=%s", (a["id"],))
+    await force_stage(db, a["id"], "qualified")
     assert len(await bids.list_bids(db=db)) == 2
     assert [b["id"] for b in await bids.list_bids(stage="qualified", db=db)] == [a["id"]]
     assert len(await bids.list_bids(department="DND", db=db)) == 1
@@ -61,11 +61,16 @@ async def test_unknown_or_malformed_ids_are_not_found(db: Database, bad: str):
 
 async def test_move_stage_is_compare_and_set(db: Database):
     bid = await make_bid(db)
-    D, Q, R = PipelineStage.DISCOVERED, PipelineStage.QUALIFIED, PipelineStage.REVIEW
-    assert await bids.move_stage(bid["id"], expected_from=D, to=Q, db=db) is True
-    # a stale caller still believing the bid is 'discovered' cannot move it
-    assert await bids.move_stage(bid["id"], expected_from=D, to=R, db=db) is False
-    assert await bids.get_stage(bid["id"], db=db) == Q
+    D, Q, X = PipelineStage.DISCOVERED, PipelineStage.QUALIFIED, PipelineStage.DECOMPOSITION
+    await force_stage(db, bid["id"], "qualified")  # setup: discovered -> qualified is a gate
+    assert await bids.move_stage(bid["id"], expected_from=Q, to=X, db=db) is True
+    # a stale caller still believing the bid is 'qualified' cannot move it
+    assert await bids.move_stage(bid["id"], expected_from=Q, to=PipelineStage.DRAFTING, db=db) is False
+    assert await bids.get_stage(bid["id"], db=db) == X
+    # and the database refuses a gated move that has no approval, even with a correct view
+    other = await make_bid(db)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        await bids.move_stage(other["id"], expected_from=D, to=Q, db=db)
 
 
 async def test_approval_request_is_idempotent_per_gate(db: Database):
@@ -96,12 +101,18 @@ async def test_deciding_twice_is_a_conflict(db: Database):
         stage_to="review",
         db=db,
     )
-    row = await approvals.decide(aid, status="approved", decided_by="ray", notes="ok", db=db)
+    digest = (await approvals.get(aid, db=db))["artifact_hash"]
+    row = await approvals.decide(
+        aid, status="approved", decided_by="ray", notes="ok", artifact_hash=digest, db=db
+    )
     assert row["status"] == "approved" and row["decided_by"] == "ray" and row["decided_at"]
+    assert row["decided_artifact_hash"] == digest
     with pytest.raises(Conflict):
-        await approvals.decide(aid, status="rejected", decided_by="ray", db=db)
+        await approvals.decide(aid, status="rejected", decided_by="ray", notes="x", db=db)
     with pytest.raises(NotFound):
-        await approvals.decide(uuid.uuid4(), status="approved", decided_by="ray", db=db)
+        await approvals.decide(
+            uuid.uuid4(), status="approved", decided_by="ray", artifact_hash=digest, db=db
+        )
     with pytest.raises(ValueError):
         await approvals.decide(aid, status="maybe", decided_by="ray", db=db)
 

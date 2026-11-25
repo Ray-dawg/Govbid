@@ -1,27 +1,35 @@
 """
 WhatsApp webhook endpoint for GovBid AI.
 
-Handles three types of interactions:
-  1. Text messages → routed to CopilotAgent (with user preferences as context)
-  2. Document uploads (PDFs) → ingested via IngestionAgent
-  3. Settings commands → update user preferences
+Security (fail closed at every step):
+  1. The webhook refuses everything (503) until ``WHATSAPP_APP_SECRET`` is configured.
+  2. Every POST must carry a valid ``X-Hub-Signature-256`` (HMAC-SHA256 of the RAW body with the
+     app secret), compared in constant time, BEFORE the body is parsed. Invalid -> 403.
+  3. Only senders listed in ``WHATSAPP_ALLOWED_SENDERS`` are served; everyone else is ignored
+     (and the attempt is audited). An empty list means nobody.
+  4. Each message id is processed once (replayed deliveries are ignored).
+  5. The kill switch stops all processing; replies go through ``services.outbound`` (dry-run
+     records them instead of sending).
 
-Setup:
-  1. Create a Meta Developer App at https://developers.facebook.com
-  2. Add the WhatsApp product
-  3. Set webhook URL to: https://api.govbid.ai/api/whatsapp/webhook
-  4. Set verify token to match WHATSAPP_VERIFY_TOKEN env var
-  5. Subscribe to "messages" webhook field
+The handler can start an LLM run only through the read-only copilot, behind budgets.
 """
 
 from __future__ import annotations
 
-import base64
+import hashlib
+import hmac
+import json
 import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
+
+from govbid.api.deps import rate_limit
+from govbid.config import get_settings
+from govbid.db import get_db
+from govbid.safety import audit, controls
+from govbid.services.outbound import send_whatsapp_text
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -29,6 +37,19 @@ router = APIRouter()
 # In-memory conversation history per sender
 _conversation_history: dict[str, list[dict[str, str]]] = {}
 _MAX_HISTORY = 10
+_MAX_BODY_BYTES = 1_000_000
+
+
+def _last4(value: str) -> str:
+    return "…" + value[-4:] if value else "?"
+
+
+def signature_is_valid(secret: str, raw_body: bytes, header: str) -> bool:
+    """Constant-time check of Meta's ``X-Hub-Signature-256`` header."""
+    if not secret or not header.startswith("sha256="):
+        return False
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(header[len("sha256=") :], expected)
 
 
 @router.get("/whatsapp/webhook")
@@ -37,62 +58,99 @@ async def verify_webhook(
     hub_verify_token: str = Query(None, alias="hub.verify_token"),
     hub_challenge: str = Query(None, alias="hub.challenge"),
 ) -> PlainTextResponse:
-    """Handle Meta webhook verification."""
-    from govbid.config import get_settings
-
-    settings = get_settings()
-    if hub_mode == "subscribe" and hub_verify_token == settings.WHATSAPP_VERIFY_TOKEN:
+    """Handle Meta webhook verification (refuses when no verify token is configured)."""
+    expected = get_settings().WHATSAPP_VERIFY_TOKEN
+    if (
+        expected
+        and hub_mode == "subscribe"
+        and hub_verify_token
+        and hub_challenge is not None
+        and hmac.compare_digest(hub_verify_token.encode(), expected.encode())
+    ):
         logger.info("WhatsApp webhook verified")
         return PlainTextResponse(content=hub_challenge)
 
     raise HTTPException(status_code=403, detail="Verification failed")
 
 
-@router.post("/whatsapp/webhook")
+@router.post("/whatsapp/webhook", dependencies=[rate_limit("webhook", "RATE_LIMIT_WEBHOOK")])
 async def handle_webhook(request: Request) -> dict[str, str]:
-    """Process incoming WhatsApp messages — text, PDFs, and settings."""
-    from govbid.config import get_settings
-    from govbid.services.whatsapp_service import (
-        mark_as_read,
-        parse_webhook_payload,
-        send_text_message,
-    )
+    """Process incoming WhatsApp messages (text, PDFs, settings) from allowed senders only."""
+    from govbid.services.whatsapp_service import parse_webhook_payload
 
     settings = get_settings()
-    payload: dict[str, Any] = await request.json()
-    messages = parse_webhook_payload(payload)
+    if not settings.WHATSAPP_APP_SECRET:
+        raise HTTPException(status_code=503, detail="WhatsApp webhook is not configured")
+
+    raw = await request.body()
+    if len(raw) > _MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    if not signature_is_valid(
+        settings.WHATSAPP_APP_SECRET, raw, request.headers.get("x-hub-signature-256", "")
+    ):
+        await audit.record(
+            "webhook", "anonymous", subject="whatsapp", detail={"outcome": "bad_signature"}
+        )
+        raise HTTPException(status_code=403, detail="Invalid signature")
+
+    try:
+        payload: dict[str, Any] = json.loads(raw)
+        messages = parse_webhook_payload(payload)
+    except (ValueError, AttributeError, TypeError, KeyError):
+        raise HTTPException(status_code=400, detail="Malformed payload") from None
 
     if not messages:
         return {"status": "ok"}
 
-    for msg in messages:
-        logger.info(
-            "WhatsApp %s from %s: %s",
-            msg.msg_type,
-            msg.sender_name or msg.sender,
-            msg.text[:100] or msg.document_filename,
+    try:
+        await controls.assert_running()
+    except controls.ControlsError:
+        await audit.record(
+            "webhook", "system", subject="whatsapp", detail={"outcome": "halted_by_kill_switch"}
         )
+        return {"status": "ok"}
 
-        # Route based on message type
+    allowed = settings.whatsapp_allowed_senders()
+    for msg in messages:
+        if msg.sender not in allowed:
+            await audit.record(
+                "webhook",
+                f"whatsapp:{_last4(msg.sender)}",
+                subject="whatsapp",
+                detail={"outcome": "sender_not_allowed"},
+            )
+            continue
+        if not msg.message_id:
+            continue
+        first_time = await get_db().fetch_one(
+            "INSERT INTO whatsapp_seen (message_id) VALUES (%s) "
+            "ON CONFLICT (message_id) DO NOTHING RETURNING message_id",
+            (msg.message_id,),
+        )
+        if first_time is None:
+            await audit.record(
+                "webhook",
+                f"whatsapp:{_last4(msg.sender)}",
+                subject="whatsapp",
+                detail={"outcome": "replay_ignored", "message_id": msg.message_id},
+            )
+            continue
+
+        await audit.record(
+            "webhook",
+            f"whatsapp:{_last4(msg.sender)}",
+            subject="whatsapp",
+            detail={"outcome": "accepted", "type": msg.msg_type, "message_id": msg.message_id},
+        )
         if msg.msg_type == "document":
             response_text = await _handle_document(msg, settings)
         else:
             response_text = await _handle_text(msg)
 
-        # Send response
-        await send_text_message(
-            phone_number_id=settings.WHATSAPP_PHONE_NUMBER_ID,
-            access_token=settings.WHATSAPP_ACCESS_TOKEN,
-            to=msg.sender,
-            text=response_text,
-        )
-
-        # Mark as read
-        await mark_as_read(
-            phone_number_id=settings.WHATSAPP_PHONE_NUMBER_ID,
-            access_token=settings.WHATSAPP_ACCESS_TOKEN,
-            message_id=msg.message_id,
-        )
+        try:
+            await send_whatsapp_text(msg.sender, response_text)
+        except controls.ControlsError:
+            logger.warning("reply not sent: controls refused")
 
     return {"status": "ok"}
 
@@ -192,14 +250,16 @@ async def _handle_settings_command(phone: str, parsed: tuple[str, Any]) -> str:
         label = key.replace("auto_bid_", "").replace("_", " ")
         return f"✅ Added '{value}' to {label}. Active: {', '.join(current)}"
 
+    if key == "auto_qualify_threshold":
+        # Not implemented, and deliberately not stored: every qualification needs a human.
+        return (
+            "ℹ️ Auto-qualification is not available. Every bid needs a person to approve it "
+            "in the web app, so this setting was not changed."
+        )
+
     # Scalar keys
     update_preference(phone, key, value)
     await save_preferences_to_db(phone)
-
-    if key == "auto_qualify_threshold":
-        if value > 0:
-            return f"✅ Auto-qualification enabled. Bids scoring ≥{value} will be auto-approved."
-        return "✅ Auto-qualification disabled. All bids require manual approval."
 
     if key.startswith("notify_"):
         action = "enabled" if value else "disabled"
@@ -218,7 +278,8 @@ async def _handle_settings_command(phone: str, parsed: tuple[str, Any]) -> str:
 
 
 async def _handle_document(msg, settings) -> str:
-    """Handle a document upload — download and ingest the PDF."""
+    """Handle a document upload: download the PDF and create a bid deterministically (no LLM)."""
+    from govbid.services.ingest_service import IngestError, ingest_pdf_bytes
     from govbid.services.whatsapp_service import download_media
 
     filename = msg.document_filename or "document"
@@ -231,57 +292,27 @@ async def _handle_document(msg, settings) -> str:
         )
 
     try:
-        # Step 1: Download the PDF from WhatsApp
         pdf_bytes = await download_media(
             media_id=msg.document_id,
             access_token=settings.WHATSAPP_ACCESS_TOKEN,
         )
-        pdf_b64 = base64.b64encode(pdf_bytes).decode("utf-8")
-
-        logger.info(
-            "Downloaded PDF '%s' (%d bytes) from %s",
-            filename,
-            len(pdf_bytes),
-            msg.sender,
-        )
-
-        # Step 2: Run IngestionAgent
-        from govbid.agents.ingestion import IngestionAgent
-
-        agent = IngestionAgent()
-        result = await agent.run(
-            rfp_id="",
-            context={
-                "pdf_base64": pdf_b64,
-                "filename": filename,
-                "source": "whatsapp",
-                "submitted_by": msg.sender,
-            },
-        )
-
-        if result.status == "error":
-            return (
-                f"⚠️ I received '{filename}' but had trouble processing it:\n"
-                f"{result.output[:500]}\n\n"
-                "Try uploading again or use the web dashboard."
-            )
-
-        return (
-            f"✅ *RFP Ingested Successfully*\n\n"
-            f"📄 *File*: {filename}\n"
-            f"📊 *Status*: Processing complete\n"
-            f"🔄 *Next*: The bid is now in the 'Discovered' stage. "
-            "I'll qualify it automatically and let you know if it's worth pursuing.\n\n"
-            f"_Say 'show pipeline' to see all active bids._"
-        )
-
+        created = await ingest_pdf_bytes(pdf_bytes, filename, source="whatsapp")
+    except IngestError as exc:
+        return f"⚠️ I could not use '{filename}': {exc.detail}."
     except Exception:
-        logger.exception("Failed to process PDF '%s' from %s", filename, msg.sender)
+        logger.exception("Failed to process PDF '%s' from %s", filename, _last4(msg.sender))
         return (
             f"❌ Sorry, I couldn't process '{filename}'. "
-            "The file may be corrupted or too large. "
-            "Please try again or upload via the web dashboard."
+            "The file may be corrupted or too large. Please try again or upload via the web app."
         )
+
+    return (
+        "✅ *Tender added*\n\n"
+        f"📄 *File*: {filename}\n"
+        f"📑 *Pages*: {created['pages']}\n"
+        "🔄 *Next*: it is in the 'Discovered' stage. Nothing happens automatically: "
+        "review it and start qualification from the web app."
+    )
 
 
 # ---------------------------------------------------------------------------

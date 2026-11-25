@@ -5,7 +5,14 @@ Implements the agentic tool-use loop against Anthropic's Messages API with:
   - Automatic system prompt loading from govbid/prompts/{agent_name}.md
   - Tool dispatch via an executor map (tool name -> async function)
   - Retry logic with exponential backoff for transient API errors
-  - Timeout protection (max 10 tool-use iterations)
+  - A hard ceiling on tool-use iterations (reaching it is an ERROR, never a success)
+  - Fail-closed stop reasons: a truncated, refused or otherwise abnormal response is an error
+  - Kill switch + token/spend budgets checked before every model call; usage is recorded
+  - Every tool call (request AND outcome) and every model call is written to the append-only
+    audit log; if the audit write fails the run stops
+  - Optional terminal ``submit_result`` tool: structured output is validated against a pydantic
+    model and prose is never parsed
+  - A shared safety preamble (tender text is untrusted data) is prepended to every prompt
   - Structured run logging to the agent_logs table (via govbid.repo.audit)
 
 The model id and API key come from configuration (``LLM_MODEL`` / ``ANTHROPIC_API_KEY``); an
@@ -23,10 +30,20 @@ from pathlib import Path
 from typing import Any
 
 import anthropic
+from pydantic import BaseModel, ValidationError
 
 from govbid.config import get_settings
 from govbid.models.schemas import AgentResult
 from govbid.repo import audit as audit_repo
+from govbid.safety import audit as safety_audit
+from govbid.safety import controls
+from govbid.tools.framework import (
+    ToolExecutionError,
+    ToolInputError,
+    current_run,
+    new_run_context,
+    run_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +61,15 @@ _PROMPTS_DIR = _PACKAGE_ROOT / "prompts"
 
 # Anthropic API error types that warrant a retry
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 529}
+
+# Stop reasons that mean "the model finished normally". Anything else (max_tokens, refusal,
+# pause_turn, ...) is treated as a failed run.
+_NORMAL_STOP_REASONS = {"end_turn", "stop_sequence"}
+
+# A tool result bigger than this is refused instead of silently truncated.
+_MAX_TOOL_RESULT_CHARS = 60_000
+
+SUBMIT_TOOL_NAME = "submit_result"
 
 # Type alias matching the executor convention used in govbid/tools/
 ExecutorFn = Callable[[dict[str, Any]], Coroutine[Any, Any, dict[str, Any]]]
@@ -74,21 +100,40 @@ class BaseAgent:
         name: str,
         tools: list[dict[str, Any]],
         executor_map: dict[str, ExecutorFn],
+        *,
+        tool_access: dict[str, str] | None = None,
+        output_model: type[BaseModel] | None = None,
     ) -> None:
         """Initialise the agent.
 
         Args:
             name: Agent identifier. Must correspond to a prompt file at
                 ``govbid/prompts/{name}.md``.
-            tools: List of Anthropic tool-use JSON schema dicts that this
-                agent is allowed to call.
-            executor_map: Mapping of tool name to the async function that
-                executes it. Keys must match the ``name`` field inside each
-                tool schema.
+            tools: Anthropic tool-use JSON schema dicts this agent may call.
+            executor_map: Mapping of tool name to the async function that executes it.
+            tool_access: Optional ``name -> "read" | "write"`` map used in the audit trail.
+            output_model: When given, the agent must finish by calling the terminal
+                ``submit_result`` tool with input that validates against this model. Free text
+                is never parsed into a result.
         """
         self.name = name
-        self.tools = tools
+        self.output_model = output_model
+        self.tools = list(tools)
+        if output_model is not None:
+            schema = output_model.model_json_schema()
+            schema.pop("title", None)
+            self.tools.append(
+                {
+                    "name": SUBMIT_TOOL_NAME,
+                    "description": (
+                        "Submit your final structured result. Call this exactly once, last. "
+                        "Your task is not complete until this call is accepted."
+                    ),
+                    "input_schema": schema,
+                }
+            )
         self.executor_map = executor_map
+        self.tool_access = tool_access or {}
         self.system_prompt = self._load_system_prompt(name)
         settings = get_settings()
         api_key, self.model = settings.require_llm()  # raises ConfigError if unset
@@ -102,73 +147,81 @@ class BaseAgent:
     async def run(self, rfp_id: str, context: dict[str, Any]) -> AgentResult:
         """Execute the full agentic loop for a given RFP.
 
-        Builds an initial user message, calls Claude with tools enabled,
-        and iterates through tool-use rounds until Claude signals end_turn
-        or the iteration limit is reached.
-
-        Args:
-            rfp_id: The RFP identifier to process.
-            context: Arbitrary key-value context passed from the orchestrator
-                (e.g. prior agent outputs, user instructions).
-
-        Returns:
-            An ``AgentResult`` with the agent's output, status, and metadata.
+        Fail closed: every abnormal ending (kill switch, exhausted budget, failed audit write,
+        failed tool, truncated or refused response, iteration ceiling, missing structured
+        result) produces ``status="error"``. A run is a success only if the model finished
+        normally and, where an ``output_model`` is required, submitted a valid result.
         """
         start_time = time.monotonic()
         tokens_used = 0
+        iterations = 0
+        submitted: dict[str, Any] | None = None
+        ctx = new_run_context(self.name, rfp_id or None)
         messages: list[dict[str, Any]] = [
             {"role": "user", "content": self._build_input(rfp_id, context)},
         ]
 
         try:
-            response = await self._call_api(messages)
-            tokens_used += self._count_tokens(response)
-            iterations = 0
+            with run_scope(ctx):
+                response = await self._call_api(messages)
+                tokens_used += self._count_tokens(response)
 
-            while response.stop_reason == "tool_use" and iterations < _MAX_TOOL_ITERATIONS:
-                iterations += 1
+                while response.stop_reason == "tool_use" and iterations < _MAX_TOOL_ITERATIONS:
+                    iterations += 1
+                    assistant_content = response.content
+                    messages.append({"role": "assistant", "content": assistant_content})
 
-                # Collect all tool_use blocks from the assistant turn
-                assistant_content = response.content
-                messages.append({"role": "assistant", "content": assistant_content})
-
-                # Execute each tool call and build tool-result blocks
-                tool_results: list[dict[str, Any]] = []
-                for block in assistant_content:
-                    if block.type == "tool_use":
-                        result = await self._execute_tool(block.name, block.input)
+                    tool_results: list[dict[str, Any]] = []
+                    for block in assistant_content:
+                        if block.type != "tool_use":
+                            continue
+                        if block.name == SUBMIT_TOOL_NAME and self.output_model is not None:
+                            content, accepted = await self._accept_submission(block.input)
+                            if accepted is not None:
+                                submitted = accepted
+                        else:
+                            content = await self._execute_tool(block.name, block.input)
                         tool_results.append(
                             {
                                 "type": "tool_result",
                                 "tool_use_id": block.id,
-                                "content": json.dumps(result, default=str),
+                                "content": json.dumps(content, default=str),
                             }
                         )
 
-                messages.append({"role": "user", "content": tool_results})
-                response = await self._call_api(messages)
-                tokens_used += self._count_tokens(response)
+                    if submitted is not None:
+                        break  # accepted: the run is complete, no further model call is made
+                    messages.append({"role": "user", "content": tool_results})
+                    response = await self._call_api(messages)
+                    tokens_used += self._count_tokens(response)
 
-            # Warn if we hit the iteration ceiling
-            if iterations >= _MAX_TOOL_ITERATIONS:
-                logger.warning(
-                    "[%s] Hit max tool-use iterations (%d) for rfp_id=%s",
-                    self.name,
-                    _MAX_TOOL_ITERATIONS,
-                    rfp_id,
+                if submitted is None:
+                    if response.stop_reason == "tool_use":
+                        raise ToolExecutionError(
+                            f"hit the tool-use iteration ceiling ({_MAX_TOOL_ITERATIONS}) "
+                            "without finishing"
+                        )
+                    if response.stop_reason not in _NORMAL_STOP_REASONS:
+                        raise ToolExecutionError(
+                            f"model stopped abnormally (stop_reason={response.stop_reason!r}); "
+                            "the response is incomplete and was discarded"
+                        )
+                    if self.output_model is not None:
+                        raise ToolExecutionError(
+                            f"the model finished without calling {SUBMIT_TOOL_NAME}; "
+                            "no structured result was produced"
+                        )
+
+                output_text = self._extract_text(response) if submitted is None else ""
+                result = AgentResult(
+                    agent_name=self.name,
+                    rfp_id=rfp_id,
+                    status="success",
+                    output=output_text,
+                    data=submitted or {},
+                    tokens_used=tokens_used,
+                    iterations=iterations,
                 )
-
-            # Extract the final text output
-            output_text = self._extract_text(response)
-
-            result = AgentResult(
-                agent_name=self.name,
-                rfp_id=rfp_id,
-                status="success",
-                output=output_text,
-                tokens_used=tokens_used,
-                iterations=iterations,
-            )
 
         except Exception as exc:
             logger.exception("[%s] Run failed for rfp_id=%s", self.name, rfp_id)
@@ -176,9 +229,10 @@ class BaseAgent:
                 agent_name=self.name,
                 rfp_id=rfp_id,
                 status="error",
-                output=str(exc),
+                output=f"{type(exc).__name__}: {exc}",
+                errors=[f"{type(exc).__name__}: {exc}"],
                 tokens_used=tokens_used,
-                iterations=0,
+                iterations=iterations,
             )
 
         # Audit the run. Raises on failure: an unaudited run must not look successful.
@@ -188,43 +242,110 @@ class BaseAgent:
         return result
 
     # ------------------------------------------------------------------
+    # Structured output
+    # ------------------------------------------------------------------
+
+    async def _accept_submission(
+        self, raw: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Validate a ``submit_result`` call. Returns ``(tool_result, accepted_or_None)``."""
+        assert self.output_model is not None
+        try:
+            parsed = self.output_model.model_validate(raw)
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(str(p) for p in e['loc']) or 'result'}: {e['msg']}"
+                for e in exc.errors()
+            )
+            await self._audit_tool(
+                SUBMIT_TOOL_NAME, "write", raw, "rejected", {"validation_errors": problems}
+            )
+            return {
+                "error": f"submit_result rejected: {problems}. Fix the fields and call it again."
+            }, None
+        accepted = parsed.model_dump(mode="json")
+        await self._audit_tool(SUBMIT_TOOL_NAME, "write", raw, "accepted", {})
+        return {"status": "accepted"}, accepted
+
+    # ------------------------------------------------------------------
     # Tool dispatch
     # ------------------------------------------------------------------
 
+    async def _audit_tool(
+        self,
+        tool_name: str,
+        access: str,
+        tool_input: Any,
+        phase: str,
+        extra: dict[str, Any],
+    ) -> None:
+        ctx = current_run()
+        await safety_audit.record(
+            "tool_call",
+            f"agent:{self.name}",
+            rfp_id=ctx.rfp_id,
+            subject=tool_name,
+            detail={
+                "run_id": ctx.run_id,
+                "access": access,
+                "phase": phase,
+                "input": safety_audit.clip(tool_input, 1500),
+                **extra,
+            },
+        )
+
     async def _execute_tool(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
-        """Dispatch a tool call to the matching executor function.
+        """Dispatch a tool call.
 
-        If the tool name is not found in the executor map, returns a
-        descriptive error dict instead of raising — this lets Claude see the
-        error and adjust its behaviour.
-
-        Args:
-            tool_name: The name of the tool being invoked.
-            tool_input: The parsed input arguments for the tool.
-
-        Returns:
-            A dict containing the tool result or an error description.
+        * unknown tool / invalid input (``ToolInputError``): reported back to the model, audited
+        * anything else raised by the tool: the run is aborted (the exception propagates)
+        * every call is audited BEFORE it runs and again with its outcome; if the audit write
+          fails the tool is not run / the run stops.
         """
+        await controls.assert_running()  # the kill switch is checked before every tool, too
         executor = self.executor_map.get(tool_name)
+        access = self.tool_access.get(tool_name, "unknown")
         if executor is None:
             logger.error("[%s] Unknown tool requested: %s", self.name, tool_name)
+            await self._audit_tool(
+                tool_name, access, tool_input, "denied", {"reason": "not_available"}
+            )
             return {
                 "error": f"Tool '{tool_name}' is not available. "
                 f"Available tools: {', '.join(sorted(self.executor_map.keys()))}"
             }
 
+        await self._audit_tool(tool_name, access, tool_input, "requested", {})
         try:
-            logger.debug(
-                "[%s] Executing tool %s with input keys: %s",
-                self.name,
-                tool_name,
-                list(tool_input.keys()),
-            )
             result = await executor(tool_input)
-            return result
+        except ToolInputError as exc:
+            await self._audit_tool(
+                tool_name, access, tool_input, "rejected_input", {"error": str(exc)}
+            )
+            return {"error": str(exc)}
         except Exception as exc:
-            logger.exception("[%s] Tool execution error for %s", self.name, tool_name)
-            return {"error": f"Tool '{tool_name}' failed: {exc}"}
+            await self._audit_tool(
+                tool_name, access, tool_input, "failed", {"error": f"{type(exc).__name__}: {exc}"}
+            )
+            raise
+
+        encoded = json.dumps(result, default=str)
+        if len(encoded) > _MAX_TOOL_RESULT_CHARS:
+            await self._audit_tool(
+                tool_name, access, tool_input, "rejected_input", {"error": "result too large"}
+            )
+            return {
+                "error": f"Tool '{tool_name}' produced {len(encoded)} characters, which exceeds "
+                f"the {_MAX_TOOL_RESULT_CHARS} limit. Narrow the request (filters, limit, offset)."
+            }
+        await self._audit_tool(
+            tool_name,
+            access,
+            tool_input,
+            "completed",
+            {"output": safety_audit.preview(result, 600)},
+        )
+        return result
 
     # ------------------------------------------------------------------
     # Message building
@@ -293,6 +414,9 @@ class BaseAgent:
             anthropic.APIError: If all retry attempts are exhausted.
         """
         last_exc: Exception | None = None
+        ctx = current_run()
+        # Raises KillSwitchEngaged / BudgetExceeded: no model call is made (and none is retried).
+        await controls.assert_can_spend(ctx.rfp_id)
 
         for attempt in range(_MAX_RETRIES):
             try:
@@ -303,6 +427,7 @@ class BaseAgent:
                     tools=self.tools,
                     messages=messages,
                 )
+                await self._record_call(ctx.rfp_id, response)
                 return response
 
             except anthropic.APIStatusError as exc:
@@ -339,6 +464,30 @@ class BaseAgent:
         # All retries exhausted
         raise last_exc  # type: ignore[misc]
 
+    async def _record_call(self, rfp_id: str | None, response: anthropic.types.Message) -> None:
+        """Ledger + audit for one model call. Raises if either write fails."""
+        usage = response.usage
+        input_tokens = int(usage.input_tokens or 0)
+        output_tokens = int(usage.output_tokens or 0)
+        await controls.record_usage(
+            agent_name=self.name,
+            model=self.model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            rfp_id=rfp_id,
+        )
+        await safety_audit.record(
+            "llm_call",
+            f"agent:{self.name}",
+            rfp_id=rfp_id,
+            subject=self.model,
+            detail={
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "stop_reason": response.stop_reason,
+            },
+        )
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -360,7 +509,8 @@ class BaseAgent:
         prompt_path = _PROMPTS_DIR / f"{name}.md"
         if not prompt_path.exists():
             raise FileNotFoundError(f"System prompt not found for agent '{name}': {prompt_path}")
-        return prompt_path.read_text(encoding="utf-8")
+        preamble = (_PROMPTS_DIR / "_safety.md").read_text(encoding="utf-8")
+        return preamble + prompt_path.read_text(encoding="utf-8")
 
     @staticmethod
     def _extract_text(response: anthropic.types.Message) -> str:

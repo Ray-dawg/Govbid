@@ -11,6 +11,9 @@ Rules enforced here (and by the database):
     (Phase 7). Reaching ``submitted`` is therefore impossible, not merely discouraged.
   * Fail closed: a missing agent, an agent error, or any non-success agent status stops the
     transition and is reported as an error.
+  * The kill switch stops everything before any agent runs; an already-pending gate is never
+    re-run (no double billing, no duplicate approvals).
+  * Reviewer feedback from an earlier rejection is passed to the agents that re-run.
 """
 
 from __future__ import annotations
@@ -24,8 +27,10 @@ from typing import Any
 from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import AgentResult
 from govbid.orchestrator.gates import GATES, Gate
+from govbid.db import get_db
 from govbid.repo import bids as bids_repo
 from govbid.repo.errors import NotFound
+from govbid.safety import controls
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +105,29 @@ class BidOrchestrator:
                 f"No transition is defined from stage '{stage.value}'.",
             )
 
+        try:
+            await controls.assert_running()
+        except controls.ControlsError as exc:
+            return _error(rfp_id, "orchestrator", str(exc))
+
+        if transition.gate is not None:
+            pending = await get_db().fetch_one(
+                "SELECT id FROM approval_queue WHERE rfp_id = %s AND checkpoint_type = %s "
+                "AND status = 'pending'",
+                (bids_repo.as_uuid(rfp_id), transition.gate.checkpoint_type),
+            )
+            if pending is not None:
+                return AgentResult(
+                    agent_name="orchestrator",
+                    rfp_id=str(rfp_id),
+                    status=AgentStatus.AWAITING_APPROVAL,
+                    data={"approval_id": str(pending["id"])},
+                    summary=(
+                        f"Already awaiting approval {pending['id']} "
+                        f"({transition.gate.checkpoint_type}); agents were not re-run"
+                    ),
+                )
+
         if transition.agents:
             result = await self._run_agents(rfp_id, list(transition.agents))
         else:
@@ -115,6 +143,14 @@ class BidOrchestrator:
                 result.errors.append(f"agent finished with non-success status '{result.status}'")
                 result.status = AgentStatus.ERROR
             return result
+
+        if transition.agents:
+            # The agents saw the reviewer's feedback and finished: it has been addressed.
+            await get_db().execute(
+                "UPDATE bid_feedback SET consumed_at = now() "
+                "WHERE rfp_id = %s AND consumed_at IS NULL",
+                (bids_repo.as_uuid(rfp_id),),
+            )
 
         if transition.gate is not None:
             from govbid.orchestrator.hitl import HITLManager
@@ -194,7 +230,15 @@ class BidOrchestrator:
             return _error(rfp_id, agent_name, f"Agent {agent_name} is not available.")
         try:
             agent = agent_cls()
-            result: AgentResult = await agent.run(str(rfp_id), context={})
+            feedback = await get_db().fetch_all(
+                "SELECT gate, from_stage, to_stage, feedback, given_by, created_at "
+                "FROM bid_feedback WHERE rfp_id = %s AND consumed_at IS NULL ORDER BY created_at",
+                (bids_repo.as_uuid(rfp_id),),
+            )
+            context: dict[str, Any] = {}
+            if feedback:
+                context["human_feedback_to_address"] = feedback
+            result: AgentResult = await agent.run(str(rfp_id), context=context)
             result.duration_seconds = time.monotonic() - start
             return result
         except Exception as exc:

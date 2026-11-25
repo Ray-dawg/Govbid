@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from govbid.api.deps import rate_limit
 from govbid.config import ConfigError
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ class CopilotRequest(BaseModel):
     history: list[dict] = Field(default_factory=list, max_length=50)
 
 
-@router.post("/copilot/chat")
+@router.post("/copilot/chat", dependencies=[rate_limit("copilot", "RATE_LIMIT_EXPENSIVE")])
 async def copilot_chat(req: CopilotRequest):
     """Send a message to the CopilotAgent and return its response."""
     from govbid.agents.copilot import CopilotAgent
@@ -37,5 +38,10 @@ async def copilot_chat(req: CopilotRequest):
         raise HTTPException(status_code=500, detail="Copilot failed") from None
 
     if result.status == "error":
+        reason = " ".join(result.errors)
+        if "KillSwitchEngaged" in reason:
+            raise HTTPException(status_code=503, detail="The system is halted (kill switch)")
+        if "BudgetExceeded" in reason:
+            raise HTTPException(status_code=429, detail="The LLM budget is exhausted")
         raise HTTPException(status_code=502, detail="Copilot could not produce a response")
     return {"response": result.output, "tokens_used": result.tokens_used}

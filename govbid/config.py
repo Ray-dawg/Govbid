@@ -18,7 +18,7 @@ import logging
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -49,14 +49,33 @@ class Settings(BaseSettings):
     DATABASE_POOL_MIN: int = Field(default=1, ge=1)
     DATABASE_POOL_MAX: int = Field(default=10, ge=1)
 
-    # --- API access (replaced by users/roles in Phase 1) ---------------------
-    API_KEY: str | None = None
+    # --- Authentication and abuse protection ----------------------------------
+    # Users and sessions live in the database (see govbid.auth). There is NO shared key and no
+    # default-open mode: every route except /api/health, /api/auth/login and the signed
+    # WhatsApp webhook requires a valid session.
+    SESSION_TTL_HOURS: int = Field(default=12, ge=1, le=24 * 30)
+    LOGIN_MAX_FAILURES: int = Field(default=5, ge=1)
+    LOGIN_LOCKOUT_MINUTES: int = Field(default=15, ge=1)
+    # slowapi limit strings, enforced per client address.
+    RATE_LIMIT_DEFAULT: str = "120/minute"
+    RATE_LIMIT_LOGIN: str = "5/minute"
+    RATE_LIMIT_EXPENSIVE: str = "10/minute"  # anything that can start an LLM run
+    RATE_LIMIT_WEBHOOK: str = "60/minute"
+    # Number of reverse proxies in front of the API whose X-Forwarded-For entry is trusted.
+    # 0 (default) ignores the header entirely, so a client cannot spoof its address.
+    TRUSTED_PROXY_HOPS: int = Field(default=0, ge=0, le=5)
 
     # --- LLM ---------------------------------------------------------------
     ANTHROPIC_API_KEY: str = ""
     # Never hard-coded. Empty means "no LLM configured": agents refuse to run.
     LLM_MODEL: str = ""
     LLM_MAX_TOKENS: int = Field(default=4096, ge=256)
+    # Per-million-token prices (USD) used to measure spend. 0 = unknown: a spend budget then
+    # refuses to run rather than guessing. Never defaulted to a made-up price.
+    LLM_INPUT_USD_PER_MTOK: float = Field(default=0.0, ge=0)
+    LLM_OUTPUT_USD_PER_MTOK: float = Field(default=0.0, ge=0)
+    # Day boundary for the "per day" budgets (an IANA zone name).
+    BUDGET_TIMEZONE: str = "America/Toronto"
 
     # --- Embeddings --------------------------------------------------------
     EMBEDDING_PROVIDER: Literal["openai", "voyage"] = "openai"
@@ -75,8 +94,35 @@ class Settings(BaseSettings):
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_ACCESS_TOKEN: str = ""
     WHATSAPP_VERIFY_TOKEN: str = ""
+    # Meta app secret: the HMAC key for X-Hub-Signature-256. Empty = the webhook refuses everything.
+    WHATSAPP_APP_SECRET: str = ""
+    # Comma-separated sender ids (wa_id) allowed to talk to the system. Empty = nobody.
+    WHATSAPP_ALLOWED_SENDERS: str = ""
+
+    @field_validator("BUDGET_TIMEZONE")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"BUDGET_TIMEZONE {value!r} is not a known IANA time zone") from None
+        return value
+
+    @field_validator("CORS_ORIGINS")
+    @classmethod
+    def _no_wildcard_origins(cls, value: str) -> str:
+        origins = [o.strip() for o in value.split(",") if o.strip()]
+        if any(o == "*" or "*" in o for o in origins):
+            raise ValueError("CORS_ORIGINS must list explicit origins; wildcards are not allowed")
+        return value
 
     # --- Helpers -----------------------------------------------------------
+
+    def whatsapp_allowed_senders(self) -> frozenset[str]:
+        return frozenset(s.strip() for s in self.WHATSAPP_ALLOWED_SENDERS.split(",") if s.strip())
+
 
     def require_database_url(self) -> str:
         if not self.DATABASE_URL:

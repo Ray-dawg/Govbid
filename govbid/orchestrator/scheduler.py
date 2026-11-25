@@ -17,8 +17,22 @@ logger = logging.getLogger(__name__)
 _scheduler: AsyncIOScheduler | None = None
 
 
+async def _halted() -> bool:
+    """True when the kill switch is engaged: jobs that reach outside the system do not run."""
+    from govbid.safety import controls
+
+    try:
+        await controls.assert_running()
+        return False
+    except controls.ControlsError as exc:
+        logger.warning("[scheduler] skipped: %s", exc)
+        return True
+
+
 async def ingest_awards_recent() -> None:
     """Scrape recent contract AWARDS (historical intelligence), not open tenders."""
+    if await _halted():
+        return
     try:
         from govbid.services.scraper_service import ingest_awards
 
@@ -36,6 +50,8 @@ async def ingest_awards_recent() -> None:
 
 async def refresh_award_data() -> None:
     """Deeper weekly awards refresh."""
+    if await _halted():
+        return
     try:
         from govbid.services.scraper_service import ingest_awards
 

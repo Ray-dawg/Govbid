@@ -13,14 +13,7 @@ import logging
 from typing import Any
 
 from govbid.agents.base import BaseAgent
-from govbid.tools import (
-    DB_EXECUTORS,
-    DB_TOOLS,
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
-    PRICING_EXECUTORS,
-    PRICING_TOOLS,
-)
+from govbid.tools.registry import build_toolset
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +22,8 @@ class PricingAgent(BaseAgent):
     """Builds pricing models and competitive cost estimates for bids."""
 
     def __init__(self) -> None:
-        tools = DB_TOOLS + EMBED_TOOLS + PRICING_TOOLS
-        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS, **PRICING_EXECUTORS}
-        super().__init__(name="pricing", tools=tools, executor_map=executors)
+        tools, executors, access = build_toolset("pricing")
+        super().__init__(name="pricing", tools=tools, executor_map=executors, tool_access=access)
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:
         """Build input with requirements, NAICS code, and department info.

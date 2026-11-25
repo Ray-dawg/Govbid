@@ -13,12 +13,7 @@ import logging
 from typing import Any
 
 from govbid.agents.base import BaseAgent
-from govbid.tools import (
-    DB_EXECUTORS,
-    DB_TOOLS,
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
-)
+from govbid.tools.registry import build_toolset
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +22,8 @@ class WriterAgent(BaseAgent):
     """Drafts proposal sections with semantic retrieval support."""
 
     def __init__(self) -> None:
-        tools = DB_TOOLS + EMBED_TOOLS
-        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
-        super().__init__(name="writer", tools=tools, executor_map=executors)
+        tools, executors, access = build_toolset("writer")
+        super().__init__(name="writer", tools=tools, executor_map=executors, tool_access=access)
 
     # ------------------------------------------------------------------
     # Custom input formatting

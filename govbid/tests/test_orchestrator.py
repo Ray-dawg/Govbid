@@ -16,7 +16,7 @@ from govbid.orchestrator.engine import BidOrchestrator
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import approvals, bids
 
-from .conftest import FakeAnthropic, make_bid, text_message
+from .conftest import tool_use_message, FakeAnthropic, force_stage, make_bid, text_message
 
 S = PipelineStage
 
@@ -45,7 +45,7 @@ def orchestrator_with(**agents: Any) -> BidOrchestrator:
 
 
 async def set_stage(db: Database, bid: dict, stage: str) -> None:
-    await db.execute("UPDATE bid_state SET current_stage=%s WHERE rfp_id=%s", (stage, bid["id"]))
+    await force_stage(db, bid["id"], stage)
 
 
 # ------------------------------------------------------------------ transition table
@@ -146,19 +146,22 @@ async def test_advancing_twice_creates_one_approval(db: Database):
 
 
 async def test_real_qualification_agent_and_orchestrator_yield_one_approval(db: Database, llm_env):
-    """Regression: the agent AND the orchestrator both enqueued an approval (2 rows)."""
+    """Regression: the agent AND the orchestrator both enqueued an approval (2 rows).
+    Now only the orchestrator requests approvals, from the agent's validated result."""
     bid = await make_bid(db)
     verdict = {"go_decision": True, "score": 72, "risk_flags": [], "rationale": "fits"}
-    reply = "```json\n" + json.dumps(verdict) + "\n```"
 
     class WiredQualification(QualificationAgent):
         def __init__(self) -> None:
             super().__init__()
-            self.client = FakeAnthropic([text_message(reply)])
+            self.client = FakeAnthropic([tool_use_message("submit_result", verdict)])
 
     result = await orchestrator_with(QualificationAgent=WiredQualification).advance_bid(bid["id"])
     assert result.status == AgentStatus.AWAITING_APPROVAL
-    assert await db.fetch_val("SELECT count(*) FROM approval_queue") == 1
+    [row] = await db.fetch_all("SELECT * FROM approval_queue")
+    assert row["checkpoint_type"] == "qualification" and row["status"] == "pending"
+    assert row["context"]["QualificationAgent"]["score"] == 72  # the human sees the verdict
+    assert len(row["artifact_hash"]) == 64
     assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
 
 
@@ -196,12 +199,17 @@ async def pending_approval(db: Database, bid: dict, gate: str, frm: str, to: str
     return aid
 
 
+async def approve(db: Database, aid: str, by: str = "ray") -> None:
+    digest = (await approvals.get(aid, db=db))["artifact_hash"]
+    await approvals.decide(aid, status="approved", decided_by=by, artifact_hash=digest, db=db)
+
+
 async def test_approved_approval_advances_exactly_one_stage(db: Database):
     bid = await make_bid(db)
     aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
     h = HITLManager(db)
     assert await h.apply_next_approved() is None  # pending is not approved
-    await approvals.decide(aid, status="approved", decided_by="ray", db=db)
+    await approve(db, aid)
     out = await h.apply_next_approved()
     assert out["advanced"] is True
     assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
@@ -210,24 +218,63 @@ async def test_approved_approval_advances_exactly_one_stage(db: Database):
     assert row["applied_at"] is not None and "advanced" in row["apply_note"]
 
 
-async def test_rejected_approval_never_moves_the_bid(db: Database):
+async def test_rejection_returns_the_bid_with_feedback_attached(db: Database):
+    """Rejecting at the compliance gate sends the bid back to decomposition with the notes."""
+    bid = await make_bid(db)
+    await set_stage(db, bid, "drafting")
+    aid = await pending_approval(db, bid, "compliance", "drafting", "review")
+    await approvals.decide(aid, status="rejected", decided_by="ray", notes="M3 is not covered", db=db)
+    out = await HITLManager(db).apply_next_approved()
+    assert out["outcome"] == "returned"
+    assert await bids.get_stage(bid["id"], db=db) == S.DECOMPOSITION
+    fb = await db.fetch_one("SELECT * FROM bid_feedback WHERE rfp_id = %s", (bid["id"],))
+    assert (fb["gate"], fb["from_stage"], fb["to_stage"]) == ("compliance", "drafting", "decomposition")
+    assert fb["feedback"] == "M3 is not covered" and fb["given_by"] == "ray"
+    assert fb["approval_id"] == (await approvals.get(aid, db=db))["id"]
+
+
+async def test_rejecting_qualification_keeps_the_bid_at_discovered_with_feedback(db: Database):
     bid = await make_bid(db)
     aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
-    await approvals.decide(aid, status="rejected", decided_by="ray", notes="no", db=db)
-    assert await HITLManager(db).apply_all_approved() == 0
+    await approvals.decide(aid, status="rejected", decided_by="ray", notes="out of scope", db=db)
+    assert (await HITLManager(db).apply_next_approved())["outcome"] == "returned"
     assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
+    assert await db.fetch_val("SELECT feedback FROM bid_feedback") == "out of scope"
+
+
+async def test_feedback_reaches_the_agents_that_rerun_and_is_then_consumed(db: Database):
+    bid = await make_bid(db)
+    await db.execute(
+        "INSERT INTO bid_feedback (rfp_id, gate, from_stage, to_stage, feedback, given_by) "
+        "VALUES (%s, 'compliance', 'drafting', 'decomposition', 'cover M3', 'ray')",
+        (bid["id"],),
+    )
+    await set_stage(db, bid, "decomposition")
+    seen: list[dict] = []
+
+    class Spy:
+        async def run(self, rfp_id: str, context: dict) -> AgentResult:
+            seen.append(context)
+            return AgentResult(agent_name="p", rfp_id=rfp_id, status=AgentStatus.SUCCESS)
+
+    o = orchestrator_with(
+        PricingAgent=lambda: Spy(), ArchitectureAgent=lambda: Spy(), WriterAgent=lambda: Spy()
+    )
+    await o.advance_bid(bid["id"])
+    assert seen and seen[0]["human_feedback_to_address"][0]["feedback"] == "cover M3"
+    assert await db.fetch_val("SELECT consumed_at IS NOT NULL FROM bid_feedback") is True
 
 
 async def test_stale_approval_cannot_skip_a_stage(db: Database):
     """Regression: approving two overlapping approvals moved discovered -> decomposition."""
     bid = await make_bid(db)
     a1 = await pending_approval(db, bid, "qualification", "discovered", "qualified")
-    await approvals.decide(a1, status="approved", decided_by="ray", db=db)
+    await approve(db, a1)
     await HITLManager(db).apply_all_approved()
     assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
     # a second approval for the same, already-passed gate (e.g. a late duplicate)
     a2 = await pending_approval(db, bid, "qualification", "discovered", "qualified")
-    await approvals.decide(a2, status="approved", decided_by="ray", db=db)
+    await approve(db, a2)
     out = await HITLManager(db).apply_next_approved()
     assert out["advanced"] is False and "stale" in out["note"]
     assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
@@ -241,7 +288,7 @@ async def test_approval_without_stage_binding_is_not_applied(db: Database):
         (bid["id"],),
     )
     out = await HITLManager(db).apply_next_approved()
-    assert out["advanced"] is False and "no stage binding" in out["note"]
+    assert out["advanced"] is False and "stage binding" in out["note"]
     assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
 
 
@@ -249,7 +296,7 @@ async def test_failed_advance_does_not_consume_the_approval(db: Database):
     """Regression: the old poller stamped the approval 'done' BEFORE advancing the stage."""
     bid = await make_bid(db)
     aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
-    await approvals.decide(aid, status="approved", decided_by="ray", db=db)
+    await approve(db, aid)
     await db.execute(
         """
         CREATE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS
@@ -273,7 +320,7 @@ async def test_failed_advance_does_not_consume_the_approval(db: Database):
 async def test_concurrent_appliers_apply_an_approval_once(db: Database):
     bid = await make_bid(db)
     aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
-    await approvals.decide(aid, status="approved", decided_by="ray", db=db)
+    await approve(db, aid)
     results = await asyncio.gather(*[HITLManager(db).apply_next_approved() for _ in range(5)])
     applied = [r for r in results if r is not None]
     assert len(applied) == 1 and applied[0]["advanced"] is True

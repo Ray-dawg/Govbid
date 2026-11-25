@@ -1,111 +1,69 @@
 """
-ComplianceAgent — validates proposal compliance against RFP requirements.
+ComplianceAgent: checks drafted sections against the tender's requirements.
 
-Parses Claude's structured output into a ``ComplianceResult`` and, when
-findings exist, triggers a HITL approval gate so a human reviewer can
-sign off before the bid advances.
+Fail closed. The result comes only from the terminal ``submit_result`` tool, validated against
+:class:`ComplianceOutput`. Prose-wrapped, malformed or missing output is an ERROR with
+``passed=False``; it is never read as "no findings". ``passed`` is DERIVED from the validated
+fields (see ``ComplianceOutput.passed``), never taken from the model's say-so.
+
+This agent does not touch approvals: the orchestrator requests the gate's approval from the
+validated result, bound to the exact drafts and checklist that were checked.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
 from govbid.agents.base import BaseAgent
-from govbid.models.enums import AgentStatus, PipelineStage
-from govbid.models.schemas import ComplianceFinding, ComplianceResult
-from govbid.tools import (
-    DB_EXECUTORS,
-    DB_TOOLS,
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
-)
+from govbid.models.enums import AgentStatus
+from govbid.models.schemas import ComplianceOutput, ComplianceResult
+from govbid.tools.registry import build_toolset
 
 logger = logging.getLogger(__name__)
 
 
 class ComplianceAgent(BaseAgent):
-    """Validates compliance and gates on HITL approval when findings exist."""
+    """Validates compliance and reports a derived pass/fail."""
 
     def __init__(self) -> None:
-        tools = DB_TOOLS + EMBED_TOOLS
-        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
-        super().__init__(name="compliance", tools=tools, executor_map=executors)
-
-    # ------------------------------------------------------------------
-    # Overridden run — parse into ComplianceResult + HITL gate
-    # ------------------------------------------------------------------
+        tools, executors, access = build_toolset("compliance")
+        super().__init__(
+            name="compliance",
+            tools=tools,
+            executor_map=executors,
+            tool_access=access,
+            output_model=ComplianceOutput,
+        )
 
     async def run(self, rfp_id: str, context: dict[str, Any]) -> ComplianceResult:
-        """Run compliance check and convert output to ComplianceResult."""
-        # Delegate the agentic loop to BaseAgent
-        base_result = await super().run(rfp_id, context)
+        base = await super().run(rfp_id, context)
 
-        # Parse the structured JSON from Claude's text output
-        findings: list[ComplianceFinding] = []
-        passed = True
-        mandatory_met = 0
-        mandatory_total = 0
-
-        try:
-            raw = json.loads(base_result.output or "{}")
-            mandatory_met = raw.get("mandatory_met", 0)
-            mandatory_total = raw.get("mandatory_total", 0)
-            passed = raw.get("passed", mandatory_met == mandatory_total)
-
-            for f in raw.get("findings", []):
-                findings.append(ComplianceFinding(**f))
-        except (json.JSONDecodeError, TypeError):
-            logger.warning(
-                "[compliance] Could not parse structured output for rfp_id=%s; "
-                "treating raw text as summary",
-                rfp_id,
+        if base.status != AgentStatus.SUCCESS:
+            return ComplianceResult(
+                agent_name=self.name,
+                rfp_id=rfp_id,
+                status=AgentStatus.ERROR,
+                passed=False,
+                errors=base.errors or [base.output],
+                tokens_used=base.tokens_used,
+                iterations=base.iterations,
             )
 
-        requires_approval = len(findings) > 0
-        status = (
-            AgentStatus.AWAITING_APPROVAL if requires_approval else AgentStatus(base_result.status)
-        )
-
-        result = ComplianceResult(
+        report = ComplianceOutput.model_validate(base.data)
+        data = report.model_dump(mode="json")
+        data["passed"] = report.passed
+        return ComplianceResult(
             agent_name=self.name,
             rfp_id=rfp_id,
-            status=status,
-            summary=base_result.output or "",
-            passed=passed,
-            mandatory_met=mandatory_met,
-            mandatory_total=mandatory_total,
-            findings=findings,
-            requires_approval=requires_approval,
-            tokens_used=base_result.tokens_used,
+            status=AgentStatus.SUCCESS,
+            data=data,
+            summary=report.summary,
+            passed=report.passed,
+            mandatory_met=report.mandatory_met,
+            mandatory_total=report.mandatory_total,
+            findings=report.findings,
+            requires_approval=True,
+            tokens_used=base.tokens_used,
+            iterations=base.iterations,
         )
-
-        # If there are findings, request the gate's approval (idempotent per gate). Fail
-        # closed: if it cannot be recorded the run is an error.
-        if requires_approval:
-            try:
-                from govbid.orchestrator.gates import GATES
-                from govbid.orchestrator.hitl import HITLManager
-
-                gate = GATES[PipelineStage.DRAFTING]
-                approval_id = await HITLManager().request_approval(
-                    rfp_id=rfp_id,
-                    checkpoint_type=gate.checkpoint_type,
-                    agent_name=self.name,
-                    data={
-                        "passed": passed,
-                        "mandatory_met": mandatory_met,
-                        "mandatory_total": mandatory_total,
-                        "findings": [f.model_dump() for f in findings],
-                    },
-                    stage_from=gate.stage_from,
-                    stage_to=gate.stage_to,
-                )
-                logger.info("[compliance] approval %s for rfp_id=%s", approval_id, rfp_id)
-            except Exception as exc:
-                logger.exception("[compliance] could not record approval for rfp_id=%s", rfp_id)
-                result.status = AgentStatus.ERROR
-                result.errors.append(f"could not record approval: {exc}")
-
-        return result

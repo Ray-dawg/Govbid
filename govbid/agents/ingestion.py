@@ -12,14 +12,7 @@ import logging
 from typing import Any
 
 from govbid.agents.base import BaseAgent
-from govbid.tools import (
-    DB_EXECUTORS,
-    DB_TOOLS,
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
-    PDF_EXECUTORS,
-    PDF_TOOLS,
-)
+from govbid.tools.registry import build_toolset
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +21,8 @@ class IngestionAgent(BaseAgent):
     """Ingests RFP documents by extracting, embedding, and storing content."""
 
     def __init__(self) -> None:
-        tools = PDF_TOOLS + EMBED_TOOLS + DB_TOOLS
-        executors = {**PDF_EXECUTORS, **EMBED_EXECUTORS, **DB_EXECUTORS}
-        super().__init__(name="ingestion", tools=tools, executor_map=executors)
+        tools, executors, access = build_toolset("ingestion")
+        super().__init__(name="ingestion", tools=tools, executor_map=executors, tool_access=access)
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:
         """Build input message, including PDF data or scrape URL if available.

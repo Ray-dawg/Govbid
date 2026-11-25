@@ -16,7 +16,7 @@ from govbid.models.enums import AgentStatus
 from govbid.models.schemas import AgentResult
 from govbid.repo import approvals, audit
 
-from .conftest import make_bid
+from .conftest import ADMIN_EMAIL, force_stage, make_bid
 
 # ----------------------------------------------------------------------------- health
 
@@ -77,7 +77,7 @@ async def test_unknown_bid_is_404_never_500(client: httpx.AsyncClient, bad_id: s
 
 async def test_advance_at_ready_is_refused(client: httpx.AsyncClient, db: Database):
     bid = await make_bid(db)
-    await db.execute("UPDATE bid_state SET current_stage='ready'")
+    await force_stage(db, bid["id"], "ready")
     r = await client.post(f"/api/bids/{bid['id']}/advance")
     assert r.status_code == 409 and r.json()["result"]["status"] == "error"
     assert (await client.get(f"/api/bids/{bid['id']}")).json()["bid"]["stage"] == "ready"
@@ -157,9 +157,9 @@ async def test_scanned_pdf_without_text_is_rejected(client: httpx.AsyncClient, d
 async def test_oversize_upload_is_rejected(
     client: httpx.AsyncClient, db: Database, monkeypatch: pytest.MonkeyPatch
 ):
-    import govbid.api.routes_bids as routes
+    from govbid.services import ingest_service
 
-    monkeypatch.setattr(routes, "MAX_UPLOAD_BYTES", 100)
+    monkeypatch.setattr(ingest_service, "MAX_UPLOAD_BYTES", 100)
     r = await client.post(
         "/api/bids/ingest", files={"file": ("big.pdf", b"%PDF-" + b"x" * 500, "application/pdf")}
     )
@@ -183,36 +183,79 @@ async def _pending(db: Database, gate: str = "qualification") -> tuple[dict, str
     return bid, aid
 
 
+async def _hash(db: Database, aid: str) -> str:
+    return (await approvals.get(aid, db=db))["artifact_hash"]
+
+
 async def test_list_approve_and_reject(client: httpx.AsyncClient, db: Database):
     _, a1 = await _pending(db)
     _, a2 = await _pending(db)
-    assert (await client.get("/api/approvals")).json()["count"] == 2
+    listing = (await client.get("/api/approvals")).json()
+    assert listing["count"] == 2
+    assert all(len(a["artifact_hash"]) == 64 for a in listing["approvals"])
 
-    r = await client.post(f"/api/approvals/{a1}/approve", json={"decided_by": "ray", "notes": "ok"})
-    assert r.status_code == 200 and r.json() == {"id": a1, "status": "approved"}
+    r = await client.post(
+        f"/api/approvals/{a1}/approve", json={"artifact_hash": await _hash(db, a1), "notes": "ok"}
+    )
+    assert r.status_code == 200 and r.json()["status"] == "approved"
     row = await approvals.get(a1, db=db)
-    assert row["decided_by"] == "ray" and row["reviewer_notes"] == "ok" and row["decided_at"]
+    assert row["reviewer_notes"] == "ok" and row["decided_at"]
+    # the decider is the authenticated user, never something the client typed
+    assert row["decided_by"] == ADMIN_EMAIL
 
-    r = await client.post(f"/api/approvals/{a2}/reject")
+    r = await client.post(f"/api/approvals/{a2}/reject", json={"notes": "scope is wrong"})
     assert r.json()["status"] == "rejected"
     assert (await client.get("/api/approvals")).json()["count"] == 0
 
 
-async def test_approve_with_decided_by_actually_persists(client: httpx.AsyncClient, db: Database):
+async def test_client_cannot_choose_who_decided(client: httpx.AsyncClient, db: Database):
+    """Regression: approvals took ``decided_by`` from the body, so anyone could sign as anyone."""
+    _, aid = await _pending(db)
+    r = await client.post(
+        f"/api/approvals/{aid}/approve",
+        json={"artifact_hash": await _hash(db, aid), "decided_by": "the-ceo"},
+    )
+    assert r.status_code == 422
+    assert (
+        await db.fetch_val("SELECT status FROM approval_queue WHERE id = %s", (aid,)) == "pending"
+    )
+
+
+async def test_approve_persists_and_records_the_real_user(client: httpx.AsyncClient, db: Database):
     """Regression: sending resolved_by hit a non-existent column and silently did nothing."""
     _, aid = await _pending(db)
-    await client.post(f"/api/approvals/{aid}/approve", json={"decided_by": "ray"})
+    await client.post(f"/api/approvals/{aid}/approve", json={"artifact_hash": await _hash(db, aid)})
+    row = await db.fetch_one("SELECT status, decided_by FROM approval_queue WHERE id = %s", (aid,))
+    assert (row["status"], row["decided_by"]) == ("approved", ADMIN_EMAIL)
+
+
+async def test_approving_requires_the_artifact_hash(client: httpx.AsyncClient, db: Database):
+    _, aid = await _pending(db)
+    assert (await client.post(f"/api/approvals/{aid}/approve", json={})).status_code == 422
+    wrong = "0" * 64
+    r = await client.post(f"/api/approvals/{aid}/approve", json={"artifact_hash": wrong})
+    assert r.status_code == 409  # not the artifact this approval covers
     assert (
-        await db.fetch_val("SELECT status FROM approval_queue WHERE id = %s", (aid,)) == "approved"
+        await db.fetch_val("SELECT status FROM approval_queue WHERE id = %s", (aid,)) == "pending"
     )
+
+
+async def test_rejecting_requires_feedback(client: httpx.AsyncClient, db: Database):
+    _, aid = await _pending(db)
+    assert (await client.post(f"/api/approvals/{aid}/reject", json={})).status_code == 422
+    assert (await client.post(f"/api/approvals/{aid}/reject", json={"notes": "  "})).status_code == 422
 
 
 async def test_deciding_twice_is_409_and_unknown_is_404(client: httpx.AsyncClient, db: Database):
     _, aid = await _pending(db)
-    assert (await client.post(f"/api/approvals/{aid}/approve")).status_code == 200
-    assert (await client.post(f"/api/approvals/{aid}/reject")).status_code == 409
-    assert (await client.post(f"/api/approvals/{uuid.uuid4()}/approve")).status_code == 404
-    assert (await client.post("/api/approvals/nope/approve")).status_code == 404
+    ok = {"artifact_hash": await _hash(db, aid)}
+    assert (await client.post(f"/api/approvals/{aid}/approve", json=ok)).status_code == 200
+    assert (await client.post(f"/api/approvals/{aid}/reject", json={"notes": "x"})).status_code == 409
+    assert (await client.post(f"/api/approvals/{aid}/approve", json=ok)).status_code == 409
+    assert (
+        await client.post(f"/api/approvals/{uuid.uuid4()}/approve", json=ok)
+    ).status_code == 404
+    assert (await client.post("/api/approvals/nope/approve", json=ok)).status_code == 404
 
 
 # ----------------------------------------------------------------------------- activity/analytics
@@ -276,17 +319,12 @@ async def test_copilot_returns_agent_output_and_hides_internal_errors(
 # ----------------------------------------------------------------------------- auth + app wiring
 
 
-async def test_api_key_is_enforced_when_configured(db: Database, monkeypatch: pytest.MonkeyPatch):
-    from govbid.main import create_app
-
-    monkeypatch.setenv("API_KEY", "s3cret")
-    get_settings.cache_clear()
-    transport = httpx.ASGITransport(app=create_app(), raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-        assert (await c.get("/api/bids")).status_code == 401
-        assert (await c.get("/api/bids", headers={"X-API-Key": "wrong"})).status_code == 401
-        assert (await c.get("/api/bids", headers={"X-API-Key": "s3cret"})).status_code == 200
-        assert (await c.get("/api/health")).status_code == 200
+async def test_there_is_no_open_mode_and_no_shared_key(anon_client: httpx.AsyncClient):
+    """The old API_KEY mode was open when unset. Now nothing is open by default (see
+    test_auth.py for the full default-closed matrix)."""
+    assert (await anon_client.get("/api/bids")).status_code == 401
+    assert (await anon_client.get("/api/bids", headers={"X-API-Key": "anything"})).status_code == 401
+    assert (await anon_client.get("/api/health")).status_code == 200
 
 
 async def test_all_route_modules_are_registered():
@@ -333,7 +371,7 @@ def test_lifespan_opens_the_database_and_serves(db_dsn: str):
 
     with TestClient(create_app()) as c:
         assert c.get("/api/health").status_code == 200
-        assert c.get("/api/bids").json()["count"] == 0
+        assert c.get("/api/bids").status_code == 401  # served, and closed by default
 
 
 def test_startup_fails_closed_without_a_database_url():

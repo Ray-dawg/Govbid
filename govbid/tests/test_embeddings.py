@@ -17,7 +17,7 @@ from govbid.pipeline.validation import audit_embeddings, run_integrity_checks
 from govbid.services import embed_service
 from govbid.tools.embed_tools import execute_embed_batch, execute_embed_search, execute_embed_text
 
-from .conftest import make_bid
+from .conftest import force_stage, make_bid
 
 
 def fake_vector(text: str, dims: int = EMBEDDING_DIMENSIONS) -> list[float]:
@@ -218,8 +218,6 @@ async def test_integrity_checks_detect_real_problems(db: Database):
     assert failed == {"rfp_without_bid_state"}
     # a bid forced to 'submitted' with no approved submission gate is flagged
     other = await make_bid(db)
-    await db.execute(
-        "UPDATE bid_state SET current_stage='submitted' WHERE rfp_id=%s", (other["id"],)
-    )
+    await force_stage(db, other["id"], "submitted")
     failed = {c["name"] for c in (await run_integrity_checks(db))["checks"] if not c["passed"]}
     assert "submitted_without_submission_approval" in failed

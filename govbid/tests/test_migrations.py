@@ -8,7 +8,7 @@ import pytest
 from govbid.db import Database
 from govbid.db.migrate import MigrationError, discover, migrate_up, status
 
-from .conftest import make_bid
+from .conftest import force_stage, make_bid
 
 
 async def test_all_migrations_applied_on_fresh_database(db: Database):
@@ -152,12 +152,12 @@ async def test_awards_dedupe_key_is_unique(db: Database):
 
 async def test_stage_change_trigger_writes_audit_row(db: Database):
     bid = await make_bid(db)
-    await db.execute(
-        "UPDATE bid_state SET current_stage = 'qualified' WHERE rfp_id = %s", (bid["id"],)
-    )
+    await force_stage(db, bid["id"], "qualified")  # setup: the real path needs an approval
     row = await db.fetch_one("SELECT * FROM agent_logs WHERE action = 'stage_change'")
     assert row["rfp_id"] == bid["id"]
     assert "discovered to qualified" in row["input_summary"]
+    event = await db.fetch_one("SELECT * FROM audit_log WHERE event_type = 'stage_change'")
+    assert event["rfp_id"] == bid["id"] and event["detail"] == {"from": "discovered", "to": "qualified"}
 
 
 async def test_similarity_functions_work(db: Database):
@@ -170,9 +170,10 @@ async def test_similarity_functions_work(db: Database):
     assert len(rows) == 1
 
 
-async def test_advance_stage_function_blocks_going_backwards(db: Database):
-    bid = await make_bid(db)
-    ok = await db.fetch_val("SELECT advance_stage(%s, 'drafting')", (bid["id"],))
-    assert ok["success"] is True
-    bad = await db.fetch_val("SELECT advance_stage(%s, 'qualified')", (bid["id"],))
-    assert bad["success"] is False
+async def test_the_unguarded_advance_stage_function_no_longer_exists(db: Database):
+    """The 007 helper let any caller jump forward several stages (discovered -> drafting) with no
+    approval. Stage movement now goes only through gates, enforced by trigger_guard_stage
+    (tests in test_stage_guard.py); the function is dropped by migration 011."""
+    assert (
+        await db.fetch_val("SELECT count(*) FROM pg_proc WHERE proname = 'advance_stage'") == 0
+    )
