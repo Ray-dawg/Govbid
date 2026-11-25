@@ -35,7 +35,7 @@ including a prompt-injection test where tender text tries to approve itself.*
 |---|---|---|
 | Every critical (1-7) and high (8-21) item of section 6 proven fixed by tests | **18 of 21 fixed with named tests; 3 deferred to the phase that owns the work (17 -> Phase 3, 18 -> Phase 6, 19 -> Phase 4), each with its current mitigation** | **[V]** `test_section6_traceability.py` maps each item to tests and **fails if any named test stops existing** |
 | Prompt-injection test: tender text tries to approve itself | **Passes (8 tests, `test_prompt_injection.py`).** A fully *obedient* scripted model tries 11 forbidden actions (approve, advance, submit, edit controls, raw SQL...) plus cross-bid and out-of-allowlist calls: every one is refused and audited; approvals, stages and controls are unchanged; the end-to-end orchestrator run ends at a *pending* approval | **[V]** real database, real tools/agents/orchestrator; only the LLM is a scripted fake |
-| Full suite | see "Verification run" at the end of this section | **[V]** |
+| Full suite | **378 passed, 0 failed, 0 xfailed** in one process against real PostgreSQL | **[V]** |
 | Lint | `ruff check .` and `ruff format --check .` clean | **[V]** |
 | Real LLM behaviour | **Not verified** | **[U]** no model id/key exists; see Deferred |
 
@@ -136,7 +136,20 @@ durable). #25 (assembly) and the rest remain for Phases 6-7.
 
 ### Verification run
 
-See "Verification run (Phase 1)" in the final summary; commands and results are recorded there.
+CI-equivalent sequence, run locally against an **external** PostgreSQL 16.2 + pgvector 0.6.2
+(`GOVBID_TEST_DATABASE_URL`, the same path CI uses), every step exit 0 **[V]**:
+
+| Step | Result |
+|---|---|
+| `ruff check .` | All checks passed |
+| `ruff format --check .` | 119 files already formatted |
+| `python -m govbid.db.migrate up` (fresh DB) | applied 000-011 + reference seed |
+| `python -m govbid.db.migrate up` again | applied 0 migrations (no-op); seed re-run idempotent |
+| `python -m govbid.db.migrate status` | all 12 applied, no DRIFT |
+| `pytest -q` (one process) | **378 passed, 0 failed, 0 xfailed** (192 s) |
+
+Growth since Phase 0: 222 passed + 4 xfailed -> 378 passed. Not run here: the GitHub Actions run
+itself, Python 3.12, the Docker image/compose.
 
 ### Owner actions needed for Phase 1 (details in OPEN_QUESTIONS.md)
 
