@@ -84,14 +84,13 @@ class BaseAgent:
 
     Example::
 
-        from govbid.tools.db_tools import DB_TOOLS, DB_EXECUTORS
+        from govbid.tools.registry import build_toolset
 
         class DiscoveryAgent(BaseAgent):
             def __init__(self) -> None:
+                tools, executors, access = build_toolset("discovery")  # policy table
                 super().__init__(
-                    name="discovery",
-                    tools=DB_TOOLS,
-                    executor_map=DB_EXECUTORS,
+                    name="discovery", tools=tools, executor_map=executors, tool_access=access
                 )
     """
 

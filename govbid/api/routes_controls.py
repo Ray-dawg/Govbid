@@ -19,7 +19,8 @@ router = APIRouter()
 
 
 class ControlsUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # strict: "yes" / 1 / "false" must not be coerced into a safety setting
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     kill_switch: Optional[bool] = None
     dry_run: Optional[bool] = None

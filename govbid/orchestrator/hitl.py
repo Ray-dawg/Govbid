@@ -132,11 +132,17 @@ class HITLManager:
 
     @staticmethod
     async def _apply_approval(conn: Any, row: dict[str, Any]) -> tuple[str, str]:
-        if row["decided_artifact_hash"] is None or row["decided_artifact_hash"] != row["artifact_hash"]:
+        if (
+            row["decided_artifact_hash"] is None
+            or row["decided_artifact_hash"] != row["artifact_hash"]
+        ):
             return "stale", "approved artifact does not match the requested artifact; nothing moved"
         live = await artifacts.current_hash_for_row(row, db=conn)
         if live != row["artifact_hash"]:
-            return "stale", "the artifact changed after approval; nothing moved (re-request approval)"
+            return (
+                "stale",
+                "the artifact changed after approval; nothing moved (re-request approval)",
+            )
         cur = await conn.execute(
             """
             UPDATE bid_state SET current_stage = %s, stage_entered_at = now()

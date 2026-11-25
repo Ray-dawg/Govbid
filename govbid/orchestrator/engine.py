@@ -24,10 +24,10 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from govbid.db import get_db
 from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import AgentResult
 from govbid.orchestrator.gates import GATES, Gate
-from govbid.db import get_db
 from govbid.repo import bids as bids_repo
 from govbid.repo.errors import NotFound
 from govbid.safety import controls

@@ -114,3 +114,33 @@ def test_no_committed_dotenv_or_secret_like_values():
         if pattern.search(p.read_text("utf-8", errors="ignore"))
     ]
     assert hits == []
+
+
+def test_no_shared_api_key_mechanism_remains():
+    """Phase 1 replaced the shared, optionally-unset API key with users and sessions."""
+    offenders = [
+        str(p.relative_to(ROOT))
+        for p in _py(PKG)
+        if "tests" not in p.parts
+        and re.search(r"X-API-Key|settings\.API_KEY|cfg\.API_KEY", p.read_text("utf-8"))
+    ]
+    assert offenders == []
+    assert "API_KEY=" not in re.sub(
+        r"(ANTHROPIC|OPENAI|VOYAGE)_API_KEY=", "", (ROOT / ".env.example").read_text("utf-8")
+    )
+
+
+def test_agent_code_never_imports_the_approval_or_controls_write_paths():
+    """Agents produce results; only the orchestrator/API touch approvals, stage state, controls."""
+    forbidden = (
+        "govbid.repo.approvals",
+        "govbid.orchestrator.hitl",
+        "govbid.safety.controls import update_controls",
+    )
+    offenders = []
+    for path in sorted((PKG / "agents").glob("*.py")) + sorted((PKG / "tools").glob("*.py")):
+        text = path.read_text("utf-8")
+        for needle in forbidden:
+            if needle in text:
+                offenders.append(f"{path.name}: {needle}")
+    assert offenders == []

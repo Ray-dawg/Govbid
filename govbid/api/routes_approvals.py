@@ -26,7 +26,9 @@ router = APIRouter()
 class ApproveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    artifact_hash: str = Field(min_length=64, max_length=64, description="Hash shown with the approval")
+    artifact_hash: str = Field(
+        min_length=64, max_length=64, description="Hash shown with the approval"
+    )
     notes: str | None = Field(default=None, max_length=5000)
 
 
@@ -69,7 +71,11 @@ async def approve_item(
     approval_id: str, body: ApproveBody, principal: Principal = Depends(require_user)
 ):
     return await _decide(
-        approval_id, principal, status="approved", notes=body.notes, artifact_hash=body.artifact_hash
+        approval_id,
+        principal,
+        status="approved",
+        notes=body.notes,
+        artifact_hash=body.artifact_hash,
     )
 
 

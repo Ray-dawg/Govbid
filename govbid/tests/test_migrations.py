@@ -157,7 +157,10 @@ async def test_stage_change_trigger_writes_audit_row(db: Database):
     assert row["rfp_id"] == bid["id"]
     assert "discovered to qualified" in row["input_summary"]
     event = await db.fetch_one("SELECT * FROM audit_log WHERE event_type = 'stage_change'")
-    assert event["rfp_id"] == bid["id"] and event["detail"] == {"from": "discovered", "to": "qualified"}
+    assert event["rfp_id"] == bid["id"] and event["detail"] == {
+        "from": "discovered",
+        "to": "qualified",
+    }
 
 
 async def test_similarity_functions_work(db: Database):
@@ -174,6 +177,4 @@ async def test_the_unguarded_advance_stage_function_no_longer_exists(db: Databas
     """The 007 helper let any caller jump forward several stages (discovered -> drafting) with no
     approval. Stage movement now goes only through gates, enforced by trigger_guard_stage
     (tests in test_stage_guard.py); the function is dropped by migration 011."""
-    assert (
-        await db.fetch_val("SELECT count(*) FROM pg_proc WHERE proname = 'advance_stage'") == 0
-    )
+    assert await db.fetch_val("SELECT count(*) FROM pg_proc WHERE proname = 'advance_stage'") == 0

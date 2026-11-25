@@ -243,18 +243,20 @@ async def test_approving_requires_the_artifact_hash(client: httpx.AsyncClient, d
 async def test_rejecting_requires_feedback(client: httpx.AsyncClient, db: Database):
     _, aid = await _pending(db)
     assert (await client.post(f"/api/approvals/{aid}/reject", json={})).status_code == 422
-    assert (await client.post(f"/api/approvals/{aid}/reject", json={"notes": "  "})).status_code == 422
+    assert (
+        await client.post(f"/api/approvals/{aid}/reject", json={"notes": "  "})
+    ).status_code == 422
 
 
 async def test_deciding_twice_is_409_and_unknown_is_404(client: httpx.AsyncClient, db: Database):
     _, aid = await _pending(db)
     ok = {"artifact_hash": await _hash(db, aid)}
     assert (await client.post(f"/api/approvals/{aid}/approve", json=ok)).status_code == 200
-    assert (await client.post(f"/api/approvals/{aid}/reject", json={"notes": "x"})).status_code == 409
-    assert (await client.post(f"/api/approvals/{aid}/approve", json=ok)).status_code == 409
     assert (
-        await client.post(f"/api/approvals/{uuid.uuid4()}/approve", json=ok)
-    ).status_code == 404
+        await client.post(f"/api/approvals/{aid}/reject", json={"notes": "x"})
+    ).status_code == 409
+    assert (await client.post(f"/api/approvals/{aid}/approve", json=ok)).status_code == 409
+    assert (await client.post(f"/api/approvals/{uuid.uuid4()}/approve", json=ok)).status_code == 404
     assert (await client.post("/api/approvals/nope/approve", json=ok)).status_code == 404
 
 
@@ -323,7 +325,9 @@ async def test_there_is_no_open_mode_and_no_shared_key(anon_client: httpx.AsyncC
     """The old API_KEY mode was open when unset. Now nothing is open by default (see
     test_auth.py for the full default-closed matrix)."""
     assert (await anon_client.get("/api/bids")).status_code == 401
-    assert (await anon_client.get("/api/bids", headers={"X-API-Key": "anything"})).status_code == 401
+    assert (
+        await anon_client.get("/api/bids", headers={"X-API-Key": "anything"})
+    ).status_code == 401
     assert (await anon_client.get("/api/health")).status_code == 200
 
 

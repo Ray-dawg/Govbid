@@ -33,10 +33,14 @@ async def send_whatsapp_text(to: str, text: str) -> dict[str, Any]:
 
     detail = {"channel": "whatsapp", "to": _last4(to), "chars": len(text), "preview": text[:120]}
     if c.dry_run:
-        await audit.record("outbound", "system", subject="whatsapp", detail={**detail, "would_send": True})
+        await audit.record(
+            "outbound", "system", subject="whatsapp", detail={**detail, "would_send": True}
+        )
         return {"sent": False, "dry_run": True}
 
-    await audit.record("outbound", "system", subject="whatsapp", detail={**detail, "would_send": False})
+    await audit.record(
+        "outbound", "system", subject="whatsapp", detail={**detail, "would_send": False}
+    )
     from govbid.services.whatsapp_service import send_text_message
 
     settings = get_settings()

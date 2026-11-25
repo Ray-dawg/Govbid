@@ -54,7 +54,9 @@ def client_ip(request: Request) -> str:
     trusted proxies, so by default a client cannot choose its own rate-limit bucket."""
     hops = get_settings().TRUSTED_PROXY_HOPS
     if hops > 0:
-        parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        parts = [
+            p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()
+        ]
         if len(parts) >= hops:
             return parts[-hops]
     return request.client.host if request.client else "unknown"

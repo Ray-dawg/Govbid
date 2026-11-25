@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 import pytest
@@ -16,7 +15,7 @@ from govbid.orchestrator.engine import BidOrchestrator
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import approvals, bids
 
-from .conftest import tool_use_message, FakeAnthropic, force_stage, make_bid, text_message
+from .conftest import FakeAnthropic, force_stage, make_bid, tool_use_message
 
 S = PipelineStage
 
@@ -223,12 +222,18 @@ async def test_rejection_returns_the_bid_with_feedback_attached(db: Database):
     bid = await make_bid(db)
     await set_stage(db, bid, "drafting")
     aid = await pending_approval(db, bid, "compliance", "drafting", "review")
-    await approvals.decide(aid, status="rejected", decided_by="ray", notes="M3 is not covered", db=db)
+    await approvals.decide(
+        aid, status="rejected", decided_by="ray", notes="M3 is not covered", db=db
+    )
     out = await HITLManager(db).apply_next_approved()
     assert out["outcome"] == "returned"
     assert await bids.get_stage(bid["id"], db=db) == S.DECOMPOSITION
     fb = await db.fetch_one("SELECT * FROM bid_feedback WHERE rfp_id = %s", (bid["id"],))
-    assert (fb["gate"], fb["from_stage"], fb["to_stage"]) == ("compliance", "drafting", "decomposition")
+    assert (fb["gate"], fb["from_stage"], fb["to_stage"]) == (
+        "compliance",
+        "drafting",
+        "decomposition",
+    )
     assert fb["feedback"] == "M3 is not covered" and fb["given_by"] == "ray"
     assert fb["approval_id"] == (await approvals.get(aid, db=db))["id"]
 

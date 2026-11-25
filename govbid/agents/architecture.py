@@ -22,7 +22,9 @@ class ArchitectureAgent(BaseAgent):
 
     def __init__(self) -> None:
         tools, executors, access = build_toolset("architecture")
-        super().__init__(name="architecture", tools=tools, executor_map=executors, tool_access=access)
+        super().__init__(
+            name="architecture", tools=tools, executor_map=executors, tool_access=access
+        )
 
     # ------------------------------------------------------------------
     # Custom input formatting

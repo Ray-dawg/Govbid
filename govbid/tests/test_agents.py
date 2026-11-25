@@ -21,7 +21,7 @@ from govbid.config import ConfigError
 from govbid.db import Database
 from govbid.models.enums import AgentStatus
 from govbid.repo import approvals
-from govbid.tools.framework import ToolExecutionError, ToolInputError
+from govbid.tools.framework import ToolInputError
 
 from .conftest import FakeAnthropic, make_bid, text_message, tool_use_message
 
@@ -128,7 +128,9 @@ async def test_infrastructure_failure_in_a_tool_aborts_the_run(llm_env, db: Data
     async def broken(_: dict) -> dict:
         raise RuntimeError("DB down")
 
-    agent = agent_with([tool_use_message("t"), text_message("carrying on regardless")], {"t": broken})
+    agent = agent_with(
+        [tool_use_message("t"), text_message("carrying on regardless")], {"t": broken}
+    )
     result = await agent.run("", {})
     assert result.status == AgentStatus.ERROR and "DB down" in " ".join(result.errors)
     assert len(agent.client.messages.calls) == 1  # no second model call after the failure
@@ -269,7 +271,10 @@ async def test_qualification_result_comes_only_from_submit_result(llm_env, db: D
 async def test_invalid_submission_is_sent_back_for_correction_then_accepted(llm_env, db: Database):
     bad = {**QUAL, "score": 180}
     agent = agent_with(
-        [tool_use_message("submit_result", bad), tool_use_message("submit_result", QUAL, tool_id="b")],
+        [
+            tool_use_message("submit_result", bad),
+            tool_use_message("submit_result", QUAL, tool_id="b"),
+        ],
         cls=QualificationAgent,
     )
     result = await agent.run("", {})
@@ -322,9 +327,9 @@ async def test_compliance_with_open_findings_cannot_pass(llm_env, db: Database):
         "findings": [{"requirement_id": "M4", "status": "not_met", "notes": "missing"}],
         "summary": "gap",
     }
-    result = await agent_with(
-        [tool_use_message("submit_result", report)], cls=ComplianceAgent
-    ).run("", {})
+    result = await agent_with([tool_use_message("submit_result", report)], cls=ComplianceAgent).run(
+        "", {}
+    )
     assert result.passed is False and len(result.findings) == 1
 
 

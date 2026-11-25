@@ -65,7 +65,9 @@ async def test_move_stage_is_compare_and_set(db: Database):
     await force_stage(db, bid["id"], "qualified")  # setup: discovered -> qualified is a gate
     assert await bids.move_stage(bid["id"], expected_from=Q, to=X, db=db) is True
     # a stale caller still believing the bid is 'qualified' cannot move it
-    assert await bids.move_stage(bid["id"], expected_from=Q, to=PipelineStage.DRAFTING, db=db) is False
+    assert (
+        await bids.move_stage(bid["id"], expected_from=Q, to=PipelineStage.DRAFTING, db=db) is False
+    )
     assert await bids.get_stage(bid["id"], db=db) == X
     # and the database refuses a gated move that has no approval, even with a correct view
     other = await make_bid(db)

@@ -80,7 +80,11 @@ async def _drafts_snapshot(db: Queryable, rfp_id: Any) -> dict[str, Any]:
         "requirements": [{**r, "description": _digest(r["description"])} for r in requirements],
         "sections": [{**s, "content": _digest(s["content"])} for s in sections],
         "checklist": [
-            {**c, "evidence_text": _digest(c["evidence_text"]), "reviewer_notes": _digest(c["reviewer_notes"])}
+            {
+                **c,
+                "evidence_text": _digest(c["evidence_text"]),
+                "reviewer_notes": _digest(c["reviewer_notes"]),
+            }
             for c in checklist
         ],
     }
@@ -120,7 +124,9 @@ def artifact_hash(checkpoint_type: str, context_text: str, snapshot: dict[str, A
 async def current_hash_for_row(row: dict[str, Any], *, db: Queryable | None = None) -> str:
     """Hash of the artifact as it is NOW, for an existing approval row."""
     db = db or get_db()
-    ctx_row = await _one(db, "SELECT context::text AS t FROM approval_queue WHERE id = %s", (row["id"],))
+    ctx_row = await _one(
+        db, "SELECT context::text AS t FROM approval_queue WHERE id = %s", (row["id"],)
+    )
     context_text = ctx_row["t"] if ctx_row else None
     snap = await live_snapshot(row["rfp_id"], row["checkpoint_type"], db=db)
     return artifact_hash(row["checkpoint_type"], context_text or "null", snap)

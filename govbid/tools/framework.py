@@ -71,7 +71,9 @@ def new_run_context(agent_name: str, rfp_id: str | None) -> RunContext:
     from govbid.repo.bids import as_uuid_or_none
 
     rid = as_uuid_or_none(rfp_id)
-    return RunContext(agent_name=agent_name, rfp_id=str(rid) if rid else None, run_id=uuid.uuid4().hex)
+    return RunContext(
+        agent_name=agent_name, rfp_id=str(rid) if rid else None, run_id=uuid.uuid4().hex
+    )
 
 
 def current_run() -> RunContext:

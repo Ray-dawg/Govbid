@@ -123,7 +123,6 @@ class Settings(BaseSettings):
     def whatsapp_allowed_senders(self) -> frozenset[str]:
         return frozenset(s.strip() for s in self.WHATSAPP_ALLOWED_SENDERS.split(",") if s.strip())
 
-
     def require_database_url(self) -> str:
         if not self.DATABASE_URL:
             raise ConfigError("DATABASE_URL is not set.")

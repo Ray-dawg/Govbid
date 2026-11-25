@@ -80,7 +80,9 @@ async def get_controls(*, db: Database | None = None) -> Controls:
     row = await (db or get_db()).fetch_one("SELECT * FROM system_controls WHERE singleton")
     if row is None:
         # Fail closed: without a controls row nothing is allowed to run.
-        raise KillSwitchEngaged("system_controls row is missing; treating the kill switch as engaged")
+        raise KillSwitchEngaged(
+            "system_controls row is missing; treating the kill switch as engaged"
+        )
     return Controls(
         kill_switch=row["kill_switch"],
         dry_run=row["dry_run"],
@@ -163,6 +165,7 @@ def unattended_allowed(controls: Controls, channel: str, bid_value: float | None
 # ---------------------------------------------------------------------------
 # Budgets
 # ---------------------------------------------------------------------------
+
 
 def day_start() -> datetime:
     """Start of the current budget day (midnight in ``BUDGET_TIMEZONE``), timezone-aware.

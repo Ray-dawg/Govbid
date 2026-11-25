@@ -266,3 +266,15 @@ def tool_use_message(
         stop_reason="tool_use",
         usage=SimpleNamespace(input_tokens=10, output_tokens=10),
     )
+
+
+def multi_tool_use_message(calls: list[tuple[str, dict[str, Any]]]) -> Any:
+    """One assistant turn that requests several tools at once."""
+    return SimpleNamespace(
+        content=[
+            SimpleNamespace(type="tool_use", id=f"tu_{i}", name=name, input=args)
+            for i, (name, args) in enumerate(calls)
+        ],
+        stop_reason="tool_use",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=10),
+    )

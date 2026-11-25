@@ -131,7 +131,9 @@ def create_app() -> FastAPI:
             get_settings().RATE_LIMIT_DEFAULT, "global", client_ip(request)
         ):
             return JSONResponse(
-                status_code=429, content={"detail": "Too many requests"}, headers={"Retry-After": "60"}
+                status_code=429,
+                content={"detail": "Too many requests"},
+                headers={"Retry-After": "60"},
             )
         return await call_next(request)
 

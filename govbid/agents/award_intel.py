@@ -23,7 +23,9 @@ class AwardIntelAgent(BaseAgent):
 
     def __init__(self) -> None:
         tools, executors, access = build_toolset("award_intel")
-        super().__init__(name="award_intel", tools=tools, executor_map=executors, tool_access=access)
+        super().__init__(
+            name="award_intel", tools=tools, executor_map=executors, tool_access=access
+        )
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:
         """Build input with department, NAICS code, and RFP details."""
