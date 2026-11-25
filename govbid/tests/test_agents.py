@@ -1,494 +1,305 @@
-"""
-Tests for GovBid AI agent classes.
-
-Covers BaseAgent tool-use loop, retry logic, timeout protection,
-and specialised agent subclasses (ingestion, qualification,
-compliance, copilot).
-"""
+"""Agent tests: the real BaseAgent loop against a scripted client and a real database."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
-import sys
-from pathlib import Path
+import uuid
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
 
+import anthropic
+import httpx
 import pytest
 
+from govbid.agents.base import BaseAgent
+from govbid.agents.compliance import ComplianceAgent
+from govbid.agents.copilot import CopilotAgent
+from govbid.agents.ingestion import IngestionAgent
+from govbid.agents.qualification import QualificationAgent
+from govbid.config import ConfigError
+from govbid.db import Database
 from govbid.models.enums import AgentStatus
-from govbid.models.schemas import AgentResult
+from govbid.repo import approvals
 
-# ---------------------------------------------------------------------------
-# Mock heavy service modules BEFORE any agent subclass is imported.
-# The tool modules import govbid.services.* which pull in pymupdf, supabase
-# client, etc. — none of which are needed (or safe to load) in unit tests.
-# ---------------------------------------------------------------------------
-
-_MOCK_TOOLS: list[dict[str, Any]] = [
-    {"name": "supabase_query", "description": "query", "input_schema": {"type": "object", "properties": {}}},
-]
-
-_MOCK_EXECUTORS: dict[str, AsyncMock] = {
-    "pdf_extract": AsyncMock(return_value={"text": "extracted"}),
-    "pdf_extract_tables": AsyncMock(return_value={"tables": []}),
-    "pdf_chunk": AsyncMock(return_value={"chunks": []}),
-    "embed_text": AsyncMock(return_value={"embedding": [0.1] * 10}),
-    "embed_batch": AsyncMock(return_value={"embeddings": []}),
-    "embed_search": AsyncMock(return_value={"results": []}),
-    "supabase_query": AsyncMock(return_value={"records": []}),
-    "supabase_insert": AsyncMock(return_value={"records": []}),
-    "supabase_update": AsyncMock(return_value={"records": []}),
-    "supabase_upsert": AsyncMock(return_value={"records": []}),
-    "supabase_rpc": AsyncMock(return_value={"data": []}),
-}
-
-# Create mock tool modules
-_mock_tools_init = MagicMock()
-_mock_tools_init.PDF_TOOLS = _MOCK_TOOLS
-_mock_tools_init.PDF_EXECUTORS = {k: v for k, v in _MOCK_EXECUTORS.items() if k.startswith("pdf_")}
-_mock_tools_init.EMBED_TOOLS = _MOCK_TOOLS
-_mock_tools_init.EMBED_EXECUTORS = {k: v for k, v in _MOCK_EXECUTORS.items() if k.startswith("embed_")}
-_mock_tools_init.SUPABASE_TOOLS = _MOCK_TOOLS
-_mock_tools_init.SUPABASE_EXECUTORS = {k: v for k, v in _MOCK_EXECUTORS.items() if k.startswith("supabase_")}
-
-# Save originals BEFORE mocking so other test modules aren't affected.
-# We only need mocks when importing agent subclasses (which pull in heavy deps).
-_SAVED_MODULES: dict[str, Any] = {}
-_MODULES_TO_MOCK = [
-    "govbid.tools", "govbid.tools.pdf_tools", "govbid.tools.embed_tools",
-    "govbid.tools.supabase_tools", "govbid.tools.pricing_tools",
-    "govbid.tools.assembly_tools",
-]
-
-for mod in _MODULES_TO_MOCK:
-    if mod in sys.modules:
-        _SAVED_MODULES[mod] = sys.modules[mod]
-
-# Only mock service submodules that aren't already loaded.
-# NEVER mock "govbid.services" itself — it's a real package needed by other tests.
-for mod in (
-    "govbid.services.pdf_service",
-    "govbid.services.embed_service",
-    "govbid.services.pricing_service",
-):
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Mock the tools package so agent subclass imports succeed
-sys.modules["govbid.tools.pdf_tools"] = MagicMock(
-    PDF_TOOLS=_mock_tools_init.PDF_TOOLS,
-    PDF_EXECUTORS=_mock_tools_init.PDF_EXECUTORS,
-)
-sys.modules["govbid.tools.embed_tools"] = MagicMock(
-    EMBED_TOOLS=_mock_tools_init.EMBED_TOOLS,
-    EMBED_EXECUTORS=_mock_tools_init.EMBED_EXECUTORS,
-)
-
-# Mock supabase_tools executors as module-level functions
-_mock_supa_mod = MagicMock()
-_mock_supa_mod.SUPABASE_TOOLS = _mock_tools_init.SUPABASE_TOOLS
-_mock_supa_mod.SUPABASE_EXECUTORS = _mock_tools_init.SUPABASE_EXECUTORS
-_mock_supa_mod.execute_supabase_query = _MOCK_EXECUTORS["supabase_query"]
-_mock_supa_mod.execute_supabase_insert = _MOCK_EXECUTORS["supabase_insert"]
-_mock_supa_mod.execute_supabase_update = _MOCK_EXECUTORS["supabase_update"]
-_mock_supa_mod.execute_supabase_upsert = _MOCK_EXECUTORS["supabase_upsert"]
-_mock_supa_mod.execute_supabase_rpc = _MOCK_EXECUTORS["supabase_rpc"]
-sys.modules["govbid.tools.supabase_tools"] = _mock_supa_mod
-
-# Mock pricing + assembly tools
-sys.modules["govbid.tools.pricing_tools"] = MagicMock(
-    PRICING_TOOLS=_MOCK_TOOLS, PRICING_EXECUTORS={},
-)
-sys.modules["govbid.tools.assembly_tools"] = MagicMock(
-    ASSEMBLY_TOOLS=_MOCK_TOOLS, ASSEMBLY_EXECUTORS={},
-)
-
-# Now mock govbid.tools itself to re-export everything
-_tools_pkg = MagicMock()
-for attr in (
-    "PDF_TOOLS", "PDF_EXECUTORS",
-    "EMBED_TOOLS", "EMBED_EXECUTORS",
-    "SUPABASE_TOOLS", "SUPABASE_EXECUTORS",
-    "PRICING_TOOLS", "PRICING_EXECUTORS",
-    "ASSEMBLY_TOOLS", "ASSEMBLY_EXECUTORS",
-):
-    setattr(_tools_pkg, attr, getattr(_mock_tools_init, attr, []))
-sys.modules["govbid.tools"] = _tools_pkg
+from .conftest import FakeAnthropic, make_bid, text_message, tool_use_message
 
 
-def _restore_modules():
-    """Restore original sys.modules after agent imports are done."""
-    for mod, original in _SAVED_MODULES.items():
-        sys.modules[mod] = original
-
-
-# Schedule restoration after all module-level imports are done
-import atexit
-atexit.register(_restore_modules)
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_text_block(text: str) -> MagicMock:
-    block = MagicMock()
-    block.type = "text"
-    block.text = text
-    return block
-
-
-def _make_tool_use_block(
-    tool_name: str = "supabase_query",
-    tool_input: dict | None = None,
-    call_id: str = "call_001",
-) -> MagicMock:
-    block = MagicMock()
-    block.type = "tool_use"
-    block.name = tool_name
-    block.input = tool_input or {"table": "bids"}
-    block.id = call_id
-    return block
-
-
-def _make_response(
-    content_blocks: list[MagicMock],
-    stop_reason: str = "end_turn",
-    input_tokens: int = 100,
-    output_tokens: int = 50,
-) -> MagicMock:
-    resp = MagicMock()
-    resp.content = content_blocks
-    resp.stop_reason = stop_reason
-    resp.usage = MagicMock()
-    resp.usage.input_tokens = input_tokens
-    resp.usage.output_tokens = output_tokens
-    return resp
-
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+def agent_with(script: list[Any], executors: dict[str, Any] | None = None, cls=BaseAgent, **kw):
+    if cls is BaseAgent:
+        agent = BaseAgent(name="copilot", tools=[], executor_map=executors or {})
+    else:
+        agent = cls(**kw)
+    agent.client = FakeAnthropic(script)
+    return agent
 
 
 @pytest.fixture(autouse=True)
-def _write_test_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Write a minimal prompt file and point BaseAgent at it."""
-    prompts_dir = tmp_path / "prompts"
-    prompts_dir.mkdir()
-    for name in (
-        "test_agent", "ingestion", "qualification", "compliance",
-        "copilot", "award_intel", "decomposer", "pricing",
-        "architecture", "writer",
-    ):
-        (prompts_dir / f"{name}.md").write_text(f"You are the {name} agent.")
-    monkeypatch.setattr(
-        "govbid.agents.base._PROMPTS_DIR", prompts_dir
+def _no_real_sleep(monkeypatch: pytest.MonkeyPatch):
+    async def instant(_: float) -> None:
+        return None
+
+    monkeypatch.setattr("govbid.agents.base.asyncio.sleep", instant)
+
+
+# ----------------------------------------------------------------------------- configuration
+
+
+def test_agent_refuses_to_exist_without_llm_configuration():
+    with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
+        BaseAgent(name="copilot", tools=[], executor_map={})
+
+
+def test_agent_refuses_to_exist_without_a_model_id(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    from govbid.config import get_settings
+
+    get_settings.cache_clear()
+    with pytest.raises(ConfigError, match="LLM_MODEL"):
+        BaseAgent(name="copilot", tools=[], executor_map={})
+
+
+def test_no_model_id_is_hard_coded_in_source():
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    offenders = [
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if "tests" not in p.parts and re.search(r"claude-(?:sonnet|opus|haiku|\d)", p.read_text("utf-8"))
+    ]
+    assert offenders == []
+
+
+def test_prompt_is_loaded_and_missing_prompt_is_an_error(llm_env):
+    agent = BaseAgent(name="copilot", tools=[], executor_map={})
+    assert "CopilotAgent" in agent.system_prompt
+    with pytest.raises(FileNotFoundError):
+        BaseAgent(name="no_such_agent", tools=[], executor_map={})
+
+
+# ----------------------------------------------------------------------------- the loop
+
+
+async def test_simple_turn_returns_output_and_writes_audit_row(llm_env, db: Database):
+    bid = await make_bid(db)
+    agent = agent_with([text_message("Done.", tokens=150)])
+    result = await agent.run(str(bid["id"]), {})
+    assert result.status == AgentStatus.SUCCESS and result.output == "Done."
+    assert result.tokens_used == 150
+    call = agent.client.messages.calls[0]
+    assert call["model"] == "test-model-id"  # from configuration, never hard-coded
+    row = await db.fetch_one("SELECT * FROM agent_logs WHERE action = 'agent_run'")
+    assert (row["agent_name"], row["status"], row["token_count"]) == ("copilot", "completed", 150)
+    assert row["rfp_id"] == bid["id"] and row["duration_ms"] >= 0
+
+
+async def test_tool_use_round_trip_with_non_json_native_results(llm_env, db: Database):
+    seen: list[dict] = []
+
+    async def lookup(args: dict) -> dict:
+        seen.append(args)
+        return {"id": uuid.uuid4(), "at": dt.datetime.now(dt.timezone.utc), "n": 3}
+
+    agent = agent_with(
+        [tool_use_message("lookup", {"q": "x"}), text_message("Result after tool call.")],
+        {"lookup": lookup},
+    )
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.SUCCESS and result.iterations == 1
+    assert seen == [{"q": "x"}]
+    sent = agent.client.messages.calls[1]["messages"][-1]["content"][0]
+    assert sent["type"] == "tool_result" and json.loads(sent["content"])["n"] == 3
+
+
+async def test_unknown_tool_is_reported_to_the_model(llm_env, db: Database):
+    agent = agent_with([tool_use_message("nonexistent"), text_message("ok")])
+    result = await agent.run("", {})
+    sent = agent.client.messages.calls[1]["messages"][-1]["content"][0]["content"]
+    assert result.status == AgentStatus.SUCCESS and "not available" in sent
+
+
+async def test_tool_exception_is_reported_to_the_model_not_swallowed_silently(llm_env, db: Database):
+    async def broken(_: dict) -> dict:
+        raise RuntimeError("DB down")
+
+    agent = agent_with([tool_use_message("t"), text_message("recovered")], {"t": broken})
+    result = await agent.run("", {})
+    sent = agent.client.messages.calls[1]["messages"][-1]["content"][0]["content"]
+    assert result.output == "recovered" and "DB down" in sent
+
+
+async def test_transient_api_errors_are_retried(llm_env, db: Database):
+    req = httpx.Request("POST", "https://api.example.invalid")
+    flaky = anthropic.APIConnectionError(request=req)
+    agent = agent_with([flaky, flaky, text_message("finally")])
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.SUCCESS and result.output == "finally"
+    assert len(agent.client.messages.calls) == 3
+
+
+async def test_exhausted_retries_become_an_error_result_and_a_failed_audit_row(llm_env, db: Database):
+    req = httpx.Request("POST", "https://api.example.invalid")
+    agent = agent_with([anthropic.APIConnectionError(request=req)] * 3)
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.ERROR
+    row = await db.fetch_one("SELECT * FROM agent_logs WHERE action = 'agent_run'")
+    assert row["status"] == "failed" and row["error_message"]
+
+
+async def test_non_retryable_api_error_fails_immediately(llm_env, db: Database):
+    resp = httpx.Response(400, request=httpx.Request("POST", "https://x.invalid"))
+    bad = anthropic.BadRequestError("nope", response=resp, body=None)
+    agent = agent_with([bad, text_message("never reached")])
+    result = await agent.run("", {})
+    assert result.status == AgentStatus.ERROR and len(agent.client.messages.calls) == 1
+
+
+async def test_audit_failure_is_not_silent(llm_env, db: Database):
+    """A run that cannot be audited must not look like it succeeded."""
+    await db.execute("DROP TABLE agent_logs CASCADE")
+    agent = agent_with([text_message("hi")])
+    with pytest.raises(Exception):
+        await agent.run("", {})
+
+
+async def test_loop_stops_at_the_iteration_ceiling(llm_env, db: Database):
+    calls: list[int] = []
+
+    async def t(_: dict) -> dict:
+        calls.append(1)
+        return {"ok": True}
+
+    agent = agent_with([tool_use_message("t", tool_id=f"id{i}") for i in range(30)], {"t": t})
+    await agent.run("", {})
+    assert len(calls) == 10
+
+
+# Known defects, specified now and fixed in Phase 1 ("fail-closed parsers"). strict=True makes
+# the suite fail the moment one is fixed, forcing this marker to be removed.
+
+
+@pytest.mark.xfail(strict=True, reason="Phase 1: hitting the iteration ceiling must be an error")
+async def test_iteration_ceiling_is_an_error(llm_env, db: Database):
+    async def t(_: dict) -> dict:
+        return {}
+
+    agent = agent_with([tool_use_message("t", tool_id=f"id{i}") for i in range(30)], {"t": t})
+    assert (await agent.run("", {})).status == AgentStatus.ERROR
+
+
+@pytest.mark.xfail(strict=True, reason="Phase 1: a truncated (max_tokens) response must be an error")
+async def test_truncated_response_is_an_error(llm_env, db: Database):
+    msg = text_message("half a sentence and")
+    msg.stop_reason = "max_tokens"
+    assert (await agent_with([msg]).run("", {})).status == AgentStatus.ERROR
+
+
+def test_build_input_formats_context(llm_env):
+    agent = BaseAgent(name="copilot", tools=[], executor_map={})
+    out = agent._build_input("rfp-1", {"note": "hello", "data": {"a": 1}, "items": [1, 2]})
+    assert "RFP ID: rfp-1" in out and "note: hello" in out and '"a": 1' in out
+
+
+# ----------------------------------------------------------------------------- specific agents
+
+
+def test_ingestion_agent_tool_sets(llm_env):
+    names = set(IngestionAgent().executor_map)
+    assert {"pdf_extract", "pdf_chunk", "embed_text", "supabase_query"} <= names
+
+
+def test_ingestion_input_includes_pdf_or_url(llm_env):
+    a = IngestionAgent()
+    assert "pdf_base64: QUJD" in a._build_input("r", {"pdf_base64": "QUJD"})
+    assert "scrape_url: http://x" in a._build_input("r", {"scrape_url": "http://x"})
+
+
+def test_copilot_input_formats_history_and_message(llm_env):
+    out = CopilotAgent()._build_input(
+        "r1", {"message": "status?", "history": [{"role": "user", "content": "hi"}]}
+    )
+    assert "[user]: hi" in out and "User message: status?" in out and "Active RFP ID: r1" in out
+
+
+QUAL_JSON = {"go_decision": True, "score": 78.5, "risk_flags": ["tight"], "rationale": "fits"}
+
+
+async def test_qualification_parses_verdict_and_requests_the_gate(llm_env, db: Database):
+    bid = await make_bid(db)
+    reply = "```json\n" + json.dumps(QUAL_JSON) + "\n```"
+    agent = agent_with([text_message(reply)], cls=QualificationAgent)
+    result = await agent.run(str(bid["id"]), {})
+    assert result.go_decision is True and result.score == 78.5
+    assert result.status == AgentStatus.AWAITING_APPROVAL
+    [row] = await approvals.list_pending(db=db)
+    assert (row["checkpoint_type"], row["stage_from"], row["stage_to"]) == (
+        "qualification", "discovered", "qualified",
     )
 
 
-@pytest.fixture()
-def simple_end_turn() -> MagicMock:
-    return _make_response([_make_text_block("Done.")])
-
-
-@pytest.fixture()
-def tool_use_then_end_turn() -> list[MagicMock]:
-    tool_resp = _make_response(
-        [_make_tool_use_block()], stop_reason="tool_use"
+async def test_unparseable_qualification_is_no_go_and_still_needs_a_human(llm_env, db: Database):
+    bid = await make_bid(db)
+    result = await agent_with([text_message("I think maybe?")], cls=QualificationAgent).run(
+        str(bid["id"]), {}
     )
-    end_resp = _make_response([_make_text_block("Result after tool call.")])
-    return [tool_resp, end_resp]
+    assert result.go_decision is False and result.score == 0
+    assert result.status == AgentStatus.AWAITING_APPROVAL
 
 
-# ---------------------------------------------------------------------------
-# BaseAgent tests
-# ---------------------------------------------------------------------------
+async def test_qualification_fails_closed_when_the_approval_cannot_be_recorded(llm_env, db: Database):
+    reply = "```json\n" + json.dumps(QUAL_JSON) + "\n```"
+    agent = agent_with([text_message(reply)], cls=QualificationAgent)
+    result = await agent.run("not-a-real-bid-id", {})  # approval insert is impossible
+    assert result.status == AgentStatus.ERROR
+    assert "could not record approval" in " ".join(result.errors)
 
 
-class TestBaseAgentInit:
-    def test_loads_prompt_and_stores_fields(self):
-        from govbid.agents.base import BaseAgent
+async def test_compliance_with_findings_requests_the_gate(llm_env, db: Database):
+    bid = await make_bid(db)
+    verdict = {
+        "passed": False, "mandatory_met": 3, "mandatory_total": 4,
+        "findings": [{"requirement_id": "M4", "status": "not_met", "notes": "missing"}],
+    }
+    result = await agent_with([text_message(json.dumps(verdict))], cls=ComplianceAgent).run(
+        str(bid["id"]), {}
+    )
+    assert result.passed is False and len(result.findings) == 1
+    assert result.status == AgentStatus.AWAITING_APPROVAL
+    [row] = await approvals.list_pending(db=db)
+    assert (row["checkpoint_type"], row["stage_to"]) == ("compliance", "review")
 
-        tools: list[dict[str, Any]] = [{"name": "t", "description": "d", "input_schema": {}}]
-        executors: dict[str, Any] = {"t": AsyncMock()}
-        agent = BaseAgent(name="test_agent", tools=tools, executor_map=executors)
 
-        assert agent.name == "test_agent"
-        assert "test_agent" in agent.system_prompt
-        assert len(agent.tools) == 1
-        assert "t" in agent.executor_map
+async def test_compliance_without_findings_does_not_request_approval(llm_env, db: Database):
+    bid = await make_bid(db)
+    verdict = {"passed": True, "mandatory_met": 4, "mandatory_total": 4, "findings": []}
+    result = await agent_with([text_message(json.dumps(verdict))], cls=ComplianceAgent).run(
+        str(bid["id"]), {}
+    )
+    assert result.status == AgentStatus.SUCCESS and result.passed is True
+    assert await approvals.list_pending(db=db) == []
 
 
-class TestBaseAgentRun:
-    @pytest.mark.asyncio
-    async def test_simple_end_turn(self, simple_end_turn: MagicMock):
-        from govbid.agents.base import BaseAgent
+# Phase 1 items, specified now.
 
-        agent = BaseAgent(name="test_agent", tools=[], executor_map={})
-        agent._call_api = AsyncMock(return_value=simple_end_turn)
-        agent._log_run = AsyncMock()
 
-        result = await agent.run("rfp-1", {})
+@pytest.mark.xfail(strict=True, reason="Phase 1: unparseable compliance output must fail closed")
+async def test_prose_wrapped_compliance_json_must_not_pass(llm_env, db: Database):
+    bid = await make_bid(db)
+    reply = 'Here is my review:\n{"passed": false, "findings": [{"requirement_id": "M1", "status": "not_met"}]}'
+    result = await agent_with([text_message(reply)], cls=ComplianceAgent).run(str(bid["id"]), {})
+    assert result.passed is not True
 
-        assert isinstance(result, AgentResult)
-        assert result.status == AgentStatus.SUCCESS
-        assert result.output == "Done."
-        assert result.tokens_used == 150
 
-    @pytest.mark.asyncio
-    async def test_with_tool_use(self, tool_use_then_end_turn: list[MagicMock]):
-        from govbid.agents.base import BaseAgent
+@pytest.mark.xfail(strict=True, reason="Phase 1: the copilot must be read-only in code")
+def test_copilot_has_no_write_tools(llm_env):
+    assert set(CopilotAgent().executor_map) <= {"supabase_query", "embed_search", "embed_text"}
 
-        executor = AsyncMock(return_value={"records": [{"id": "1"}]})
-        agent = BaseAgent(
-            name="test_agent",
-            tools=[],
-            executor_map={"supabase_query": executor},
-        )
-        agent._call_api = AsyncMock(side_effect=tool_use_then_end_turn)
-        agent._log_run = AsyncMock()
 
-        result = await agent.run("rfp-1", {})
+def test_agents_cannot_reach_protected_tables_through_their_tools(llm_env):
+    """Interim guard until Phase 1: no tool call can write approvals, stage state or audit."""
+    from govbid.tools import db_tools
 
-        assert result.status == AgentStatus.SUCCESS
-        assert result.output == "Result after tool call."
-        executor.assert_called_once()
-        assert result.iterations == 1
-
-    @pytest.mark.asyncio
-    async def test_unknown_tool_returns_error_dict(self):
-        from govbid.agents.base import BaseAgent
-
-        tool_resp = _make_response(
-            [_make_tool_use_block("nonexistent_tool")], stop_reason="tool_use"
-        )
-        end_resp = _make_response([_make_text_block("ok")])
-
-        agent = BaseAgent(name="test_agent", tools=[], executor_map={})
-        agent._call_api = AsyncMock(side_effect=[tool_resp, end_resp])
-        agent._log_run = AsyncMock()
-
-        result = await agent.run("rfp-1", {})
-        assert result.status == AgentStatus.SUCCESS
-
-    @pytest.mark.asyncio
-    async def test_executor_error_returns_error_dict(self):
-        from govbid.agents.base import BaseAgent
-
-        failing_executor = AsyncMock(side_effect=RuntimeError("DB down"))
-        tool_resp = _make_response(
-            [_make_tool_use_block("my_tool")], stop_reason="tool_use"
-        )
-        end_resp = _make_response([_make_text_block("recovered")])
-
-        agent = BaseAgent(
-            name="test_agent", tools=[], executor_map={"my_tool": failing_executor}
-        )
-        agent._call_api = AsyncMock(side_effect=[tool_resp, end_resp])
-        agent._log_run = AsyncMock()
-
-        result = await agent.run("rfp-1", {})
-        assert result.status == AgentStatus.SUCCESS
-        assert result.output == "recovered"
-
-    @pytest.mark.asyncio
-    async def test_max_iterations_forces_stop(self):
-        from govbid.agents.base import BaseAgent
-
-        endless_tool_resp = _make_response(
-            [_make_tool_use_block()], stop_reason="tool_use"
-        )
-        executor = AsyncMock(return_value={"ok": True})
-
-        agent = BaseAgent(
-            name="test_agent", tools=[], executor_map={"supabase_query": executor}
-        )
-        agent._call_api = AsyncMock(return_value=endless_tool_resp)
-        agent._log_run = AsyncMock()
-
-        result = await agent.run("rfp-1", {})
-        assert result.iterations == 10 or result.status in (
-            AgentStatus.SUCCESS, AgentStatus.ERROR
-        )
-
-    @pytest.mark.asyncio
-    async def test_api_failure_returns_error(self):
-        import anthropic
-        from govbid.agents.base import BaseAgent
-
-        agent = BaseAgent(name="test_agent", tools=[], executor_map={})
-        agent._call_api = AsyncMock(
-            side_effect=anthropic.APIConnectionError(request=MagicMock())
-        )
-        agent._log_run = AsyncMock()
-
-        result = await agent.run("rfp-1", {})
-        assert result.status == AgentStatus.ERROR
-
-
-class TestBaseAgentBuildInput:
-    def test_formats_rfp_id_and_context(self):
-        from govbid.agents.base import BaseAgent
-
-        agent = BaseAgent(name="test_agent", tools=[], executor_map={})
-        msg = agent._build_input("rfp-42", {"department": "PSPC", "value": 100000})
-
-        assert "rfp-42" in msg
-        assert "department" in msg
-        assert "PSPC" in msg
-
-
-# ---------------------------------------------------------------------------
-# IngestionAgent tests
-# ---------------------------------------------------------------------------
-
-
-class TestIngestionAgent:
-    def test_init_has_all_tool_sets(self):
-        from govbid.agents.ingestion import IngestionAgent
-
-        agent = IngestionAgent()
-        assert agent.name == "ingestion"
-        assert len(agent.executor_map) > 0
-
-    def test_build_input_with_pdf(self):
-        from govbid.agents.ingestion import IngestionAgent
-
-        agent = IngestionAgent()
-        msg = agent._build_input("rfp-1", {"pdf_base64": "ABC123", "title": "Test"})
-        assert "pdf_base64" in msg
-        assert "pdf_extract" in msg
-        assert "title" in msg
-
-
-# ---------------------------------------------------------------------------
-# QualificationAgent tests
-# ---------------------------------------------------------------------------
-
-
-class TestQualificationAgent:
-    def test_init(self):
-        from govbid.agents.qualification import QualificationAgent
-
-        agent = QualificationAgent()
-        assert agent.name == "qualification"
-
-    @pytest.mark.asyncio
-    async def test_returns_qualification_result(self):
-        from govbid.agents.qualification import QualificationAgent
-        from govbid.models.schemas import QualificationResult
-
-        agent = QualificationAgent()
-
-        json_output = json.dumps({
-            "go_decision": True,
-            "score": 85.0,
-            "risk_flags": ["clearance_required"],
-            "rationale": "Strong fit",
-            "requires_approval": False,
-        })
-        base_result = AgentResult(
-            agent_name="qualification",
-            rfp_id="rfp-1",
-            status=AgentStatus.SUCCESS,
-            output=json_output,
-            tokens_used=200,
-        )
-
-        with patch.object(
-            QualificationAgent.__bases__[0], "run",
-            new_callable=AsyncMock, return_value=base_result,
-        ):
-            result = await agent.run("rfp-1", {})
-
-        assert isinstance(result, QualificationResult)
-        assert result.go_decision is True
-        assert result.score == 85.0
-        assert "clearance_required" in result.risk_flags
-
-
-# ---------------------------------------------------------------------------
-# ComplianceAgent tests
-# ---------------------------------------------------------------------------
-
-
-class TestComplianceAgent:
-    def test_init(self):
-        from govbid.agents.compliance import ComplianceAgent
-
-        agent = ComplianceAgent()
-        assert agent.name == "compliance"
-
-    @pytest.mark.asyncio
-    async def test_returns_compliance_result(self):
-        from govbid.agents.compliance import ComplianceAgent
-        from govbid.models.schemas import ComplianceResult
-
-        agent = ComplianceAgent()
-
-        json_output = json.dumps({
-            "passed": False,
-            "mandatory_met": 4,
-            "mandatory_total": 5,
-            "findings": [
-                {
-                    "requirement_id": "R-3",
-                    "status": "not_met",
-                    "section_ref": "3.2",
-                    "notes": "Missing security clearance evidence",
-                }
-            ],
-        })
-        base_result = AgentResult(
-            agent_name="compliance",
-            rfp_id="rfp-1",
-            status=AgentStatus.SUCCESS,
-            output=json_output,
-            tokens_used=300,
-        )
-
-        with patch.object(
-            ComplianceAgent.__bases__[0], "run",
-            new_callable=AsyncMock, return_value=base_result,
-        ), patch(
-            "govbid.orchestrator.hitl.HITLManager"
-        ) as MockHITL:
-            MockHITL.return_value.request_approval = AsyncMock(return_value="appr-1")
-            result = await agent.run("rfp-1", {})
-
-        assert isinstance(result, ComplianceResult)
-        assert result.passed is False
-        assert result.mandatory_met == 4
-        assert len(result.findings) == 1
-        assert result.requires_approval is True
-
-
-# ---------------------------------------------------------------------------
-# CopilotAgent tests
-# ---------------------------------------------------------------------------
-
-
-class TestCopilotAgent:
-    def test_init(self):
-        from govbid.agents.copilot import CopilotAgent
-
-        agent = CopilotAgent()
-        assert agent.name == "copilot"
-
-    def test_build_input_with_message_and_history(self):
-        from govbid.agents.copilot import CopilotAgent
-
-        agent = CopilotAgent()
-        msg = agent._build_input("rfp-1", {
-            "message": "What is the deadline?",
-            "history": [
-                {"role": "user", "content": "Hello"},
-                {"role": "assistant", "content": "Hi, how can I help?"},
-            ],
-        })
-        assert "What is the deadline?" in msg
-        assert "Conversation history:" in msg
-        assert "rfp-1" in msg
+    protected = {"approval_queue", "bid_state", "agent_logs", "company_profile", "templates",
+                 "user_preferences", "awards", "schema_migrations"}
+    assert protected.isdisjoint(db_tools.WRITABLE_TABLES)

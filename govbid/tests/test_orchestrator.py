@@ -1,353 +1,266 @@
-"""
-Tests for GovBid AI orchestrator: engine, HITL manager, and scheduler.
-"""
+"""Orchestrator, gates and HITL application, on real PostgreSQL with stub agents."""
 
 from __future__ import annotations
 
-import sys
+import asyncio
+import json
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Mock heavy tool/service modules before orchestrator imports them.
-# ---------------------------------------------------------------------------
-
-_mock_supa = MagicMock()
-_mock_supa.execute_supabase_query = AsyncMock(return_value={"records": []})
-_mock_supa.execute_supabase_insert = AsyncMock(return_value={"records": []})
-_mock_supa.execute_supabase_update = AsyncMock(return_value={"records": []})
-_mock_supa.execute_supabase_upsert = AsyncMock(return_value={"records": []})
-_mock_supa.execute_supabase_rpc = AsyncMock(return_value={"data": []})
-_mock_supa.SUPABASE_TOOLS = []
-_mock_supa.SUPABASE_EXECUTORS = {}
-
-for mod in (
-    "govbid.services.pdf_service",
-    "govbid.services.embed_service",
-    "govbid.services.pricing_service",
-):
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-sys.modules.setdefault("govbid.tools", MagicMock())
-sys.modules["govbid.tools.supabase_tools"] = _mock_supa
-sys.modules.setdefault("govbid.tools.pdf_tools", MagicMock())
-sys.modules.setdefault("govbid.tools.embed_tools", MagicMock())
-
-from govbid.models.enums import AgentStatus, ApprovalStatus, PipelineStage
+from govbid.agents.qualification import QualificationAgent
+from govbid.db import Database
+from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import AgentResult
+from govbid.orchestrator.engine import BidOrchestrator
+from govbid.orchestrator.hitl import HITLManager
+from govbid.repo import approvals, bids
+
+from .conftest import FakeAnthropic, make_bid, text_message
+
+S = PipelineStage
 
 
-# ---------------------------------------------------------------------------
-# BidOrchestrator tests
-# ---------------------------------------------------------------------------
+def stub_agent(status: AgentStatus = AgentStatus.SUCCESS, *, raises: bool = False, calls: list | None = None):
+    class _Agent:
+        def __init__(self) -> None:
+            pass
+
+        async def run(self, rfp_id: str, context: dict[str, Any]) -> AgentResult:
+            if calls is not None:
+                calls.append(rfp_id)
+            if raises:
+                raise RuntimeError("boom")
+            return AgentResult(agent_name="stub", rfp_id=rfp_id, status=status, summary="did it")
+
+    return _Agent
 
 
-class TestBidOrchestratorTransitions:
-    def test_valid_transitions_from_discovered(self):
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-        assert orch.get_valid_transitions(PipelineStage.DISCOVERED) == [
-            PipelineStage.QUALIFIED
-        ]
-
-    def test_valid_transitions_from_qualified(self):
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-        assert orch.get_valid_transitions(PipelineStage.QUALIFIED) == [
-            PipelineStage.DECOMPOSITION
-        ]
-
-    def test_valid_transitions_from_decomposition(self):
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-        assert orch.get_valid_transitions(PipelineStage.DECOMPOSITION) == [
-            PipelineStage.DRAFTING
-        ]
-
-    def test_valid_transitions_from_submitted(self):
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-        assert orch.get_valid_transitions(PipelineStage.SUBMITTED) == []
-
-    def test_all_stages_covered(self):
-        from govbid.orchestrator.engine import BidOrchestrator, _TRANSITIONS
-
-        # Every stage except SUBMITTED should have a transition
-        for stage in PipelineStage:
-            if stage == PipelineStage.SUBMITTED:
-                assert stage not in _TRANSITIONS
-            else:
-                assert stage in _TRANSITIONS
+def orchestrator_with(**agents: Any) -> BidOrchestrator:
+    o = BidOrchestrator()
+    o._agent_cache.update(agents)
+    return o
 
 
-class TestBidOrchestratorProcessBid:
-    @pytest.mark.asyncio
-    async def test_invalid_stage_returns_error(self):
-        from govbid.orchestrator.engine import BidOrchestrator
+async def set_stage(db: Database, bid: dict, stage: str) -> None:
+    await db.execute("UPDATE bid_state SET current_stage=%s WHERE rfp_id=%s", (stage, bid["id"]))
 
-        orch = BidOrchestrator()
-        result = await orch.process_bid("rfp-1", PipelineStage.SUBMITTED)
+
+# ------------------------------------------------------------------ transition table
+
+
+def test_transition_table_shape():
+    o = BidOrchestrator()
+    assert o.get_valid_transitions(S.DISCOVERED) == [S.QUALIFIED]
+    assert o.get_valid_transitions(S.QUALIFIED) == [S.DECOMPOSITION]
+    assert o.get_valid_transitions(S.DECOMPOSITION) == [S.DRAFTING]
+    assert o.get_valid_transitions(S.DRAFTING) == [S.REVIEW]
+    assert o.get_valid_transitions(S.REVIEW) == [S.READY]
+    # no transition into 'submitted' exists until the submission adapters (Phase 7)
+    assert o.get_valid_transitions(S.READY) == []
+    assert o.get_valid_transitions(S.SUBMITTED) == []
+
+
+async def test_ready_cannot_be_advanced_to_submitted(db: Database):
+    """Regression for STATUS_REPORT section 6 #1: READY -> SUBMITTED was an ungated flag flip."""
+    bid = await make_bid(db)
+    await set_stage(db, bid, "ready")
+    result = await BidOrchestrator().advance_bid(bid["id"])
+    assert result.status == AgentStatus.ERROR
+    assert await bids.get_stage(bid["id"], db=db) == S.READY
+    assert await db.fetch_val("SELECT count(*) FROM approval_queue") == 0
+
+
+async def test_submitted_is_terminal(db: Database):
+    bid = await make_bid(db)
+    result = await BidOrchestrator().process_bid(bid["id"], S.SUBMITTED)
+    assert result.status == AgentStatus.ERROR
+
+
+# ------------------------------------------------------------------ ungated advance
+
+
+async def test_ungated_stage_runs_agent_then_advances(db: Database):
+    bid = await make_bid(db)
+    await set_stage(db, bid, "qualified")
+    calls: list[str] = []
+    o = orchestrator_with(DecomposerAgent=stub_agent(calls=calls))
+    result = await o.advance_bid(bid["id"])
+    assert result.status == AgentStatus.SUCCESS and calls == [str(bid["id"])]
+    assert await bids.get_stage(bid["id"], db=db) == S.DECOMPOSITION
+
+
+async def test_agent_error_blocks_advance(db: Database):
+    bid = await make_bid(db)
+    await set_stage(db, bid, "qualified")
+    for agent in (stub_agent(raises=True), stub_agent(AgentStatus.ERROR), stub_agent(AgentStatus.PARTIAL)):
+        result = await orchestrator_with(DecomposerAgent=agent).advance_bid(bid["id"])
         assert result.status == AgentStatus.ERROR
+        assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
 
-    @pytest.mark.asyncio
-    async def test_no_agent_stage_succeeds(self):
-        """review -> ready has no agents, just HITL gate."""
-        from govbid.orchestrator.engine import BidOrchestrator
 
-        orch = BidOrchestrator()
-        with patch(
-            "govbid.orchestrator.hitl.HITLManager"
-        ) as MockHITL:
-            MockHITL.return_value.request_approval = AsyncMock(
-                return_value="appr-1"
-            )
-            result = await orch.process_bid("rfp-1", PipelineStage.REVIEW)
+async def test_missing_agent_is_an_error_not_a_pass_through(db: Database):
+    bid = await make_bid(db)
+    await set_stage(db, bid, "qualified")
+    o = orchestrator_with(DecomposerAgent=None)  # None = could not be loaded
+    result = await o.advance_bid(bid["id"])
+    assert result.status == AgentStatus.ERROR
+    assert "not available" in " ".join(result.errors)
+    assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
 
-        assert result.status == AgentStatus.AWAITING_APPROVAL
-        assert "appr-1" in result.data.get("approval_id", "")
 
-    @pytest.mark.asyncio
-    async def test_non_hitl_stage_advances(self):
-        """qualified -> decomposition has no HITL gate."""
-        from govbid.orchestrator.engine import BidOrchestrator
+async def test_unknown_bid_is_an_error(db: Database):
+    result = await BidOrchestrator().advance_bid("00000000-0000-0000-0000-000000000000")
+    assert result.status == AgentStatus.ERROR
 
-        orch = BidOrchestrator()
 
-        stub_result = AgentResult(
-            agent_name="DecomposerAgent",
-            rfp_id="rfp-1",
-            status=AgentStatus.SUCCESS,
-            summary="Decomposed",
+# ------------------------------------------------------------------ gated advance
+
+
+async def test_gated_stage_waits_for_approval_and_does_not_move(db: Database):
+    bid = await make_bid(db)
+    o = orchestrator_with(QualificationAgent=stub_agent())
+    result = await o.advance_bid(bid["id"])
+    assert result.status == AgentStatus.AWAITING_APPROVAL
+    assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
+    [row] = await approvals.list_pending(db=db)
+    assert (row["checkpoint_type"], row["stage_from"], row["stage_to"]) == (
+        "qualification", "discovered", "qualified"
+    )
+
+
+async def test_advancing_twice_creates_one_approval(db: Database):
+    bid = await make_bid(db)
+    o = orchestrator_with(QualificationAgent=stub_agent())
+    await o.advance_bid(bid["id"])
+    await o.advance_bid(bid["id"])
+    assert await db.fetch_val("SELECT count(*) FROM approval_queue") == 1
+
+
+async def test_real_qualification_agent_and_orchestrator_yield_one_approval(db: Database, llm_env):
+    """Regression: the agent AND the orchestrator both enqueued an approval (2 rows)."""
+    bid = await make_bid(db)
+    verdict = {"go_decision": True, "score": 72, "risk_flags": [], "rationale": "fits"}
+    reply = "```json\n" + json.dumps(verdict) + "\n```"
+
+    class WiredQualification(QualificationAgent):
+        def __init__(self) -> None:
+            super().__init__()
+            self.client = FakeAnthropic([text_message(reply)])
+
+    result = await orchestrator_with(QualificationAgent=WiredQualification).advance_bid(bid["id"])
+    assert result.status == AgentStatus.AWAITING_APPROVAL
+    assert await db.fetch_val("SELECT count(*) FROM approval_queue") == 1
+    assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
+
+
+async def test_every_gated_stage_requests_its_own_gate(db: Database):
+    cases = [
+        (S.DISCOVERED, "QualificationAgent", "qualification", "qualified"),
+        (S.DRAFTING, "ComplianceAgent", "compliance", "review"),
+        (S.REVIEW, None, "review", "ready"),
+    ]
+    for stage, agent_name, gate, nxt in cases:
+        bid = await make_bid(db)
+        await set_stage(db, bid, stage.value)
+        agents = {agent_name: stub_agent()} if agent_name else {}
+        result = await orchestrator_with(**agents).advance_bid(bid["id"])
+        assert result.status == AgentStatus.AWAITING_APPROVAL, stage
+        row = await db.fetch_one(
+            "SELECT * FROM approval_queue WHERE rfp_id=%s AND status='pending'", (bid["id"],)
         )
-        orch._run_agents = AsyncMock(return_value=stub_result)
-        orch._update_stage = AsyncMock()
-
-        result = await orch.process_bid("rfp-1", PipelineStage.QUALIFIED)
-        assert result.status == AgentStatus.SUCCESS
-        orch._update_stage.assert_called_once_with(
-            "rfp-1", PipelineStage.DECOMPOSITION
-        )
-
-    @pytest.mark.asyncio
-    async def test_drafting_pipeline_called_for_decomposition(self):
-        """decomposition -> drafting should call _run_drafting_pipeline."""
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-
-        stub_result = AgentResult(
-            agent_name="pipeline",
-            rfp_id="rfp-1",
-            status=AgentStatus.SUCCESS,
-        )
-        orch._run_drafting_pipeline = AsyncMock(return_value=stub_result)
-        orch._update_stage = AsyncMock()
-
-        result = await orch.process_bid("rfp-1", PipelineStage.DECOMPOSITION)
-        orch._run_drafting_pipeline.assert_called_once_with("rfp-1")
+        assert (row["checkpoint_type"], row["stage_to"]) == (gate, nxt)
 
 
-class TestBidOrchestratorAdvanceBid:
-    @pytest.mark.asyncio
-    async def test_advance_bid_fetches_stage(self):
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-        orch._get_current_stage = AsyncMock(
-            return_value=PipelineStage.READY
-        )
-        orch._update_stage = AsyncMock()
-
-        result = await orch.advance_bid("rfp-1")
-        orch._get_current_stage.assert_called_once_with("rfp-1")
-        # READY -> SUBMITTED has no HITL gate, should advance
-        assert result.status == AgentStatus.SUCCESS
-
-    @pytest.mark.asyncio
-    async def test_advance_bid_unknown_rfp(self):
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orch = BidOrchestrator()
-        orch._get_current_stage = AsyncMock(return_value=None)
-
-        result = await orch.advance_bid("rfp-999")
-        assert result.status == AgentStatus.ERROR
+# ------------------------------------------------------------------ HITL application
 
 
-# ---------------------------------------------------------------------------
-# HITLManager tests
-# ---------------------------------------------------------------------------
+async def pending_approval(db: Database, bid: dict, gate: str, frm: str, to: str) -> str:
+    aid, _ = await approvals.request(
+        rfp_id=bid["id"], checkpoint_type=gate, requested_by="t", context={},
+        stage_from=frm, stage_to=to, db=db,
+    )
+    return aid
 
 
-class TestHITLManager:
-    @pytest.mark.asyncio
-    async def test_request_approval_inserts_record(self):
-        from govbid.orchestrator.hitl import HITLManager
-
-        hitl = HITLManager()
-        with patch(
-            "govbid.orchestrator.hitl.execute_supabase_insert",
-            new_callable=AsyncMock,
-            return_value={"records": [{"id": "appr-1"}]},
-        ) as mock_insert:
-            approval_id = await hitl.request_approval(
-                rfp_id="rfp-1",
-                checkpoint_type="qualification_go_nogo",
-                agent_name="qualification",
-                data={"score": 85},
-            )
-
-        assert isinstance(approval_id, str)
-        assert len(approval_id) > 0
-        mock_insert.assert_called_once()
-        call_args = mock_insert.call_args[0][0]
-        assert call_args["table"] == "approval_queue"
-
-    @pytest.mark.asyncio
-    async def test_check_approval_returns_status(self):
-        from govbid.orchestrator.hitl import HITLManager
-
-        hitl = HITLManager()
-        with patch(
-            "govbid.orchestrator.hitl.execute_supabase_query",
-            new_callable=AsyncMock,
-            return_value={"records": [{"status": "approved"}]},
-        ):
-            status = await hitl.check_approval("appr-1")
-
-        assert status == ApprovalStatus.APPROVED
-
-    @pytest.mark.asyncio
-    async def test_check_approval_missing_returns_pending(self):
-        from govbid.orchestrator.hitl import HITLManager
-
-        hitl = HITLManager()
-        with patch(
-            "govbid.orchestrator.hitl.execute_supabase_query",
-            new_callable=AsyncMock,
-            return_value={"records": []},
-        ):
-            status = await hitl.check_approval("missing-id")
-
-        assert status == ApprovalStatus.PENDING
-
-    @pytest.mark.asyncio
-    async def test_poll_approvals_returns_list(self):
-        from govbid.orchestrator.hitl import HITLManager
-
-        hitl = HITLManager()
-        approved = [
-            {"id": "a1", "bid_id": "rfp-1", "status": "approved"},
-            {"id": "a2", "bid_id": "rfp-2", "status": "approved"},
-        ]
-        with patch(
-            "govbid.orchestrator.hitl.execute_supabase_query",
-            new_callable=AsyncMock,
-            return_value={"records": approved},
-        ):
-            result = await hitl.poll_approvals()
-
-        assert len(result) == 2
-        assert result[0]["id"] == "a1"
-
-    @pytest.mark.asyncio
-    async def test_resume_after_approval_updates_and_advances(self):
-        from govbid.orchestrator.hitl import HITLManager
-
-        hitl = HITLManager()
-        with patch(
-            "govbid.orchestrator.hitl.execute_supabase_update",
-            new_callable=AsyncMock,
-            return_value={"records": []},
-        ), patch(
-            "govbid.orchestrator.hitl.execute_supabase_query",
-            new_callable=AsyncMock,
-            return_value={
-                "records": [
-                    {"rfp_id": "rfp-1", "checkpoint_type": "discovered_to_qualified"}
-                ]
-            },
-        ), patch(
-            "govbid.orchestrator.engine.BidOrchestrator"
-        ) as MockOrch:
-            mock_orch = MockOrch.return_value
-            mock_orch._get_current_stage = AsyncMock(
-                return_value=PipelineStage.DISCOVERED
-            )
-            mock_orch.get_valid_transitions = MagicMock(
-                return_value=[PipelineStage.QUALIFIED]
-            )
-            mock_orch._update_stage = AsyncMock()
-
-            await hitl.resume_after_approval("appr-1")
-
-            mock_orch._update_stage.assert_called_once_with(
-                "rfp-1", PipelineStage.QUALIFIED
-            )
+async def test_approved_approval_advances_exactly_one_stage(db: Database):
+    bid = await make_bid(db)
+    aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
+    h = HITLManager(db)
+    assert await h.apply_next_approved() is None  # pending is not approved
+    await approvals.decide(aid, status="approved", decided_by="ray", db=db)
+    out = await h.apply_next_approved()
+    assert out["advanced"] is True
+    assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
+    assert await h.apply_next_approved() is None  # consumed
+    row = await approvals.get(aid, db=db)
+    assert row["applied_at"] is not None and "advanced" in row["apply_note"]
 
 
-# ---------------------------------------------------------------------------
-# Scheduler tests
-# ---------------------------------------------------------------------------
+async def test_rejected_approval_never_moves_the_bid(db: Database):
+    bid = await make_bid(db)
+    aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
+    await approvals.decide(aid, status="rejected", decided_by="ray", notes="no", db=db)
+    assert await HITLManager(db).apply_all_approved() == 0
+    assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
 
 
-class TestScheduler:
-    def test_setup_creates_four_jobs(self):
-        from govbid.orchestrator.scheduler import setup_scheduler, _scheduler
+async def test_stale_approval_cannot_skip_a_stage(db: Database):
+    """Regression: approving two overlapping approvals moved discovered -> decomposition."""
+    bid = await make_bid(db)
+    a1 = await pending_approval(db, bid, "qualification", "discovered", "qualified")
+    await approvals.decide(a1, status="approved", decided_by="ray", db=db)
+    await HITLManager(db).apply_all_approved()
+    assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
+    # a second approval for the same, already-passed gate (e.g. a late duplicate)
+    a2 = await pending_approval(db, bid, "qualification", "discovered", "qualified")
+    await approvals.decide(a2, status="approved", decided_by="ray", db=db)
+    out = await HITLManager(db).apply_next_approved()
+    assert out["advanced"] is False and "stale" in out["note"]
+    assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
 
-        scheduler = setup_scheduler()
-        jobs = scheduler.get_jobs()
-        assert len(jobs) == 4
 
-        job_ids = {j.id for j in jobs}
-        assert "ingest_new_opportunities" in job_ids
-        assert "refresh_award_data" in job_ids
-        assert "refresh_benchmarks" in job_ids
-        assert "check_approvals" in job_ids
+async def test_approval_without_stage_binding_is_not_applied(db: Database):
+    bid = await make_bid(db)
+    await db.execute(
+        "INSERT INTO approval_queue (rfp_id, checkpoint_type, status, decided_at) "
+        "VALUES (%s, 'qualification', 'approved', now())", (bid["id"],),
+    )
+    out = await HITLManager(db).apply_next_approved()
+    assert out["advanced"] is False and "no stage binding" in out["note"]
+    assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
 
-        # Cleanup
-        from govbid.orchestrator import scheduler as sched_mod
-        sched_mod._scheduler = None
 
-    @pytest.mark.asyncio
-    async def test_start_scheduler(self):
-        from govbid.orchestrator.scheduler import (
-            start_scheduler,
-            stop_scheduler,
-        )
+async def test_failed_advance_does_not_consume_the_approval(db: Database):
+    """Regression: the old poller stamped the approval 'done' BEFORE advancing the stage."""
+    bid = await make_bid(db)
+    aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
+    await approvals.decide(aid, status="approved", decided_by="ray", db=db)
+    await db.execute(
+        """
+        CREATE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'simulated failure'; END $$;
+        """
+    )
+    await db.execute(
+        "CREATE TRIGGER t_boom BEFORE UPDATE OF current_stage ON bid_state "
+        "FOR EACH ROW EXECUTE FUNCTION boom()"
+    )
+    with pytest.raises(Exception, match="simulated failure"):
+        await HITLManager(db).apply_next_approved()
+    row = await approvals.get(aid, db=db)
+    assert row["applied_at"] is None  # not consumed
+    assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
+    await db.execute("DROP TRIGGER t_boom ON bid_state")
+    out = await HITLManager(db).apply_next_approved()
+    assert out["advanced"] is True
 
-        scheduler = start_scheduler()
-        assert scheduler.running is True
-        stop_scheduler()
 
-    @pytest.mark.asyncio
-    async def test_stop_scheduler(self):
-        from govbid.orchestrator.scheduler import (
-            start_scheduler,
-            stop_scheduler,
-        )
-        import govbid.orchestrator.scheduler as sched_mod
-
-        start_scheduler()
-        stop_scheduler()
-        assert sched_mod._scheduler is None
-
-    def test_job_functions_are_callable(self):
-        from govbid.orchestrator.scheduler import (
-            ingest_new_opportunities,
-            refresh_award_data,
-            refresh_benchmarks,
-            check_approvals,
-        )
-
-        assert callable(ingest_new_opportunities)
-        assert callable(refresh_award_data)
-        assert callable(refresh_benchmarks)
-        assert callable(check_approvals)
+async def test_concurrent_appliers_apply_an_approval_once(db: Database):
+    bid = await make_bid(db)
+    aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
+    await approvals.decide(aid, status="approved", decided_by="ray", db=db)
+    results = await asyncio.gather(*[HITLManager(db).apply_next_approved() for _ in range(5)])
+    applied = [r for r in results if r is not None]
+    assert len(applied) == 1 and applied[0]["advanced"] is True
+    assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED

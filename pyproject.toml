@@ -1,2 +1,27 @@
+[project]
+name = "govbid"
+version = "0.1.0"
+description = "Autonomous bidding system for Government of Canada tenders"
+requires-python = ">=3.11"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+testpaths = ["govbid/tests"]
+addopts = "-ra"
+filterwarnings = [
+    "ignore:Core Pydantic V1 functionality:UserWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".venv", "frontend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",   # line length is enforced by the formatter where it matters
+    "B008",   # FastAPI Depends/File/Query defaults
+    "UP007",  # keep Optional[...] where Pydantic/FastAPI introspection benefits
+    "UP045",
+]

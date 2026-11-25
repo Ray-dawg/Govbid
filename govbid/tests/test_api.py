@@ -1,158 +1,324 @@
-"""D19 — API endpoint tests for GovBid AI."""
+"""HTTP API tests: the real FastAPI app on a real per-test PostgreSQL database."""
+
 from __future__ import annotations
-import sys
-from unittest.mock import AsyncMock, MagicMock, patch
 
-class _FakeRateLimitExceeded(Exception):
-    pass
+import uuid
+from typing import Any
 
-sys.modules["slowapi"] = MagicMock(Limiter=MagicMock(return_value=MagicMock()), _rate_limit_exceeded_handler=MagicMock())
-sys.modules["slowapi.errors"] = MagicMock(RateLimitExceeded=_FakeRateLimitExceeded)
-sys.modules["slowapi.util"] = MagicMock(get_remote_address=lambda r: "127.0.0.1")
-
-_supa_mod = MagicMock()
-qm = AsyncMock(return_value={"records": [], "count": 0})
-um = AsyncMock(return_value={"records": [{"id": "u"}], "count": 1})
-_supa_mod.execute_supabase_query = qm
-_supa_mod.execute_supabase_insert = AsyncMock(return_value={"records": [{"id": "n"}], "count": 1})
-_supa_mod.execute_supabase_update = um
-_supa_mod.execute_supabase_upsert = AsyncMock(return_value={"records": [], "count": 0})
-_supa_mod.execute_supabase_rpc = AsyncMock(return_value={"data": []})
-_supa_mod.SUPABASE_TOOLS = []
-_supa_mod.SUPABASE_EXECUTORS = {}
-
-for m in ("govbid.services", "govbid.services.pdf_service", "govbid.services.embed_service", "govbid.services.pricing_service"):
-    sys.modules.setdefault(m, MagicMock())
-sys.modules["govbid.tools.supabase_tools"] = _supa_mod
-sys.modules.setdefault("govbid.tools.pdf_tools", MagicMock(PDF_TOOLS=[], PDF_EXECUTORS={}))
-sys.modules.setdefault("govbid.tools.embed_tools", MagicMock(EMBED_TOOLS=[], EMBED_EXECUTORS={}))
-sys.modules.setdefault("govbid.tools", MagicMock(PDF_TOOLS=[], PDF_EXECUTORS={}, EMBED_TOOLS=[], EMBED_EXECUTORS={}, SUPABASE_TOOLS=[], SUPABASE_EXECUTORS={}))
-sys.modules.setdefault("govbid.orchestrator.scheduler", MagicMock())
-
+import httpx
+import pymupdf
 import pytest
-from fastapi.testclient import TestClient
-from govbid.main import app
+from starlette.testclient import TestClient
 
-client = TestClient(app, raise_server_exceptions=False)
-BID = {"id": "bid-1", "title": "Test", "stage": "discovered", "department": "PSPC"}
-APPR = {"id": "appr-1", "status": "pending", "bid_id": "bid-1"}
-FOUND = {"records": [BID], "count": 1}
-EMPTY = {"records": [], "count": 0}
+from govbid.config import ConfigError, get_settings
+from govbid.db import Database
+from govbid.models.enums import AgentStatus
+from govbid.models.schemas import AgentResult
+from govbid.repo import approvals, audit
 
-@pytest.fixture(autouse=True)
-def reset_mocks():
-    qm.reset_mock(side_effect=True, return_value=True)
-    qm.return_value = FOUND
-    um.reset_mock(return_value=True)
-    um.return_value = {"records": [{"id": "u"}], "count": 1}
+from .conftest import make_bid
 
-class TestHealth:
-    def test_health_ok(self):
-        resp = client.get("/api/health")
-        assert resp.status_code == 200
-        assert "version" in resp.json()
 
-    def test_health_degraded(self):
-        qm.side_effect = RuntimeError("down")
-        resp = client.get("/api/health")
-        assert resp.status_code == 200
-        assert resp.json()["supabase_connected"] is False
 
-class TestBids:
-    def test_list(self):
-        resp = client.get("/api/bids")
-        assert resp.status_code == 200
-        assert resp.json()["count"] == 1
+# ----------------------------------------------------------------------------- health
 
-    def test_filter(self):
-        resp = client.get("/api/bids?stage=discovered")
-        assert resp.status_code == 200
 
-    def test_get(self):
-        resp = client.get("/api/bids/bid-1")
-        assert resp.status_code == 200
-        assert "bid" in resp.json()
+async def test_health_is_healthy_on_a_migrated_database(client: httpx.AsyncClient):
+    r = await client.get("/api/health")
+    body = r.json()
+    assert r.status_code == 200
+    assert body["status"] == "healthy" and body["database"] and body["pgvector"]
+    assert body["migrations_pending"] == []
 
-    def test_get_404(self):
-        qm.return_value = EMPTY
-        resp = client.get("/api/bids/missing")
-        assert resp.status_code == 404
 
-    def test_advance(self):
-        from govbid.models.schemas import AgentResult
-        from govbid.models.enums import AgentStatus
-        mr = AgentResult(agent_name="orch", rfp_id="bid-1", status=AgentStatus.SUCCESS, summary="ok")
-        with patch("govbid.orchestrator.engine.BidOrchestrator") as mock_o:
-            mock_o.return_value.advance_bid = AsyncMock(return_value=mr)
-            resp = client.post("/api/bids/bid-1/advance")
-        assert resp.status_code == 200
+async def test_health_reports_unhealthy_when_the_database_is_gone(
+    client: httpx.AsyncClient, db: Database
+):
+    """Regression: the old health check returned 'healthy' with no database at all."""
+    await db.close()
+    r = await client.get("/api/health")
+    assert r.status_code == 503
+    assert r.json()["status"] == "unhealthy" and r.json()["database"] is False
 
-    def test_advance_404(self):
-        qm.return_value = EMPTY
-        resp = client.post("/api/bids/missing/advance")
-        assert resp.status_code == 404
 
-class TestApprovals:
-    def test_list(self):
-        qm.return_value = {"records": [APPR], "count": 1}
-        resp = client.get("/api/approvals")
-        assert resp.status_code == 200
-        assert resp.json()["count"] == 1
+async def test_health_reports_degraded_when_migrations_are_pending(
+    client: httpx.AsyncClient, db: Database
+):
+    await db.execute("DELETE FROM schema_migrations WHERE version = '010_reconcile_schema'")
+    r = await client.get("/api/health")
+    assert r.status_code == 503
+    assert r.json()["status"] == "degraded"
+    assert r.json()["migrations_pending"] == ["010_reconcile_schema"]
 
-    def test_approve(self):
-        qm.return_value = {"records": [APPR], "count": 1}
-        resp = client.post("/api/approvals/appr-1/approve")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "approved"
 
-    def test_reject(self):
-        qm.return_value = {"records": [APPR], "count": 1}
-        resp = client.post("/api/approvals/appr-1/reject")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "rejected"
+# ----------------------------------------------------------------------------- bids
 
-    def test_not_found(self):
-        qm.return_value = EMPTY
-        resp = client.post("/api/approvals/missing/approve")
-        assert resp.status_code == 404
 
-class TestCopilot:
-    def test_chat(self):
-        from govbid.models.schemas import AgentResult
-        from govbid.models.enums import AgentStatus
-        mr = AgentResult(agent_name="copilot", rfp_id="", status=AgentStatus.SUCCESS, output="ok", tokens_used=50)
-        with patch("govbid.agents.copilot.CopilotAgent") as mock_c:
-            mock_c.return_value.run = AsyncMock(return_value=mr)
-            resp = client.post("/api/copilot/chat", json={"message": "hi"})
-        assert resp.status_code == 200
-        assert resp.json()["tokens_used"] == 50
+async def test_list_and_get_bids_come_from_real_tables(client: httpx.AsyncClient, db: Database):
+    assert (await client.get("/api/bids")).json() == {"bids": [], "count": 0}
+    bid = await make_bid(db, title="Fleet Vehicles")
+    r = await client.get("/api/bids")
+    assert r.json()["count"] == 1 and r.json()["bids"][0]["title"] == "Fleet Vehicles"
+    detail = (await client.get(f"/api/bids/{bid['id']}")).json()
+    assert detail["bid"]["stage"] == "discovered" and detail["requirements"] == []
 
-class TestIngest:
-    def test_upload(self):
-        from govbid.models.schemas import AgentResult
-        from govbid.models.enums import AgentStatus
-        mr = AgentResult(agent_name="ingestion", rfp_id="new", status=AgentStatus.SUCCESS, output="ok")
-        with patch("govbid.agents.ingestion.IngestionAgent") as mock_i:
-            mock_i.return_value.run = AsyncMock(return_value=mr)
-            resp = client.post("/api/bids/ingest", files={"file": ("t.pdf", b"%PDF x", "application/pdf")})
-        assert resp.status_code == 200
 
-    def test_non_pdf(self):
-        resp = client.post("/api/bids/ingest", files={"file": ("t.txt", b"x", "text/plain")})
-        assert resp.status_code == 400
+async def test_bid_filters_and_validation(client: httpx.AsyncClient, db: Database):
+    await make_bid(db)
+    assert (await client.get("/api/bids?stage=discovered")).json()["count"] == 1
+    assert (await client.get("/api/bids?stage=qualified")).json()["count"] == 0
+    assert (await client.get("/api/bids?stage=bogus")).status_code == 422
+    assert (await client.get("/api/bids?limit=0")).status_code == 422
 
-class TestActivity:
-    def test_list(self):
-        resp = client.get("/api/activity")
-        assert resp.status_code == 200
-        assert "logs" in resp.json()
 
-    def test_filter(self):
-        resp = client.get("/api/activity?agent_name=x")
-        assert resp.status_code == 200
+@pytest.mark.parametrize("bad_id", ["missing", "123", str(uuid.uuid4())])
+async def test_unknown_bid_is_404_never_500(client: httpx.AsyncClient, bad_id: str):
+    assert (await client.get(f"/api/bids/{bad_id}")).status_code == 404
+    assert (await client.post(f"/api/bids/{bad_id}/advance")).status_code == 404
 
-class TestAnalytics:
-    def test_stats(self):
-        resp = client.get("/api/analytics")
-        assert resp.status_code == 200
-        assert "total_bids" in resp.json()
+
+async def test_advance_at_ready_is_refused(client: httpx.AsyncClient, db: Database):
+    bid = await make_bid(db)
+    await db.execute("UPDATE bid_state SET current_stage='ready'")
+    r = await client.post(f"/api/bids/{bid['id']}/advance")
+    assert r.status_code == 409 and r.json()["result"]["status"] == "error"
+    assert (await client.get(f"/api/bids/{bid['id']}")).json()["bid"]["stage"] == "ready"
+
+
+async def test_advance_without_llm_configuration_fails_closed(
+    client: httpx.AsyncClient, db: Database
+):
+    bid = await make_bid(db)  # no LLM_MODEL / ANTHROPIC_API_KEY in the test environment
+    r = await client.post(f"/api/bids/{bid['id']}/advance")
+    assert r.status_code == 409
+    assert "agents cannot run" in " ".join(r.json()["result"]["errors"])
+    assert await db.fetch_val("SELECT current_stage FROM bid_state") == "discovered"
+
+
+async def test_advance_gated_stage_returns_pending_approval(
+    client: httpx.AsyncClient, db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    import govbid.orchestrator.engine as engine
+
+    class Agent:
+        async def run(self, rfp_id: str, context: dict[str, Any]) -> AgentResult:
+            return AgentResult(agent_name="q", rfp_id=rfp_id, status=AgentStatus.SUCCESS)
+
+    monkeypatch.setattr(engine, "_load_agent_class", lambda name: Agent)
+    bid = await make_bid(db)
+    r = await client.post(f"/api/bids/{bid['id']}/advance")
+    assert r.status_code == 200
+    assert r.json()["result"]["status"] == "awaiting_approval"
+    assert (await client.get("/api/approvals")).json()["count"] == 1
+
+
+# ----------------------------------------------------------------------------- ingest
+
+
+def _pdf(text: str | None) -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    if text:
+        page.insert_text((72, 100), text)
+    return doc.tobytes()
+
+
+async def test_pdf_upload_creates_a_bid_with_extracted_text(
+    client: httpx.AsyncClient, db: Database
+):
+    pdf = _pdf("Request for Proposal: janitorial services for building 12.")
+    r = await client.post("/api/bids/ingest", files={"file": ("rfp.pdf", pdf, "application/pdf")})
+    assert r.status_code == 200
+    bid = r.json()["bid"]
+    assert bid["source"] == "manual_upload" and bid["stage"] == "discovered"
+    assert "janitorial" in await db.fetch_val("SELECT raw_text FROM rfps")
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        ("notes.txt", b"just text", 400),
+        ("fake.pdf", b"not really a pdf", 400),
+        ("broken.pdf", b"%PDF-1.4 garbage that is not a real document", 422),
+    ],
+)
+async def test_bad_uploads_are_rejected_and_create_nothing(
+    client: httpx.AsyncClient, db: Database, name: str, content: bytes, expected: int
+):
+    r = await client.post("/api/bids/ingest", files={"file": (name, content, "application/pdf")})
+    assert r.status_code == expected
+    assert await db.fetch_val("SELECT count(*) FROM rfps") == 0
+
+
+async def test_scanned_pdf_without_text_is_rejected(client: httpx.AsyncClient, db: Database):
+    r = await client.post("/api/bids/ingest", files={"file": ("scan.pdf", _pdf(None), "x/y")})
+    assert r.status_code == 422 and "OCR" in r.json()["detail"]
+    assert await db.fetch_val("SELECT count(*) FROM rfps") == 0
+
+
+async def test_oversize_upload_is_rejected(
+    client: httpx.AsyncClient, db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    import govbid.api.routes_bids as routes
+
+    monkeypatch.setattr(routes, "MAX_UPLOAD_BYTES", 100)
+    r = await client.post(
+        "/api/bids/ingest", files={"file": ("big.pdf", b"%PDF-" + b"x" * 500, "application/pdf")}
+    )
+    assert r.status_code == 413
+
+
+# ----------------------------------------------------------------------------- approvals
+
+
+async def _pending(db: Database, gate: str = "qualification") -> tuple[dict, str]:
+    bid = await make_bid(db)
+    aid, _ = await approvals.request(
+        rfp_id=bid["id"], checkpoint_type=gate, requested_by="t", context={"score": 80},
+        stage_from="discovered", stage_to="qualified", db=db,
+    )
+    return bid, aid
+
+
+async def test_list_approve_and_reject(client: httpx.AsyncClient, db: Database):
+    _, a1 = await _pending(db)
+    _, a2 = await _pending(db)
+    assert (await client.get("/api/approvals")).json()["count"] == 2
+
+    r = await client.post(f"/api/approvals/{a1}/approve", json={"decided_by": "ray", "notes": "ok"})
+    assert r.status_code == 200 and r.json() == {"id": a1, "status": "approved"}
+    row = await approvals.get(a1, db=db)
+    assert row["decided_by"] == "ray" and row["reviewer_notes"] == "ok" and row["decided_at"]
+
+    r = await client.post(f"/api/approvals/{a2}/reject")
+    assert r.json()["status"] == "rejected"
+    assert (await client.get("/api/approvals")).json()["count"] == 0
+
+
+async def test_approve_with_decided_by_actually_persists(client: httpx.AsyncClient, db: Database):
+    """Regression: sending resolved_by hit a non-existent column and silently did nothing."""
+    _, aid = await _pending(db)
+    await client.post(f"/api/approvals/{aid}/approve", json={"decided_by": "ray"})
+    assert await db.fetch_val("SELECT status FROM approval_queue WHERE id = %s", (aid,)) == "approved"
+
+
+async def test_deciding_twice_is_409_and_unknown_is_404(client: httpx.AsyncClient, db: Database):
+    _, aid = await _pending(db)
+    assert (await client.post(f"/api/approvals/{aid}/approve")).status_code == 200
+    assert (await client.post(f"/api/approvals/{aid}/reject")).status_code == 409
+    assert (await client.post(f"/api/approvals/{uuid.uuid4()}/approve")).status_code == 404
+    assert (await client.post("/api/approvals/nope/approve")).status_code == 404
+
+
+# ----------------------------------------------------------------------------- activity/analytics
+
+
+async def test_activity_and_analytics(client: httpx.AsyncClient, db: Database):
+    bid = await make_bid(db)
+    await audit.log_agent_run(
+        agent_name="writer", rfp_id=bid["id"], action="agent_run", status="completed",
+        token_count=100, db=db,
+    )
+    logs = (await client.get("/api/activity?agent_name=writer")).json()
+    assert logs["count"] == 1 and logs["logs"][0]["token_count"] == 100
+    stats = (await client.get("/api/analytics")).json()
+    assert stats["total_bids"] == 1 and stats["total_agent_runs"] == 1
+    assert stats["avg_tokens_per_run"] == 100.0
+
+
+# ----------------------------------------------------------------------------- copilot
+
+
+async def test_copilot_without_llm_config_is_503(client: httpx.AsyncClient):
+    r = await client.post("/api/copilot/chat", json={"message": "hi"})
+    assert r.status_code == 503
+
+
+async def test_copilot_returns_agent_output_and_hides_internal_errors(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    import govbid.agents.copilot as copilot
+
+    class Ok:
+        async def run(self, rfp_id: str, context: dict) -> AgentResult:
+            return AgentResult(agent_name="c", rfp_id=rfp_id, status=AgentStatus.SUCCESS,
+                               output="hello", tokens_used=5)
+
+    monkeypatch.setattr(copilot, "CopilotAgent", Ok)
+    r = await client.post("/api/copilot/chat", json={"message": "hi"})
+    assert r.status_code == 200 and r.json() == {"response": "hello", "tokens_used": 5}
+
+    class Broken:
+        async def run(self, rfp_id: str, context: dict) -> AgentResult:
+            raise RuntimeError("secret internal detail: db password=hunter2")
+
+    monkeypatch.setattr(copilot, "CopilotAgent", Broken)
+    r = await client.post("/api/copilot/chat", json={"message": "hi"})
+    assert r.status_code == 500 and "hunter2" not in r.text
+
+    assert (await client.post("/api/copilot/chat", json={"message": ""})).status_code == 422
+
+
+# ----------------------------------------------------------------------------- auth + app wiring
+
+
+async def test_api_key_is_enforced_when_configured(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    from govbid.main import create_app
+
+    monkeypatch.setenv("API_KEY", "s3cret")
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=create_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        assert (await c.get("/api/bids")).status_code == 401
+        assert (await c.get("/api/bids", headers={"X-API-Key": "wrong"})).status_code == 401
+        assert (await c.get("/api/bids", headers={"X-API-Key": "s3cret"})).status_code == 200
+        assert (await c.get("/api/health")).status_code == 200
+
+
+async def test_all_route_modules_are_registered():
+    from govbid.main import create_app
+
+    paths = set(create_app().openapi()["paths"])
+    for expected in (
+        "/api/health", "/api/bids", "/api/bids/ingest", "/api/bids/{bid_id}",
+        "/api/bids/{bid_id}/advance", "/api/approvals", "/api/approvals/{approval_id}/approve",
+        "/api/approvals/{approval_id}/reject", "/api/copilot/chat", "/api/activity",
+        "/api/analytics", "/api/whatsapp/webhook",
+    ):
+        assert expected in paths, expected
+
+
+async def test_whatsapp_verification_handshake(client: httpx.AsyncClient, monkeypatch):
+    monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "tok")
+    get_settings.cache_clear()
+    ok = await client.get(
+        "/api/whatsapp/webhook",
+        params={"hub.mode": "subscribe", "hub.verify_token": "tok", "hub.challenge": "42"},
+    )
+    assert ok.status_code == 200 and ok.text == "42"
+    bad = await client.get(
+        "/api/whatsapp/webhook",
+        params={"hub.mode": "subscribe", "hub.verify_token": "nope", "hub.challenge": "42"},
+    )
+    assert bad.status_code == 403
+
+
+# These two use the real startup path (lifespan) in a sync TestClient.
+
+
+def test_lifespan_opens_the_database_and_serves(db_dsn: str):
+    from govbid.main import create_app
+
+    with TestClient(create_app()) as c:
+        assert c.get("/api/health").status_code == 200
+        assert c.get("/api/bids").json()["count"] == 0
+
+
+def test_startup_fails_closed_without_a_database_url():
+    from govbid.main import create_app
+
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        with TestClient(create_app()):
+            pass
