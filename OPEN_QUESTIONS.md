@@ -19,7 +19,7 @@ within a phase.
    *Owner:* choose the model and set `LLM_MODEL` + `ANTHROPIC_API_KEY` before any agent can run.
 
 3. **Bid value cap for unattended actions** is blank, so the default **0** applies: nothing may act
-   unattended. (Enforcement arrives in Phase 1/7; recorded here so the default is not lost.)
+   unattended. (Phase 1 stores it in `system_controls.unattended_value_cap`, default 0, with the enforcement function `unattended_allowed()` ready for the Phase 7 adapters.)
 
 4. **Tender scope identifiers.** The owner record says goods, services, and goods related to
    services, but gives no UNSPSC/GSIN list and no value ceiling.
@@ -44,8 +44,8 @@ within a phase.
 7. **WhatsApp channel.** The owner record says single operator with the web UI as the product
    surface; the original code also exposes a WhatsApp webhook that is currently exempt from auth
    and unsigned (open item #4, Phase 1).
-   *Plan:* Phase 1 will require Meta's HMAC signature and a sender allow-list and will refuse to
-   process anything when the app secret is not configured.
+   *Done in Phase 1:* the webhook now requires Meta's HMAC signature and a sender allow-list and
+   refuses everything when the app secret is not configured (see question 13).
    *Owner:* do you want the channel at all? Removing it shrinks the attack surface.
 
 8. **Data residency for tender text and company data.** The embedding provider (OpenAI/Voyage) and
@@ -62,6 +62,72 @@ within a phase.
 10. **Interim pricing.** `COST_MULTIPLIER` (a made-up 35% margin) and benchmark-percentile pricing
     still exist and still price at $0 when no benchmark exists. They violate the "rate card only"
     rule and are scheduled for removal in Phase 6; until then no price they produce may be used.
+
+## Phase 1
+
+11. **Budgets default to 0, so nothing can spend until you set them.** The owner record gave no
+    token or spend limits. The conservative reading of "budgets per bid and per day" is that a
+    missing budget means no budget to spend.
+    *Done:* `daily_token_budget` and `per_bid_token_budget` default to 0 and are always enforced;
+    every agent run and every copilot/WhatsApp reply is refused (before any model call) until you
+    set them. Spend budgets (USD) are optional (0 = not enforced) but, once set, require
+    `LLM_INPUT_USD_PER_MTOK` / `LLM_OUTPUT_USD_PER_MTOK`, otherwise they refuse rather than guess.
+    *Owner:* choose the numbers (suggest starting low and raising after you see real usage) via
+    `PUT /api/controls`. I did not invent defaults.
+
+12. **Dry-run is ON by default.** Nothing outbound (WhatsApp replies now, email in Phase 7) leaves
+    the system while it is on; the intended message is written to the audit log as `would_send`.
+    *Owner:* turn it off in `/api/controls` only when you want real messages, and only after the
+    WhatsApp credentials are real. Unattended value cap (default 0) and autonomous channels
+    (default none) are in the same table and enforce the owner decisions "cap blank = 0" and
+    "autonomous channels: none".
+
+13. **WhatsApp channel needs three settings or it stays off:** `WHATSAPP_APP_SECRET`,
+    `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ALLOWED_SENDERS`. Question 7 still stands (do you want the
+    channel at all?); Phase 1 only made it safe to leave on. The sender's phone number is no
+    longer sent to the model provider.
+
+14. **Where a rejection sends the bid ("return the bid to the prior stage").** My reading, per
+    gate: `qualification` rejected -> stays at `discovered` (there is nothing earlier) with the
+    feedback attached; `compliance` rejected -> back to `decomposition` (drafting is re-run);
+    `review` rejected -> back to `drafting`; `submission` (Phase 7) -> back to `review`. Feedback
+    is stored in `bid_feedback` and handed to the agents that re-run.
+    *Owner:* confirm or correct the mapping (it lives in one table, `orchestrator/gates.py`).
+
+15. **Account lockout can be used against you.** 5 wrong passwords lock the account for 15
+    minutes (`LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_MINUTES`); the login endpoint is also limited to
+    5/min per address. Anyone who knows the operator's email could lock you out repeatedly. I kept
+    lockout because the alternative (unlimited guessing per account) is worse for a single
+    high-privilege account. *Owner:* if you would rather rely on the rate limit alone, set
+    `LOGIN_MAX_FAILURES` very high.
+
+16. **Rate limits are per process and per client address.** Behind a reverse proxy you must set
+    `TRUSTED_PROXY_HOPS` to the number of proxies, otherwise every user shares the proxy's
+    address; with several worker processes each enforces its own window. A shared store is a
+    Phase 10 item.
+
+17. **One role.** `users.role` only allows `admin` (owner decision: single operator). Adding a
+    read-only or second role later needs a migration and a decision about what each may approve.
+
+18. **Session transport.** Sessions are bearer tokens (12h, no refresh). The frontend (Phase 9)
+    must decide between keeping the token in memory (lost on reload) or an HttpOnly cookie
+    (needs CSRF protection and a CORS-with-credentials change). Not decided now.
+
+19. **The audit log is tamper-evident, not tamper-proof.** The database refuses edits and
+    deletes and the hash chain exposes any change made by someone with table-owner rights, but an
+    owner could still disable the triggers. For production use a non-owner application role and
+    copy the log off the database host (Phase 10). *Owner:* decide where the off-box copy goes and
+    how long records must be retained.
+
+20. **Behaviour changes you may notice.** A tool failure (database down, unreadable document,
+    provider error) now ends the agent's run with an error instead of being reported to the model
+    to "work around". The pricing agent has no tool that writes a price (so no $0 line items; real
+    pricing is Phase 6). `IngestionAgent` is no longer started by any path (uploads and WhatsApp
+    PDFs create bids deterministically); its replacement is Phase 4.
+
+21. **Everything LLM-facing is untested against a real model.** See PROGRESS.md "Deferred".
+    Before trusting any agent output, run a supervised pass with a real `LLM_MODEL` on a
+    non-sensitive tender and read the audit log (`GET /api/audit`) to see exactly what it did.
 
 ## Environment notes (not decisions)
 

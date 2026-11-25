@@ -12,7 +12,18 @@ Behaviour worth knowing:
 | `LLM_MODEL` | Required for any agent. There is intentionally **no default**; agents refuse to run while it is empty. |
 | `ANTHROPIC_API_KEY` | Required for any agent. |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `openai` (needs `OPENAI_API_KEY`) or `voyage` (needs `VOYAGE_API_KEY`). The database column is 1536 wide; a model returning any other width is rejected, not truncated or padded. |
-| `API_KEY` | Interim shared key sent as `X-API-Key`. If unset the API is open (development only). Replaced by users and roles in Phase 1. |
+| `SESSION_TTL_HOURS`, `LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_MINUTES` | Session lifetime and account lockout. Users live in the database; create the first admin with `python -m govbid.auth create-admin --email you@...`. There is no shared API key and no open mode: every route needs a session except `/api/health`, `/api/auth/login` and the signed WhatsApp webhook. |
+| `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_LOGIN`, `RATE_LIMIT_EXPENSIVE`, `RATE_LIMIT_WEBHOOK` | `limits` strings (`5/minute`), enforced per client address and per process. `RATE_LIMIT_EXPENSIVE` covers anything that can start an LLM run. |
+| `TRUSTED_PROXY_HOPS` | Number of reverse proxies whose `X-Forwarded-For` is trusted. **Leave 0 unless you are behind that many proxies**, otherwise every client shares the proxy's address. |
+| `CORS_ORIGINS` | Comma-separated explicit origins. Wildcards are rejected at startup. |
+| `LLM_INPUT_USD_PER_MTOK`, `LLM_OUTPUT_USD_PER_MTOK` | Per-million-token prices used to measure spend. 0 = unknown, and a spend budget then refuses to run. Copy them from your provider's price list; they are never defaulted. |
+| `BUDGET_TIMEZONE` | IANA zone whose midnight starts the "per day" budgets (default `America/Toronto`). |
+| `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ALLOWED_SENDERS` | All three are needed for the WhatsApp webhook to do anything. Empty secret or empty allow-list = refuse everything. |
+
+System controls (kill switch, dry-run, unattended value cap, autonomous channels, token and spend
+budgets) are NOT environment variables: they live in the database, are changed only by an
+authenticated admin through `PUT /api/controls`, and every change is audited. Their shipped
+defaults are the restrictive ones: dry-run on, cap 0, no channels, budgets 0 (nothing may spend).
 | `SCHEDULER_ENABLED` | Default `false`. |
 | `COST_MULTIPLIER` | Interim pricing assumption, removed in Phase 6. |
 
