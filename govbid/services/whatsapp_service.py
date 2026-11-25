@@ -8,7 +8,7 @@ webhook payloads (text + document messages), and downloading media.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
@@ -46,8 +46,7 @@ def parse_webhook_payload(payload: dict[str, Any]) -> list[IncomingMessage]:
         for change in entry.get("changes", []):
             value = change.get("value", {})
             contacts = {
-                c["wa_id"]: c.get("profile", {}).get("name", "")
-                for c in value.get("contacts", [])
+                c["wa_id"]: c.get("profile", {}).get("name", "") for c in value.get("contacts", [])
             }
 
             for msg in value.get("messages", []):
@@ -100,9 +99,7 @@ async def download_media(
 
     async with aiohttp.ClientSession() as session:
         # Step 1: Get the media URL
-        async with session.get(
-            f"{_GRAPH_API}/{media_id}", headers=headers
-        ) as resp:
+        async with session.get(f"{_GRAPH_API}/{media_id}", headers=headers) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"Failed to get media URL: {await resp.text()}")
             media_info = await resp.json()

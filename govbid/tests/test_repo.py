@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+import psycopg
 import pytest
 
 from govbid.db import Database
@@ -22,7 +23,7 @@ async def test_create_bid_creates_rfp_and_bid_state_together(db: Database):
 
 
 async def test_create_bid_is_atomic(db: Database):
-    with pytest.raises(Exception):
+    with pytest.raises(psycopg.errors.CheckViolation):
         await bids.create_bid(title="x", priority="NOT_A_PRIORITY", db=db)
     assert await db.fetch_val("SELECT count(*) FROM rfps") == 0
 
@@ -69,8 +70,15 @@ async def test_move_stage_is_compare_and_set(db: Database):
 
 async def test_approval_request_is_idempotent_per_gate(db: Database):
     bid = await make_bid(db)
-    kw = dict(rfp_id=bid["id"], checkpoint_type="qualification", requested_by="a",
-              context={"x": 1}, stage_from="discovered", stage_to="qualified", db=db)
+    kw = dict(
+        rfp_id=bid["id"],
+        checkpoint_type="qualification",
+        requested_by="a",
+        context={"x": 1},
+        stage_from="discovered",
+        stage_to="qualified",
+        db=db,
+    )
     first, created1 = await approvals.request(**kw)
     second, created2 = await approvals.request(**kw)
     assert first == second and created1 is True and created2 is False
@@ -80,8 +88,13 @@ async def test_approval_request_is_idempotent_per_gate(db: Database):
 async def test_deciding_twice_is_a_conflict(db: Database):
     bid = await make_bid(db)
     aid, _ = await approvals.request(
-        rfp_id=bid["id"], checkpoint_type="compliance", requested_by="a", context={},
-        stage_from="drafting", stage_to="review", db=db,
+        rfp_id=bid["id"],
+        checkpoint_type="compliance",
+        requested_by="a",
+        context={},
+        stage_from="drafting",
+        stage_to="review",
+        db=db,
     )
     row = await approvals.decide(aid, status="approved", decided_by="ray", notes="ok", db=db)
     assert row["status"] == "approved" and row["decided_by"] == "ray" and row["decided_at"]
@@ -96,8 +109,14 @@ async def test_deciding_twice_is_a_conflict(db: Database):
 async def test_audit_log_roundtrip_and_validation(db: Database):
     bid = await make_bid(db)
     await audit.log_agent_run(
-        agent_name="writer", rfp_id=bid["id"], action="agent_run", status="completed",
-        output_summary="x" * 5000, token_count=42, duration_ms=7, db=db,
+        agent_name="writer",
+        rfp_id=bid["id"],
+        action="agent_run",
+        status="completed",
+        output_summary="x" * 5000,
+        token_count=42,
+        duration_ms=7,
+        db=db,
     )
     [row] = await audit.list_logs(agent_name="writer", db=db)
     assert row["token_count"] == 42 and len(row["output_summary"]) == 2000

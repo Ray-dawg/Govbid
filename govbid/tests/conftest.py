@@ -3,7 +3,7 @@ Shared test infrastructure.
 
 Principles (enforced by ``test_hygiene.py``):
   * The database is REAL PostgreSQL 16 + pgvector. Never mocked.
-  * No ``sys.modules`` manipulation anywhere in the suite.
+  * The import system is never rewritten (hygiene test enforces this) and nothing is mocked at module level.
   * External services (LLM, embedding providers, HTTP) are replaced by explicit fakes that
     are injected as attributes/arguments, never by rewriting the import system.
 
@@ -22,8 +22,9 @@ import asyncio
 import os
 import tempfile
 import uuid
+from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Iterator
+from typing import Any
 
 import httpx
 import psycopg
@@ -98,7 +99,10 @@ def _admin_exec(admin: str, statement: sql.Composable) -> None:
 @pytest.fixture(scope="session")
 def template_dsn(admin_dsn: str) -> str:
     """Migrated template database (built once per session)."""
-    _admin_exec(admin_dsn, sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(TEMPLATE_DB)))
+    _admin_exec(
+        admin_dsn,
+        sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(TEMPLATE_DB)),
+    )
     _admin_exec(admin_dsn, sql.SQL("CREATE DATABASE {}").format(sql.Identifier(TEMPLATE_DB)))
     dsn = dsn_for(admin_dsn, TEMPLATE_DB)
     asyncio.run(migrate_up(dsn))
@@ -117,7 +121,10 @@ def db_name(admin_dsn: str, template_dsn: str) -> Iterator[str]:
     try:
         yield name
     finally:
-        _admin_exec(admin_dsn, sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+        _admin_exec(
+            admin_dsn,
+            sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)),
+        )
 
 
 @pytest.fixture
@@ -206,7 +213,9 @@ def text_message(text: str, *, tokens: int = 20) -> Any:
     )
 
 
-def tool_use_message(name: str, tool_input: dict[str, Any] | None = None, *, tool_id: str = "tu_1") -> Any:
+def tool_use_message(
+    name: str, tool_input: dict[str, Any] | None = None, *, tool_id: str = "tu_1"
+) -> Any:
     return SimpleNamespace(
         content=[SimpleNamespace(type="tool_use", id=tool_id, name=name, input=tool_input or {})],
         stop_reason="tool_use",

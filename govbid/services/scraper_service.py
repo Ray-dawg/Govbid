@@ -14,19 +14,15 @@ Called directly as Python imports by tool executor functions (no HTTP).
 from __future__ import annotations
 
 import asyncio
-import logging
 import hashlib
+import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from govbid.db import Jsonb, get_db
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Lazy Supabase singleton (mirrors pattern from supabase_tools.py)
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Helper: ISO timestamp
@@ -35,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 def _iso_now() -> str:
     """Return current UTC time as ISO-8601 string."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -98,9 +94,10 @@ async def scrape_canadabuys(
             )
 
         # --- Fallback: basic aiohttp + BeautifulSoup scraper ---------------
+        from urllib.parse import urlencode, urljoin
+
         import aiohttp
         from bs4 import BeautifulSoup
-        from urllib.parse import urlencode, urljoin
 
         BASE_URL = "https://canadabuys.canada.ca"
         SEARCH_PATH = "/en/tender-opportunities"
@@ -128,9 +125,7 @@ async def scrape_canadabuys(
                 logger.debug("Fetching fallback CanadaBuys page %d", page_num)
 
                 try:
-                    async with session.get(
-                        url, timeout=aiohttp.ClientTimeout(total=30)
-                    ) as resp:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                         if resp.status != 200:
                             logger.warning(
                                 "CanadaBuys returned status %d on page %d",
@@ -139,7 +134,7 @@ async def scrape_canadabuys(
                             )
                             break
                         html = await resp.text()
-                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                except (TimeoutError, aiohttp.ClientError) as exc:
                     logger.warning("Request failed on page %d: %s", page_num, exc)
                     break
 
@@ -234,9 +229,7 @@ async def scrape_pspc_awards(
                 max_pages=max_pages,
                 since_date=since_date,
             )
-            logger.info(
-                "PSPC pipeline scraper returned %d records", len(records)
-            )
+            logger.info("PSPC pipeline scraper returned %d records", len(records))
             return {
                 "records": records,
                 "count": len(records),
@@ -277,7 +270,7 @@ async def scrape_pspc_awards(
                             for res in data["result"].get("resources", []):
                                 if res.get("datastore_active"):
                                     resource_ids.append(res["id"])
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            except (TimeoutError, aiohttp.ClientError) as exc:
                 logger.warning("Failed to discover PSPC resources: %s", exc)
 
             if not resource_ids:
@@ -287,7 +280,7 @@ async def scrape_pspc_awards(
             # Scrape each resource
             for rid in resource_ids:
                 offset = 0
-                for page in range(max_pages):
+                for _page in range(max_pages):
                     params: dict[str, Any] = {
                         "resource_id": rid,
                         "limit": PAGE_SIZE,
@@ -308,7 +301,7 @@ async def scrape_pspc_awards(
                             if not data.get("success"):
                                 break
                             result = data["result"]
-                    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    except (TimeoutError, aiohttp.ClientError) as exc:
                         logger.warning("PSPC API request failed: %s", exc)
                         break
 
@@ -318,26 +311,12 @@ async def scrape_pspc_awards(
 
                     for raw in page_records:
                         solicitation = (
-                            raw.get("contract_number")
-                            or raw.get("reference_number")
-                            or ""
+                            raw.get("contract_number") or raw.get("reference_number") or ""
                         )
                         vendor = raw.get("vendor_name") or ""
-                        department = (
-                            raw.get("department_name_en")
-                            or raw.get("owner_org")
-                            or ""
-                        )
-                        description = (
-                            raw.get("description_en")
-                            or raw.get("description")
-                            or ""
-                        )
-                        value_raw = (
-                            raw.get("contract_value")
-                            or raw.get("original_value")
-                            or "0"
-                        )
+                        department = raw.get("department_name_en") or raw.get("owner_org") or ""
+                        description = raw.get("description_en") or raw.get("description") or ""
+                        value_raw = raw.get("contract_value") or raw.get("original_value") or "0"
                         try:
                             award_value = float(
                                 str(value_raw).replace(",", "").replace("$", "").strip()
@@ -346,9 +325,7 @@ async def scrape_pspc_awards(
                             award_value = 0.0
 
                         award_date_raw = (
-                            raw.get("contract_date")
-                            or raw.get("contract_start_date")
-                            or ""
+                            raw.get("contract_date") or raw.get("contract_start_date") or ""
                         )
                         award_date = str(award_date_raw).strip()[:10]
 
@@ -370,9 +347,9 @@ async def scrape_pspc_awards(
                                     raw.get("contract_period_start") or ""
                                 )[:10]
                                 or None,
-                                "contract_period_end": str(
-                                    raw.get("contract_period_end") or ""
-                                )[:10]
+                                "contract_period_end": str(raw.get("contract_period_end") or "")[
+                                    :10
+                                ]
                                 or None,
                                 "source": "pspc",
                                 "source_url": f"https://open.canada.ca/data/en/dataset/{DATASET_ID}",
@@ -495,8 +472,7 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
 
         except ImportError:
             logger.warning(
-                "govbid.pipeline.normalizers.award_norm not available — "
-                "using inline normalization"
+                "govbid.pipeline.normalizers.award_norm not available — using inline normalization"
             )
 
         # --- Fallback: inline normalization --------------------------------
@@ -516,7 +492,9 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
             # Parse dates
             for date_field in ("award_date", "contract_period_start", "contract_period_end"):
                 if date_field in record:
-                    record[date_field] = _inline_clean_date(record[date_field]) or record.get(date_field)
+                    record[date_field] = _inline_clean_date(record[date_field]) or record.get(
+                        date_field
+                    )
 
             # Parse award_value
             val = record.get("award_value")
@@ -529,25 +507,20 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
 
             # Vendor normalization
             vendor = record.get("vendor_name") or ""
-            record["vendor_name_normalized"] = (
-                _VENDOR_SUFFIX_RE.sub("", vendor).strip().lower()
-            )
+            record["vendor_name_normalized"] = _VENDOR_SUFFIX_RE.sub("", vendor).strip().lower()
 
             # Validate required fields
             missing = [
                 f
                 for f in _REQUIRED_FIELDS
-                if not record.get(f)
-                and not (f == "award_value" and record.get(f) == 0.0)
+                if not record.get(f) and not (f == "award_value" and record.get(f) == 0.0)
             ]
             # award_value of 0 is technically present
             if "award_value" in missing and record.get("award_value") is not None:
                 missing.remove("award_value")
 
             if missing:
-                record["_rejection_reason"] = (
-                    f"missing required field(s): {', '.join(missing)}"
-                )
+                record["_rejection_reason"] = f"missing required field(s): {', '.join(missing)}"
                 rejected.append(record)
                 continue
 
@@ -581,7 +554,7 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
             },
         }
 
-    except Exception as exc:
+    except Exception:
         logger.exception("normalize_award failed")
         return {
             "valid": [],
@@ -601,9 +574,23 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 _AWARD_COLUMNS = (
-    "solicitation_number", "title", "vendor_name", "vendor_id", "department", "category",
-    "naics_code", "award_value", "award_date", "contract_period_start", "contract_period_end",
-    "source", "source_url", "description", "raw_data", "content", "dedupe_key",
+    "solicitation_number",
+    "title",
+    "vendor_name",
+    "vendor_id",
+    "department",
+    "category",
+    "naics_code",
+    "award_value",
+    "award_date",
+    "contract_period_start",
+    "contract_period_end",
+    "source",
+    "source_url",
+    "description",
+    "raw_data",
+    "content",
+    "dedupe_key",
 )
 _AWARD_UPSERT_SQL = (
     "INSERT INTO awards ("
@@ -637,13 +624,12 @@ def _award_row(record: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-
 async def ingest_awards(
     source: str = "all",
     max_pages: int = 50,
     since_date: str | None = None,
 ) -> dict[str, Any]:
-    """End-to-end pipeline: scrape, normalize, and store awards in Supabase.
+    """End-to-end pipeline: scrape, normalize, and store awards in PostgreSQL.
 
     Orchestrates the full ingestion flow:
       1. Scrape records from the specified source(s).
@@ -673,17 +659,13 @@ async def ingest_awards(
 
     # --- Step 1: Scrape ----------------------------------------------------
     if source in ("all", "canadabuys"):
-        cb_result = await scrape_canadabuys(
-            max_pages=max_pages, since_date=since_date
-        )
+        cb_result = await scrape_canadabuys(max_pages=max_pages, since_date=since_date)
         if cb_result.get("error"):
             errors.append(f"canadabuys scrape error: {cb_result['error']}")
         all_raw_records.extend(cb_result.get("records", []))
 
     if source in ("all", "pspc"):
-        pspc_result = await scrape_pspc_awards(
-            max_pages=max_pages, since_date=since_date
-        )
+        pspc_result = await scrape_pspc_awards(max_pages=max_pages, since_date=since_date)
         if pspc_result.get("error"):
             errors.append(f"pspc scrape error: {pspc_result['error']}")
         all_raw_records.extend(pspc_result.get("records", []))
@@ -708,9 +690,7 @@ async def ingest_awards(
     normalized_count = len(valid_records)
     rejected_count = len(rejected_records)
 
-    logger.info(
-        "Normalization: %d valid, %d rejected", normalized_count, rejected_count
-    )
+    logger.info("Normalization: %d valid, %d rejected", normalized_count, rejected_count)
 
     if normalized_count == 0:
         return {
@@ -729,9 +709,7 @@ async def ingest_awards(
         vendor_name = record.get("vendor_name") or ""
         naics_code = record.get("naics_code") or ""
         description = record.get("description") or ""
-        record["content"] = (
-            f"{title} | {department} | {vendor_name} | {naics_code} | {description}"
-        )
+        record["content"] = f"{title} | {department} | {vendor_name} | {naics_code} | {description}"
 
     # --- Step 4: Upsert into awards (natural key: dedupe_key) ---------------
     stored_count = 0
@@ -783,7 +761,7 @@ async def get_latest_awards(
     naics_code: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Query the latest awards from Supabase with optional filters.
+    """Query the latest awards from PostgreSQL with optional filters.
 
     Args:
         department: Filter by department name (case-insensitive ``ilike``).

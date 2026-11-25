@@ -3,7 +3,7 @@ DecomposerAgent — breaks an RFP into structured requirements.
 
 Reads ingested RFP content (metadata and chunked text), identifies
 mandatory, rated, and informational requirements, and stores them
-as structured records in Supabase.
+as structured records in PostgreSQL.
 """
 
 from __future__ import annotations
@@ -14,12 +14,12 @@ from typing import Any
 
 from govbid.agents.base import BaseAgent
 from govbid.tools import (
+    DB_EXECUTORS,
+    DB_TOOLS,
     EMBED_EXECUTORS,
     EMBED_TOOLS,
     PDF_EXECUTORS,
     PDF_TOOLS,
-    DB_EXECUTORS,
-    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)

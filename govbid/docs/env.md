@@ -1,44 +1,27 @@
-# Environment Variables
+# Environment variables
 
-All configuration is handled through environment variables. Copy `.env.example` to `.env` in the project root and fill in real values before running the application.
+The single source of truth is `govbid/config.py` (`Settings`). `.env.example` lists every
+variable; `govbid/tests/test_hygiene.py` fails if the two ever disagree, and also fails if any
+application code reads the environment outside `config.py`.
 
-## Supabase
+Behaviour worth knowing:
 
-| Variable | Required | Description |
-|---|---|---|
-| `SUPABASE_URL` | Yes | Your Supabase project URL (e.g. `https://xxx.supabase.co`). Used for all database and storage operations. |
-| `SUPABASE_ANON_KEY` | Yes | Supabase anonymous/public key. Used for client-level access with Row Level Security. |
-| `SUPABASE_SERVICE_KEY` | Yes | Supabase service-role key. Bypasses RLS; used only on the server side for admin operations (scraper writes, migrations). Keep secret. |
+| Variable | Behaviour |
+|---|---|
+| `DATABASE_URL` | Required. The API refuses to start without it. Any PostgreSQL with the `pgvector` extension works (Supabase is optional). |
+| `LLM_MODEL` | Required for any agent. There is intentionally **no default**; agents refuse to run while it is empty. |
+| `ANTHROPIC_API_KEY` | Required for any agent. |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `openai` (needs `OPENAI_API_KEY`) or `voyage` (needs `VOYAGE_API_KEY`). The database column is 1536 wide; a model returning any other width is rejected, not truncated or padded. |
+| `API_KEY` | Interim shared key sent as `X-API-Key`. If unset the API is open (development only). Replaced by users and roles in Phase 1. |
+| `SCHEDULER_ENABLED` | Default `false`. |
+| `COST_MULTIPLIER` | Interim pricing assumption, removed in Phase 6. |
 
-## AI / LLM
+Database tooling:
 
-| Variable | Required | Description |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | Yes | Anthropic API key (`sk-ant-...`). Powers all 8 agents (qualification, decomposition, compliance, pricing, writer, copilot, architecture, award intel). |
-| `EMBEDDING_MODEL` | No | Embedding model identifier. Defaults to `voyage-3`. Used for semantic search over bid documents. |
+```bash
+python -m govbid.db.migrate up       # apply pending migrations, then idempotent reference seeds
+python -m govbid.db.migrate status   # applied / pending / DRIFT per migration
+```
 
-## Scraping
-
-| Variable | Required | Description |
-|---|---|---|
-| `CANADABUYS_BASE_URL` | No | Base URL for the CanadaBuys procurement portal. Defaults to `https://canadabuys.canada.ca`. The ingestion agent scrapes new tender listings from this site. |
-
-## Frontend / CORS
-
-| Variable | Required | Description |
-|---|---|---|
-| `CORS_ORIGINS` | No | Comma-separated list of allowed CORS origins (e.g. `https://app.govbid.ai,http://localhost:3000`). Defaults to `*` in development. |
-
-## API Security
-
-| Variable | Required | Description |
-|---|---|---|
-| `API_KEY` | Yes | Shared secret sent by the frontend in the `X-API-Key` header. Protects all API routes from unauthorized access. |
-
-## Application
-
-| Variable | Required | Description |
-|---|---|---|
-| `APP_ENV` | No | Runtime environment: `development`, `test`, or `production`. Controls log verbosity and debug features. Defaults to `development`. |
-| `LOG_LEVEL` | No | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Defaults to `INFO`. |
-| `SCHEDULER_ENABLED` | No | Set to `true` to enable the APScheduler background jobs (periodic scraping, stale-bid alerts). Defaults to `true`. Disable in test environments. |
+Migrations are forward-only; an applied migration that is later edited is reported as `DRIFT`
+and the runner refuses to continue.

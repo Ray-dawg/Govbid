@@ -327,9 +327,7 @@ def normalize_awards(
         vendor_raw = record.get("vendor_name")
         if isinstance(vendor_raw, str):
             record["vendor_name"] = vendor_raw.strip()
-        record["vendor_name_normalized"] = _normalise_vendor(
-            record.get("vendor_name")
-        )
+        record["vendor_name_normalized"] = _normalise_vendor(record.get("vendor_name"))
 
         # Strip whitespace on string fields
         for field in ("solicitation_number", "title", "description"):

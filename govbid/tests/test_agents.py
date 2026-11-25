@@ -9,6 +9,7 @@ from typing import Any
 
 import anthropic
 import httpx
+import psycopg
 import pytest
 
 from govbid.agents.base import BaseAgent
@@ -66,7 +67,8 @@ def test_no_model_id_is_hard_coded_in_source():
     offenders = [
         str(p.relative_to(root))
         for p in root.rglob("*.py")
-        if "tests" not in p.parts and re.search(r"claude-(?:sonnet|opus|haiku|\d)", p.read_text("utf-8"))
+        if "tests" not in p.parts
+        and re.search(r"claude-(?:sonnet|opus|haiku|\d)", p.read_text("utf-8"))
     ]
     assert offenders == []
 
@@ -99,7 +101,7 @@ async def test_tool_use_round_trip_with_non_json_native_results(llm_env, db: Dat
 
     async def lookup(args: dict) -> dict:
         seen.append(args)
-        return {"id": uuid.uuid4(), "at": dt.datetime.now(dt.timezone.utc), "n": 3}
+        return {"id": uuid.uuid4(), "at": dt.datetime.now(dt.UTC), "n": 3}
 
     agent = agent_with(
         [tool_use_message("lookup", {"q": "x"}), text_message("Result after tool call.")],
@@ -119,7 +121,9 @@ async def test_unknown_tool_is_reported_to_the_model(llm_env, db: Database):
     assert result.status == AgentStatus.SUCCESS and "not available" in sent
 
 
-async def test_tool_exception_is_reported_to_the_model_not_swallowed_silently(llm_env, db: Database):
+async def test_tool_exception_is_reported_to_the_model_not_swallowed_silently(
+    llm_env, db: Database
+):
     async def broken(_: dict) -> dict:
         raise RuntimeError("DB down")
 
@@ -138,7 +142,9 @@ async def test_transient_api_errors_are_retried(llm_env, db: Database):
     assert len(agent.client.messages.calls) == 3
 
 
-async def test_exhausted_retries_become_an_error_result_and_a_failed_audit_row(llm_env, db: Database):
+async def test_exhausted_retries_become_an_error_result_and_a_failed_audit_row(
+    llm_env, db: Database
+):
     req = httpx.Request("POST", "https://api.example.invalid")
     agent = agent_with([anthropic.APIConnectionError(request=req)] * 3)
     result = await agent.run("", {})
@@ -159,7 +165,7 @@ async def test_audit_failure_is_not_silent(llm_env, db: Database):
     """A run that cannot be audited must not look like it succeeded."""
     await db.execute("DROP TABLE agent_logs CASCADE")
     agent = agent_with([text_message("hi")])
-    with pytest.raises(Exception):
+    with pytest.raises(psycopg.errors.UndefinedTable):
         await agent.run("", {})
 
 
@@ -188,7 +194,9 @@ async def test_iteration_ceiling_is_an_error(llm_env, db: Database):
     assert (await agent.run("", {})).status == AgentStatus.ERROR
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 1: a truncated (max_tokens) response must be an error")
+@pytest.mark.xfail(
+    strict=True, reason="Phase 1: a truncated (max_tokens) response must be an error"
+)
 async def test_truncated_response_is_an_error(llm_env, db: Database):
     msg = text_message("half a sentence and")
     msg.stop_reason = "max_tokens"
@@ -234,7 +242,9 @@ async def test_qualification_parses_verdict_and_requests_the_gate(llm_env, db: D
     assert result.status == AgentStatus.AWAITING_APPROVAL
     [row] = await approvals.list_pending(db=db)
     assert (row["checkpoint_type"], row["stage_from"], row["stage_to"]) == (
-        "qualification", "discovered", "qualified",
+        "qualification",
+        "discovered",
+        "qualified",
     )
 
 
@@ -247,7 +257,9 @@ async def test_unparseable_qualification_is_no_go_and_still_needs_a_human(llm_en
     assert result.status == AgentStatus.AWAITING_APPROVAL
 
 
-async def test_qualification_fails_closed_when_the_approval_cannot_be_recorded(llm_env, db: Database):
+async def test_qualification_fails_closed_when_the_approval_cannot_be_recorded(
+    llm_env, db: Database
+):
     reply = "```json\n" + json.dumps(QUAL_JSON) + "\n```"
     agent = agent_with([text_message(reply)], cls=QualificationAgent)
     result = await agent.run("not-a-real-bid-id", {})  # approval insert is impossible
@@ -258,7 +270,9 @@ async def test_qualification_fails_closed_when_the_approval_cannot_be_recorded(l
 async def test_compliance_with_findings_requests_the_gate(llm_env, db: Database):
     bid = await make_bid(db)
     verdict = {
-        "passed": False, "mandatory_met": 3, "mandatory_total": 4,
+        "passed": False,
+        "mandatory_met": 3,
+        "mandatory_total": 4,
         "findings": [{"requirement_id": "M4", "status": "not_met", "notes": "missing"}],
     }
     result = await agent_with([text_message(json.dumps(verdict))], cls=ComplianceAgent).run(
@@ -300,6 +314,14 @@ def test_agents_cannot_reach_protected_tables_through_their_tools(llm_env):
     """Interim guard until Phase 1: no tool call can write approvals, stage state or audit."""
     from govbid.tools import db_tools
 
-    protected = {"approval_queue", "bid_state", "agent_logs", "company_profile", "templates",
-                 "user_preferences", "awards", "schema_migrations"}
+    protected = {
+        "approval_queue",
+        "bid_state",
+        "agent_logs",
+        "company_profile",
+        "templates",
+        "user_preferences",
+        "awards",
+        "schema_migrations",
+    }
     assert protected.isdisjoint(db_tools.WRITABLE_TABLES)

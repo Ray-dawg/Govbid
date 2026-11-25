@@ -105,13 +105,9 @@ async def handle_webhook(request: Request) -> dict[str, str]:
 async def _handle_text(msg) -> str:
     """Handle a text message — check for settings commands first, then copilot."""
     from govbid.services.user_preferences import (
-        SETTINGS_HELP,
-        format_preferences,
         get_preferences,
         load_preferences_from_db,
         parse_settings_command,
-        save_preferences_to_db,
-        update_preference,
     )
 
     await load_preferences_from_db(msg.sender)
@@ -135,14 +131,12 @@ async def _handle_text(msg) -> str:
     # Update conversation history
     history.append({"role": "user", "content": msg.text})
     history.append({"role": "assistant", "content": response_text})
-    _conversation_history[msg.sender] = history[-_MAX_HISTORY * 2:]
+    _conversation_history[msg.sender] = history[-_MAX_HISTORY * 2 :]
 
     return response_text
 
 
-async def _handle_settings_command(
-    phone: str, parsed: tuple[str, Any]
-) -> str:
+async def _handle_settings_command(phone: str, parsed: tuple[str, Any]) -> str:
     """Process a parsed settings command and return a response."""
     from govbid.services.user_preferences import (
         SETTINGS_HELP,
@@ -318,8 +312,7 @@ async def _get_copilot_response(
             kw = preferences.get("auto_bid_keywords", [])
             if kw:
                 context["active_filters"] = (
-                    f"User is focused on: {', '.join(kw)}. "
-                    "Prioritize these topics in responses."
+                    f"User is focused on: {', '.join(kw)}. Prioritize these topics in responses."
                 )
 
         agent = CopilotAgent()

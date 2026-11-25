@@ -2,7 +2,7 @@
 IngestionAgent — processes RFP PDFs or scraped opportunities.
 
 Extracts content from PDF documents, generates embeddings for semantic
-search, and stores structured RFP data in Supabase.
+search, and stores structured RFP data in PostgreSQL.
 """
 
 from __future__ import annotations
@@ -13,12 +13,12 @@ from typing import Any
 
 from govbid.agents.base import BaseAgent
 from govbid.tools import (
+    DB_EXECUTORS,
+    DB_TOOLS,
     EMBED_EXECUTORS,
     EMBED_TOOLS,
     PDF_EXECUTORS,
     PDF_TOOLS,
-    DB_EXECUTORS,
-    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)

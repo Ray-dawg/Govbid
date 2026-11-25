@@ -16,11 +16,10 @@ from __future__ import annotations
 import io
 import logging
 import re
-from typing import Optional
 
-import pymupdf
 import pdfplumber
-from pydantic import BaseModel, Field
+import pymupdf
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +176,7 @@ def extract_text(pdf_content: bytes) -> PdfExtractResult:
             doc.close()
             logger.error("PDF is encrypted and requires a password")
             raise ValueError(
-                "PDF is encrypted and requires a password. "
-                "Please provide an unencrypted document."
+                "PDF is encrypted and requires a password. Please provide an unencrypted document."
             )
         logger.info("PDF was encrypted but opened with empty password")
 
@@ -212,9 +210,7 @@ def extract_text(pdf_content: bytes) -> PdfExtractResult:
         try:
             raw_text = page.get_text("text", sort=True)
         except Exception as exc:
-            logger.warning(
-                "Failed to extract text from page %d: %s", page_num + 1, exc
-            )
+            logger.warning("Failed to extract text from page %d: %s", page_num + 1, exc)
             raw_text = ""
 
         cleaned = _clean_text(raw_text)
@@ -283,9 +279,7 @@ def extract_tables(pdf_content: bytes) -> list[ExtractedTable]:
                     }
                 )
             except Exception as exc:
-                logger.warning(
-                    "Failed to extract tables from page %d: %s", page_number, exc
-                )
+                logger.warning("Failed to extract tables from page %d: %s", page_number, exc)
                 # Retry with a more permissive text-based strategy
                 try:
                     page_tables = page.extract_tables(
@@ -295,9 +289,7 @@ def extract_tables(pdf_content: bytes) -> list[ExtractedTable]:
                         }
                     )
                 except Exception as retry_exc:
-                    logger.warning(
-                        "Retry also failed for page %d: %s", page_number, retry_exc
-                    )
+                    logger.warning("Retry also failed for page %d: %s", page_number, retry_exc)
                     continue
 
             if not page_tables:
@@ -473,9 +465,7 @@ def chunk_document(
 
         # If section fits within chunk_size, emit as a single chunk
         if len(section_text) <= chunk_size:
-            page_start, page_end = _get_page_range(
-                section_text, text, page_map
-            )
+            page_start, page_end = _get_page_range(section_text, text, page_map)
             chunks.append(
                 DocumentChunk(
                     text=section_text.strip(),
@@ -489,13 +479,9 @@ def chunk_document(
             chunk_index += 1
         else:
             # Split oversized section into sub-chunks
-            sub_chunks = _split_text_with_overlap(
-                section_text, chunk_size, overlap
-            )
+            sub_chunks = _split_text_with_overlap(section_text, chunk_size, overlap)
             for sub_text in sub_chunks:
-                page_start, page_end = _get_page_range(
-                    sub_text, text, page_map
-                )
+                page_start, page_end = _get_page_range(sub_text, text, page_map)
                 chunks.append(
                     DocumentChunk(
                         text=sub_text.strip(),

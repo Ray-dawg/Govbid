@@ -3,7 +3,7 @@ Document assembly service for GovBid AI.
 
 Generates complete proposal documents (Word .docx), compliance matrix
 spreadsheets (Excel .xlsx), and pricing table spreadsheets from drafted
-sections and requirements stored in Supabase.  Called directly as Python
+sections and requirements stored in PostgreSQL.  Called directly as Python
 imports by tool executor functions (no HTTP).
 
 Dependencies:
@@ -17,20 +17,19 @@ from __future__ import annotations
 
 import io
 import logging
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import openpyxl
 from docx import Document
-from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Inches, Pt, RGBColor
+from docx.shared import Pt, RGBColor
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
+
 from govbid.db import get_db
 
 logger = logging.getLogger(__name__)
@@ -75,6 +74,7 @@ class PricingTableResult(BaseModel):
 # ---------------------------------------------------------------------------
 # Data access
 # ---------------------------------------------------------------------------
+
 
 async def _get_rfp(rfp_id: str, columns: str) -> dict[str, Any]:
     """Fetch one rfp by id; ``ValueError`` if the id is invalid or the RFP does not exist."""
@@ -310,7 +310,7 @@ async def assemble_proposal(rfp_id: str, output_format: str = "docx") -> dict[st
     # Date
     p_date = doc.add_paragraph()
     p_date.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run_date = p_date.add_run(datetime.now(timezone.utc).strftime("%B %d, %Y"))
+    run_date = p_date.add_run(datetime.now(UTC).strftime("%B %d, %Y"))
     run_date.font.size = Pt(12)
     run_date.font.name = "Calibri"
 
@@ -493,23 +493,44 @@ async def generate_compliance_matrix(rfp_id: str) -> dict[str, Any]:
     ws.merge_cells("A1:I1")
     ws["A1"].font = Font(name="Calibri", bold=True, size=14)
 
-    ws.append([
-        "Total Requirements:", total_requirements, "",
-        "Compliant:", compliant_count, "",
-        "Non-Compliant:", non_compliant_count, "",
-    ])
-    ws.append([
-        "Partial:", partial_count, "",
-        "Pending:", pending_count, "",
-        "Compliance %:",
-        round((compliant_count / max(total_requirements, 1)) * 100, 1),
-    ])
+    ws.append(
+        [
+            "Total Requirements:",
+            total_requirements,
+            "",
+            "Compliant:",
+            compliant_count,
+            "",
+            "Non-Compliant:",
+            non_compliant_count,
+            "",
+        ]
+    )
+    ws.append(
+        [
+            "Partial:",
+            partial_count,
+            "",
+            "Pending:",
+            pending_count,
+            "",
+            "Compliance %:",
+            round((compliant_count / max(total_requirements, 1)) * 100, 1),
+        ]
+    )
     ws.append([])  # Blank row
 
     # Column headers
     headers = [
-        "Req #", "Section", "Requirement", "Type (M/R/I)",
-        "Weight", "Status", "Evidence/Response", "Risk", "Notes",
+        "Req #",
+        "Section",
+        "Requirement",
+        "Type (M/R/I)",
+        "Weight",
+        "Status",
+        "Evidence/Response",
+        "Risk",
+        "Notes",
     ]
     ws.append(headers)
     header_row = ws.max_row
@@ -589,7 +610,7 @@ async def generate_compliance_matrix(rfp_id: str) -> dict[str, Any]:
     ws_summary.append([])
     ws_summary.append(["RFP Title:", rfp.get("title", "N/A")])
     ws_summary.append(["Solicitation #:", rfp.get("solicitation_number", "N/A")])
-    ws_summary.append(["Generated:", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")])
+    ws_summary.append(["Generated:", datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")])
     ws_summary.append([])
 
     compliance_pct = round((compliant_count / max(total_requirements, 1)) * 100, 1)
@@ -601,12 +622,18 @@ async def generate_compliance_matrix(rfp_id: str) -> dict[str, Any]:
         name="Calibri",
         bold=True,
         size=24,
-        color="006100" if compliance_pct >= 80 else ("9C5700" if compliance_pct >= 50 else "9C0006"),
+        color="006100"
+        if compliance_pct >= 80
+        else ("9C5700" if compliance_pct >= 50 else "9C0006"),
     )
 
     ws_summary.append([])
     ws_summary.append(["Category", "Count", "Percentage"])
-    for cell_ref in ["A" + str(ws_summary.max_row), "B" + str(ws_summary.max_row), "C" + str(ws_summary.max_row)]:
+    for cell_ref in [
+        "A" + str(ws_summary.max_row),
+        "B" + str(ws_summary.max_row),
+        "C" + str(ws_summary.max_row),
+    ]:
         ws_summary[cell_ref].font = Font(name="Calibri", bold=True)
 
     for label, count, fill in [
@@ -630,7 +657,9 @@ async def generate_compliance_matrix(rfp_id: str) -> dict[str, Any]:
         risk_note = "Strong compliance posture. Minor gaps can be addressed during review."
     elif compliance_pct >= 70:
         risk_level = "MEDIUM"
-        risk_note = "Moderate compliance gaps exist. Focused effort required on non-compliant areas."
+        risk_note = (
+            "Moderate compliance gaps exist. Focused effort required on non-compliant areas."
+        )
     elif compliance_pct >= 50:
         risk_level = "HIGH"
         risk_note = "Significant compliance gaps. Substantial work needed before submission."
@@ -735,8 +764,13 @@ async def generate_pricing_table(rfp_id: str) -> dict[str, Any]:
 
     # Column headers
     headers = [
-        "Labour Category", "Unit Price", "Quantity",
-        "Total Price", "Benchmark Percentile", "Margin %", "Notes",
+        "Labour Category",
+        "Unit Price",
+        "Quantity",
+        "Total Price",
+        "Benchmark Percentile",
+        "Margin %",
+        "Notes",
     ]
     ws.append(headers)
     header_row = ws.max_row
@@ -753,7 +787,9 @@ async def generate_pricing_table(rfp_id: str) -> dict[str, Any]:
         unit_price = float(item.get("unit_price", 0))
         quantity = float(item.get("quantity", 1))
         total_price = unit_price * quantity
-        margin = float(item.get("margin_pct", 0)) / 100.0 if item.get("margin_pct") is not None else 0.0
+        margin = (
+            float(item.get("margin_pct", 0)) / 100.0 if item.get("margin_pct") is not None else 0.0
+        )
         benchmark = item.get("benchmark_percentile", "")
 
         row_data = [

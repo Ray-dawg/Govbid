@@ -3,7 +3,7 @@ PricingAgent — builds pricing models with benchmark data.
 
 Queries historical awards and internal cost data to construct
 competitive pricing strategies for bid proposals.  Uses semantic
-search to find comparable contracts and Supabase for rate lookups.
+search to find comparable contracts and PostgreSQL for rate lookups.
 """
 
 from __future__ import annotations
@@ -14,12 +14,12 @@ from typing import Any
 
 from govbid.agents.base import BaseAgent
 from govbid.tools import (
+    DB_EXECUTORS,
+    DB_TOOLS,
     EMBED_EXECUTORS,
     EMBED_TOOLS,
     PRICING_EXECUTORS,
     PRICING_TOOLS,
-    DB_EXECUTORS,
-    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)

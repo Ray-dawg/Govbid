@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import base64
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from govbid.services.assembly_service import (
     assemble_proposal,

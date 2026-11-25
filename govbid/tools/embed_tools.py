@@ -57,9 +57,7 @@ EMBED_BATCH_SCHEMA: dict[str, Any] = {
             },
             "batch_size": {
                 "type": "integer",
-                "description": (
-                    "Maximum number of texts per API call. Defaults to 100."
-                ),
+                "description": ("Maximum number of texts per API call. Defaults to 100."),
                 "default": 100,
             },
         },
@@ -70,7 +68,7 @@ EMBED_BATCH_SCHEMA: dict[str, Any] = {
 EMBED_SEARCH_SCHEMA: dict[str, Any] = {
     "name": "embed_search",
     "description": (
-        "Search for similar records in a Supabase table using semantic "
+        "Search for similar records in a PostgreSQL table using semantic "
         "similarity (pgvector cosine distance). Returns matching records "
         "ranked by similarity score."
     ),
@@ -83,20 +81,17 @@ EMBED_SEARCH_SCHEMA: dict[str, Any] = {
             },
             "table": {
                 "type": "string",
-                "description": "The Supabase table containing embeddings.",
+                "description": "The PostgreSQL table containing embeddings.",
             },
             "match_count": {
                 "type": "integer",
-                "description": (
-                    "Maximum number of results to return. Defaults to 10."
-                ),
+                "description": ("Maximum number of results to return. Defaults to 10."),
                 "default": 10,
             },
             "filters": {
                 "type": "object",
                 "description": (
-                    "Optional key-value filters applied to the query "
-                    "(e.g. {\"status\": \"active\"})."
+                    'Optional key-value filters applied to the query (e.g. {"status": "active"}).'
                 ),
             },
         },
@@ -165,7 +160,7 @@ async def execute_embed_batch(input_data: dict[str, Any]) -> dict[str, Any]:
 async def execute_embed_search(input_data: dict[str, Any]) -> dict[str, Any]:
     """Execute the embed_search tool.
 
-    Performs a semantic similarity search against a Supabase table.
+    Performs a semantic similarity search against a PostgreSQL table.
 
     Args:
         input_data: Tool input containing ``query``, ``table``, and optional

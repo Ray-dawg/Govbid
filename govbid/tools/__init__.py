@@ -5,16 +5,14 @@ Each tool module exports:
 - *_EXECUTORS: dict mapping tool name -> async executor function
 """
 
-from govbid.tools.pdf_tools import PDF_EXECUTORS, PDF_TOOLS
-from govbid.tools.embed_tools import EMBED_EXECUTORS, EMBED_TOOLS
-from govbid.tools.db_tools import DB_EXECUTORS, DB_TOOLS
-from govbid.tools.pricing_tools import PRICING_EXECUTORS, PRICING_TOOLS
 from govbid.tools.assembly_tools import ASSEMBLY_EXECUTORS, ASSEMBLY_TOOLS
+from govbid.tools.db_tools import DB_EXECUTORS, DB_TOOLS
+from govbid.tools.embed_tools import EMBED_EXECUTORS, EMBED_TOOLS
+from govbid.tools.pdf_tools import PDF_EXECUTORS, PDF_TOOLS
+from govbid.tools.pricing_tools import PRICING_EXECUTORS, PRICING_TOOLS
 
 # Master registry of all available tools
-ALL_TOOLS: list[dict] = (
-    PDF_TOOLS + EMBED_TOOLS + DB_TOOLS + PRICING_TOOLS + ASSEMBLY_TOOLS
-)
+ALL_TOOLS: list[dict] = PDF_TOOLS + EMBED_TOOLS + DB_TOOLS + PRICING_TOOLS + ASSEMBLY_TOOLS
 ALL_EXECUTORS: dict = {
     **PDF_EXECUTORS,
     **EMBED_EXECUTORS,

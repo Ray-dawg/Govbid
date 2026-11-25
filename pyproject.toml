@@ -24,4 +24,5 @@ ignore = [
     "B008",   # FastAPI Depends/File/Query defaults
     "UP007",  # keep Optional[...] where Pydantic/FastAPI introspection benefits
     "UP045",
+    "UP042",  # (str, Enum) kept deliberately: str() formatting and JSON behaviour are relied on
 ]

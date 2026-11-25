@@ -13,10 +13,10 @@ from typing import Any
 
 from govbid.agents.base import BaseAgent
 from govbid.tools import (
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
     DB_EXECUTORS,
     DB_TOOLS,
+    EMBED_EXECUTORS,
+    EMBED_TOOLS,
 )
 
 logger = logging.getLogger(__name__)

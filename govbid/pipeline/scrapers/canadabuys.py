@@ -60,9 +60,9 @@ def _parse_date(value: str | None) -> str | None:
     cleaned = value.strip()
     for fmt in (
         "%Y-%m-%d",
-        "%B %d, %Y",    # e.g. "January 15, 2024"
-        "%b %d, %Y",    # e.g. "Jan 15, 2024"
-        "%d %B %Y",     # e.g. "15 January 2024"
+        "%B %d, %Y",  # e.g. "January 15, 2024"
+        "%b %d, %Y",  # e.g. "Jan 15, 2024"
+        "%d %B %Y",  # e.g. "15 January 2024"
         "%Y-%m-%dT%H:%M:%S",
         "%Y/%m/%d",
         "%m/%d/%Y",
@@ -125,12 +125,14 @@ def _parse_search_results(html: str) -> list[dict[str, str]]:
         for link in soup.find_all("a", href=True):
             href = link["href"]
             if "/tender-notice/" in href or "/award-notice/" in href:
-                results.append({
-                    "url": urljoin(BASE_URL, href),
-                    "title": _extract_text(link),
-                    "solicitation_number": "",
-                    "status": "awarded",
-                })
+                results.append(
+                    {
+                        "url": urljoin(BASE_URL, href),
+                        "title": _extract_text(link),
+                        "solicitation_number": "",
+                        "status": "awarded",
+                    }
+                )
         return results
 
     for card in cards:
@@ -157,12 +159,14 @@ def _parse_search_results(html: str) -> list[dict[str, str]]:
                         sol_num = _extract_text(parent).replace(label_text, "").strip(": ")
                 break
 
-        results.append({
-            "url": url,
-            "title": title,
-            "solicitation_number": sol_num,
-            "status": "awarded",
-        })
+        results.append(
+            {
+                "url": url,
+                "title": title,
+                "solicitation_number": sol_num,
+                "status": "awarded",
+            }
+        )
 
     return results
 
@@ -197,12 +201,8 @@ def _parse_detail_page(html: str, url: str) -> dict[str, Any]:
     title_tag = soup.find("h1") or soup.find("h2")
     title = _extract_text(title_tag) if title_tag else ""
 
-    solicitation_number = _find_field(
-        "Solicitation number", "Reference number", "Solicitation No"
-    )
-    vendor_name = _find_field(
-        "Vendor name", "Contractor", "Awarded to", "Supplier"
-    )
+    solicitation_number = _find_field("Solicitation number", "Reference number", "Solicitation No")
+    vendor_name = _find_field("Vendor name", "Contractor", "Awarded to", "Supplier")
     department = _find_field(
         "Department", "Organization", "Contracting authority", "End user entity"
     )
@@ -212,13 +212,9 @@ def _parse_detail_page(html: str, url: str) -> dict[str, Any]:
     award_date_str = _find_field(
         "Award date", "Date awarded", "Contract award date", "Date of award"
     )
-    description = _find_field(
-        "Description", "Work description", "Scope", "Description of work"
-    )
+    description = _find_field("Description", "Work description", "Scope", "Description of work")
     naics_code = _find_field("NAICS", "NAICS code", "Commodity code")
-    category = _find_field(
-        "Commodity type", "Category", "Goods and services category"
-    )
+    category = _find_field("Commodity type", "Category", "Goods and services category")
     period_start_str = _find_field(
         "Contract period start", "Start date", "Period of contract start"
     )
@@ -288,11 +284,13 @@ async def _fetch_with_retry(
                     logger.debug("Page not found: %s", url)
                     return None
                 elif resp.status >= 500:
-                    logger.warning("Server error %d, retry %d/%d", resp.status, attempt, max_retries)
+                    logger.warning(
+                        "Server error %d, retry %d/%d", resp.status, attempt, max_retries
+                    )
                 else:
                     logger.error("Unexpected status %d for %s", resp.status, url)
                     return None
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, aiohttp.ClientError) as exc:
             logger.warning("Request error (attempt %d/%d): %s", attempt, max_retries, exc)
 
         if attempt < max_retries:
@@ -423,9 +421,17 @@ async def run_scraper(
                 normalized = _normalize_record(raw)
 
                 # Date filtering fallback
-                if since_date and normalized["award_date"] and normalized["award_date"] < since_date:
+                if (
+                    since_date
+                    and normalized["award_date"]
+                    and normalized["award_date"] < since_date
+                ):
                     continue
-                if date_range_end and normalized["award_date"] and normalized["award_date"] > date_range_end:
+                if (
+                    date_range_end
+                    and normalized["award_date"]
+                    and normalized["award_date"] > date_range_end
+                ):
                     continue
 
                 all_records.append(normalized)

@@ -5,7 +5,7 @@ Provides pricing intelligence for Canadian government bids including
 benchmark analysis, pricing model construction, CPI-based inflation
 adjustment, and competitive price comparison.
 
-All functions are async and query the Supabase ``price_benchmarks``
+All functions are async and query the PostgreSQL ``price_benchmarks``
 materialized view and ``pricing_models`` table built by Team B's migrations.
 No LLM calls -- Python does the math, Claude interprets results.
 """
@@ -13,7 +13,6 @@ No LLM calls -- Python does the math, Claude interprets results.
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from typing import Any
 
@@ -26,6 +25,7 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ---------------------------------------------------------------------------
 
+
 # Cost multiplier used to estimate internal cost from the benchmark unit price.
 # margin_pct = (unit_price - unit_price * _cost_multiplier()) / unit_price
 def _cost_multiplier() -> float:
@@ -34,6 +34,7 @@ def _cost_multiplier() -> float:
 
 # Default CPI rate: Bank of Canada target (2%) + buffer for IT services
 DEFAULT_CPI_RATE: float = 0.027
+
 
 def _interpolate_percentile(
     p25: float,
@@ -88,21 +89,23 @@ def _estimate_percentile_position(
         Estimated percentile (0-100).
     """
     try:
-        from scipy import stats
         import numpy as np
+        from scipy import stats
 
         # Build a synthetic sample from the quartile anchors to approximate
         # the distribution. We create a small representative sample that
         # reproduces the known quartiles.
-        synthetic = np.array([
-            p25 - (median - p25),  # ~p0 estimate
-            p25,
-            (p25 + median) / 2,    # ~p37.5
-            median,
-            (median + p75) / 2,    # ~p62.5
-            p75,
-            p75 + (p75 - median),  # ~p100 estimate
-        ])
+        synthetic = np.array(
+            [
+                p25 - (median - p25),  # ~p0 estimate
+                p25,
+                (p25 + median) / 2,  # ~p37.5
+                median,
+                (median + p75) / 2,  # ~p62.5
+                p75,
+                p75 + (p75 - median),  # ~p100 estimate
+            ]
+        )
         return float(stats.percentileofscore(synthetic, value, kind="rank"))
     except ImportError:
         # Fallback: piecewise linear interpolation
@@ -219,7 +222,7 @@ async def build_pricing_model(
     rfp_id: str,
     labour_categories: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Build a complete pricing model for an RFP and persist it to Supabase.
+    """Build a complete pricing model for an RFP and persist it to PostgreSQL.
 
     For each labour category, looks up benchmarks and recommends a unit price
     targeting the 55th-65th percentile (the competitive sweet spot for
@@ -273,9 +276,7 @@ async def build_pricing_model(
             sample_count = bm["sample_count"]
 
             # Recommend a unit price in the 55th-65th percentile range
-            unit_price = round(
-                _interpolate_percentile(p25, median, p75, target_percentile), 2
-            )
+            unit_price = round(_interpolate_percentile(p25, median, p75, target_percentile), 2)
 
             # Calculate benchmark percentile of our recommended price
             benchmark_percentile = round(
@@ -301,9 +302,7 @@ async def build_pricing_model(
         # where cost = price * COST_MULTIPLIER
         estimated_cost = unit_price * _cost_multiplier()
         margin_pct = round(
-            ((unit_price - estimated_cost) / unit_price * 100)
-            if unit_price > 0
-            else 0.0,
+            ((unit_price - estimated_cost) / unit_price * 100) if unit_price > 0 else 0.0,
             2,
         )
 
@@ -360,7 +359,9 @@ async def build_pricing_model(
         logger.info("Stored %d pricing model rows for rfp_id=%s", len(model_rows), rfp_id)
 
     # Aggregate positioning
-    percentiles = [li["benchmark_percentile"] for li in line_items if li["benchmark_percentile"] > 0]
+    percentiles = [
+        li["benchmark_percentile"] for li in line_items if li["benchmark_percentile"] > 0
+    ]
     avg_percentile = round(sum(percentiles) / len(percentiles), 1) if percentiles else 0.0
 
     result = {
@@ -373,7 +374,8 @@ async def build_pricing_model(
         "positioning": (
             "Competitive sweet spot"
             if 45 <= avg_percentile <= 70
-            else "Aggressive" if avg_percentile < 45
+            else "Aggressive"
+            if avg_percentile < 45
             else "Premium"
         ),
     }
@@ -435,9 +437,7 @@ async def adjust_inflation(
     years = target_year - base_year
 
     if years < 0:
-        raise ValueError(
-            f"target_year ({target_year}) must be >= base_year ({base_year})."
-        )
+        raise ValueError(f"target_year ({target_year}) must be >= base_year ({base_year}).")
 
     logger.info(
         "adjust_inflation: base_price=%.2f, %d -> %d, cpi_rate=%.3f, years=%d",
@@ -560,31 +560,23 @@ async def compare_pricing(
             if unit_price < p25:
                 risk_level = "high"
                 recommendation = (
-                    "Price significantly below market -- may signal quality "
-                    "concerns to evaluators"
+                    "Price significantly below market -- may signal quality concerns to evaluators"
                 )
                 # Score: lower is worse when underbidding
                 competitive_score = max(0, int(percentile_position * 1.5))
             elif unit_price <= median:
                 risk_level = "medium"
                 recommendation = (
-                    "Competitive price but below median -- ensure margin "
-                    "is sustainable"
+                    "Competitive price but below median -- ensure margin is sustainable"
                 )
                 competitive_score = min(100, int(40 + percentile_position * 0.8))
             elif unit_price <= p75:
                 risk_level = "low"
-                recommendation = (
-                    "Strong competitive position -- sweet spot for "
-                    "government pricing"
-                )
+                recommendation = "Strong competitive position -- sweet spot for government pricing"
                 competitive_score = min(100, int(60 + (75 - percentile_position) * 0.8))
             else:
                 risk_level = "high"
-                recommendation = (
-                    "Above most competitors -- justify with quality "
-                    "differentiators"
-                )
+                recommendation = "Above most competitors -- justify with quality differentiators"
                 competitive_score = max(0, int(100 - (percentile_position - 75) * 2))
 
             benchmark_data = {"p25": p25, "median": median, "p75": p75}
@@ -665,8 +657,7 @@ async def compare_pricing(
     }
 
     logger.info(
-        "compare_pricing complete: rfp_id=%s, total=%.2f, "
-        "avg_pct=%.1f, risk=%s",
+        "compare_pricing complete: rfp_id=%s, total=%.2f, avg_pct=%.1f, risk=%s",
         rfp_id,
         total_proposed,
         avg_percentile,

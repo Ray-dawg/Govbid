@@ -21,7 +21,9 @@ from .conftest import FakeAnthropic, make_bid, text_message
 S = PipelineStage
 
 
-def stub_agent(status: AgentStatus = AgentStatus.SUCCESS, *, raises: bool = False, calls: list | None = None):
+def stub_agent(
+    status: AgentStatus = AgentStatus.SUCCESS, *, raises: bool = False, calls: list | None = None
+):
     class _Agent:
         def __init__(self) -> None:
             pass
@@ -93,7 +95,11 @@ async def test_ungated_stage_runs_agent_then_advances(db: Database):
 async def test_agent_error_blocks_advance(db: Database):
     bid = await make_bid(db)
     await set_stage(db, bid, "qualified")
-    for agent in (stub_agent(raises=True), stub_agent(AgentStatus.ERROR), stub_agent(AgentStatus.PARTIAL)):
+    for agent in (
+        stub_agent(raises=True),
+        stub_agent(AgentStatus.ERROR),
+        stub_agent(AgentStatus.PARTIAL),
+    ):
         result = await orchestrator_with(DecomposerAgent=agent).advance_bid(bid["id"])
         assert result.status == AgentStatus.ERROR
         assert await bids.get_stage(bid["id"], db=db) == S.QUALIFIED
@@ -125,7 +131,9 @@ async def test_gated_stage_waits_for_approval_and_does_not_move(db: Database):
     assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
     [row] = await approvals.list_pending(db=db)
     assert (row["checkpoint_type"], row["stage_from"], row["stage_to"]) == (
-        "qualification", "discovered", "qualified"
+        "qualification",
+        "discovered",
+        "qualified",
     )
 
 
@@ -177,8 +185,13 @@ async def test_every_gated_stage_requests_its_own_gate(db: Database):
 
 async def pending_approval(db: Database, bid: dict, gate: str, frm: str, to: str) -> str:
     aid, _ = await approvals.request(
-        rfp_id=bid["id"], checkpoint_type=gate, requested_by="t", context={},
-        stage_from=frm, stage_to=to, db=db,
+        rfp_id=bid["id"],
+        checkpoint_type=gate,
+        requested_by="t",
+        context={},
+        stage_from=frm,
+        stage_to=to,
+        db=db,
     )
     return aid
 
@@ -224,7 +237,8 @@ async def test_approval_without_stage_binding_is_not_applied(db: Database):
     bid = await make_bid(db)
     await db.execute(
         "INSERT INTO approval_queue (rfp_id, checkpoint_type, status, decided_at) "
-        "VALUES (%s, 'qualification', 'approved', now())", (bid["id"],),
+        "VALUES (%s, 'qualification', 'approved', now())",
+        (bid["id"],),
     )
     out = await HITLManager(db).apply_next_approved()
     assert out["advanced"] is False and "no stage binding" in out["note"]

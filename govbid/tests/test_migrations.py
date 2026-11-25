@@ -73,10 +73,25 @@ async def test_checksum_drift_is_refused(db_dsn: str, db: Database):
 
 async def test_every_expected_table_exists(db: Database):
     expected = {
-        "rfps", "requirements", "proposal_sections", "pricing_models", "compliance_checklists",
-        "bid_state", "awards", "award_line_items", "buyer_profiles", "vendor_intelligence",
-        "agent_logs", "approval_queue", "templates", "company_profile", "rfp_chunks",
-        "user_preferences", "naics_reference", "department_reference", "schema_migrations",
+        "rfps",
+        "requirements",
+        "proposal_sections",
+        "pricing_models",
+        "compliance_checklists",
+        "bid_state",
+        "awards",
+        "award_line_items",
+        "buyer_profiles",
+        "vendor_intelligence",
+        "agent_logs",
+        "approval_queue",
+        "templates",
+        "company_profile",
+        "rfp_chunks",
+        "user_preferences",
+        "naics_reference",
+        "department_reference",
+        "schema_migrations",
     }
     have = {
         r["tablename"]

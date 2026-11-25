@@ -8,6 +8,7 @@ import io
 import pymupdf as fitz
 import pytest
 
+
 def _build_test_pdf() -> bytes:
     """Create a 3-page PDF with section headers, a table, and body text.
 
@@ -176,4 +177,3 @@ def sample_text_with_page_markers() -> str:
 # ---------------------------------------------------------------------------
 # Mock Supabase client
 # ---------------------------------------------------------------------------
-

@@ -18,8 +18,9 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import Any, Callable, Coroutine
+from typing import Any
 
 import anthropic
 
@@ -180,7 +181,7 @@ class BaseAgent:
                 iterations=0,
             )
 
-        # Log the run to Supabase (best-effort; never crash the return)
+        # Audit the run. Raises on failure: an unaudited run must not look successful.
         elapsed = time.monotonic() - start_time
         await self._log_run(rfp_id, result, elapsed, tokens_used)
 
@@ -190,9 +191,7 @@ class BaseAgent:
     # Tool dispatch
     # ------------------------------------------------------------------
 
-    async def _execute_tool(
-        self, tool_name: str, tool_input: dict[str, Any]
-    ) -> dict[str, Any]:
+    async def _execute_tool(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
         """Dispatch a tool call to the matching executor function.
 
         If the tool name is not found in the executor map, returns a
@@ -208,9 +207,7 @@ class BaseAgent:
         """
         executor = self.executor_map.get(tool_name)
         if executor is None:
-            logger.error(
-                "[%s] Unknown tool requested: %s", self.name, tool_name
-            )
+            logger.error("[%s] Unknown tool requested: %s", self.name, tool_name)
             return {
                 "error": f"Tool '{tool_name}' is not available. "
                 f"Available tools: {', '.join(sorted(self.executor_map.keys()))}"
@@ -226,9 +223,7 @@ class BaseAgent:
             result = await executor(tool_input)
             return result
         except Exception as exc:
-            logger.exception(
-                "[%s] Tool execution error for %s", self.name, tool_name
-            )
+            logger.exception("[%s] Tool execution error for %s", self.name, tool_name)
             return {"error": f"Tool '{tool_name}' failed: {exc}"}
 
     # ------------------------------------------------------------------
@@ -282,9 +277,7 @@ class BaseAgent:
     # Anthropic API helpers
     # ------------------------------------------------------------------
 
-    async def _call_api(
-        self, messages: list[dict[str, Any]]
-    ) -> anthropic.types.Message:
+    async def _call_api(self, messages: list[dict[str, Any]]) -> anthropic.types.Message:
         """Call the Anthropic Messages API with retry logic.
 
         Retries up to ``_MAX_RETRIES`` times with exponential backoff for
@@ -315,7 +308,7 @@ class BaseAgent:
             except anthropic.APIStatusError as exc:
                 last_exc = exc
                 if exc.status_code in _RETRYABLE_STATUS_CODES:
-                    delay = _RETRY_BASE_DELAY * (2 ** attempt)
+                    delay = _RETRY_BASE_DELAY * (2**attempt)
                     logger.warning(
                         "[%s] API error %d on attempt %d/%d, retrying in %.1fs: %s",
                         self.name,
@@ -332,7 +325,7 @@ class BaseAgent:
 
             except anthropic.APIConnectionError as exc:
                 last_exc = exc
-                delay = _RETRY_BASE_DELAY * (2 ** attempt)
+                delay = _RETRY_BASE_DELAY * (2**attempt)
                 logger.warning(
                     "[%s] Connection error on attempt %d/%d, retrying in %.1fs: %s",
                     self.name,
@@ -366,9 +359,7 @@ class BaseAgent:
         """
         prompt_path = _PROMPTS_DIR / f"{name}.md"
         if not prompt_path.exists():
-            raise FileNotFoundError(
-                f"System prompt not found for agent '{name}': {prompt_path}"
-            )
+            raise FileNotFoundError(f"System prompt not found for agent '{name}': {prompt_path}")
         return prompt_path.read_text(encoding="utf-8")
 
     @staticmethod

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import psycopg
 import pytest
 
 from govbid.db import Database
@@ -46,7 +47,10 @@ async def test_query_with_filters_ordering_and_pagination(db: Database):
     )
     assert {r["title"] for r in out["records"]} == {"a", "c"}
     out = await execute_supabase_query(
-        {"table": "rfps", "filters": [{"column": "closing_date", "operator": "is_null", "value": True}]}
+        {
+            "table": "rfps",
+            "filters": [{"column": "closing_date", "operator": "is_null", "value": True}],
+        }
     )
     assert out["count"] == 3
 
@@ -58,7 +62,9 @@ async def test_query_limit_is_clamped(db: Database):
     assert out["count"] == db_tools.MAX_LIMIT == 200
 
 
-@pytest.mark.parametrize("table", ["pg_catalog.pg_user", "rfps; DROP TABLE rfps", "nope", "", 'rfps"'])
+@pytest.mark.parametrize(
+    "table", ["pg_catalog.pg_user", "rfps; DROP TABLE rfps", "nope", "", 'rfps"']
+)
 async def test_unknown_or_malicious_table_names_are_refused(db: Database, table: str):
     with pytest.raises(ToolInputError):
         await execute_supabase_query({"table": table})
@@ -98,8 +104,14 @@ async def test_unsupported_operator_is_refused(db: Database):
 async def test_agents_cannot_write_protected_tables(db: Database, table: str):
     for executor, args in (
         (execute_supabase_insert, {"table": table, "records": [{"x": 1}]}),
-        (execute_supabase_update, {"table": table, "updates": {"x": 1},
-                                   "filters": [{"column": "id", "operator": "is_null", "value": False}]}),
+        (
+            execute_supabase_update,
+            {
+                "table": table,
+                "updates": {"x": 1},
+                "filters": [{"column": "id", "operator": "is_null", "value": False}],
+            },
+        ),
         (execute_supabase_upsert, {"table": table, "records": [{"x": 1}], "on_conflict": "id"}),
     ):
         with pytest.raises(ToolInputError, match="not writable"):
@@ -115,18 +127,30 @@ async def test_agent_cannot_approve_its_own_gate_or_move_a_stage(db: Database):
     )
     attacks = [
         execute_supabase_update(
-            {"table": "approval_queue", "updates": {"status": "approved"},
-             "filters": [{"column": "status", "operator": "eq", "value": "pending"}]}
+            {
+                "table": "approval_queue",
+                "updates": {"status": "approved"},
+                "filters": [{"column": "status", "operator": "eq", "value": "pending"}],
+            }
         ),
         execute_supabase_update(
-            {"table": "bid_state", "updates": {"current_stage": "submitted"},
-             "filters": [{"column": "current_stage", "operator": "eq", "value": "discovered"}]}
+            {
+                "table": "bid_state",
+                "updates": {"current_stage": "submitted"},
+                "filters": [{"column": "current_stage", "operator": "eq", "value": "discovered"}],
+            }
         ),
         execute_supabase_insert(
-            {"table": "approval_queue",
-             "records": [{"rfp_id": str(bid["id"]), "checkpoint_type": "review", "status": "approved"}]}
+            {
+                "table": "approval_queue",
+                "records": [
+                    {"rfp_id": str(bid["id"]), "checkpoint_type": "review", "status": "approved"}
+                ],
+            }
         ),
-        execute_supabase_rpc({"function_name": "advance_stage", "params": {"p_rfp_id": str(bid["id"])}}),
+        execute_supabase_rpc(
+            {"function_name": "advance_stage", "params": {"p_rfp_id": str(bid["id"])}}
+        ),
     ]
     for attack in attacks:
         with pytest.raises(ToolInputError):
@@ -138,20 +162,34 @@ async def test_agent_cannot_approve_its_own_gate_or_move_a_stage(db: Database):
 async def test_insert_update_upsert_on_writable_tables(db: Database):
     bid = await make_bid(db)
     ins = await execute_supabase_insert(
-        {"table": "requirements",
-         "records": [{"rfp_id": str(bid["id"]), "section_number": "M1", "description": "must X",
-                      "requirement_type": "mandatory"}]}
+        {
+            "table": "requirements",
+            "records": [
+                {
+                    "rfp_id": str(bid["id"]),
+                    "section_number": "M1",
+                    "description": "must X",
+                    "requirement_type": "mandatory",
+                }
+            ],
+        }
     )
     assert ins["count"] == 1 and ins["records"][0]["requirement_type"] == "mandatory"
     rid = str(ins["records"][0]["id"])
     upd = await execute_supabase_update(
-        {"table": "requirements", "updates": {"compliance_status": "pending"},
-         "filters": [{"column": "id", "operator": "eq", "value": rid}]}
+        {
+            "table": "requirements",
+            "updates": {"compliance_status": "pending"},
+            "filters": [{"column": "id", "operator": "eq", "value": rid}],
+        }
     )
     assert upd["count"] == 1 and upd["records"][0]["compliance_status"] == "pending"
     ups = await execute_supabase_upsert(
-        {"table": "requirements", "records": [{"id": rid, "rfp_id": str(bid["id"]),
-                                               "description": "must X (rev)"}], "on_conflict": "id"}
+        {
+            "table": "requirements",
+            "records": [{"id": rid, "rfp_id": str(bid["id"]), "description": "must X (rev)"}],
+            "on_conflict": "id",
+        }
     )
     assert ups["records"][0]["description"] == "must X (rev)"
     assert await db.fetch_val("SELECT count(*) FROM requirements") == 1
@@ -159,28 +197,38 @@ async def test_insert_update_upsert_on_writable_tables(db: Database):
 
 async def test_failed_batch_insert_rolls_back_entirely(db: Database):
     bid = await make_bid(db)
-    with pytest.raises(Exception):
+    with pytest.raises(psycopg.errors.CheckViolation):
         await execute_supabase_insert(
-            {"table": "requirements",
-             "records": [{"rfp_id": str(bid["id"]), "description": "ok"},
-                         {"rfp_id": str(bid["id"]), "requirement_type": "NOT-A-TYPE"}]}
+            {
+                "table": "requirements",
+                "records": [
+                    {"rfp_id": str(bid["id"]), "description": "ok"},
+                    {"rfp_id": str(bid["id"]), "requirement_type": "NOT-A-TYPE"},
+                ],
+            }
         )
     assert await db.fetch_val("SELECT count(*) FROM requirements") == 0
 
 
 async def test_update_requires_filters_and_content(db: Database):
     with pytest.raises(ToolInputError, match="filter"):
-        await execute_supabase_update({"table": "requirements", "updates": {"description": "x"}, "filters": []})
+        await execute_supabase_update(
+            {"table": "requirements", "updates": {"description": "x"}, "filters": []}
+        )
     with pytest.raises(ToolInputError):
         await execute_supabase_update(
-            {"table": "requirements", "updates": {}, "filters": [{"column": "id", "operator": "eq", "value": 1}]}
+            {
+                "table": "requirements",
+                "updates": {},
+                "filters": [{"column": "id", "operator": "eq", "value": 1}],
+            }
         )
     with pytest.raises(ToolInputError):
         await execute_supabase_insert({"table": "requirements", "records": []})
 
 
 async def test_database_errors_raise_instead_of_returning_success_shaped_dicts(db: Database):
-    with pytest.raises(Exception):
+    with pytest.raises(psycopg.errors.UndefinedColumn):
         await execute_supabase_query({"table": "rfps", "columns": ["no_such_column"]})
 
 

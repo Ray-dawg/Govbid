@@ -6,6 +6,7 @@ from govbid.models.enums import (
     RequirementType,
 )
 from govbid.models.schemas import (
+    RFP,
     AgentLog,
     AgentResult,
     ApprovalItem,
@@ -14,7 +15,6 @@ from govbid.models.schemas import (
     ComplianceResult,
     ProposalSection,
     QualificationResult,
-    RFP,
     Requirement,
 )
 

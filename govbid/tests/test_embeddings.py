@@ -109,7 +109,9 @@ async def test_similarity_search_ranks_the_matching_document_first(db: Database,
     a = await _embedded_rfp(db, "A", "cloud migration services")
     await _embedded_rfp(db, "B", "uniform procurement")
     await _embedded_rfp(db, "C", "janitorial supplies")
-    results = await embed_service.similarity_search("cloud migration services", "rfps", match_count=2)
+    results = await embed_service.similarity_search(
+        "cloud migration services", "rfps", match_count=2
+    )
     assert results[0].id == str(a["id"]) and results[0].score > 0.999
     assert len(results) == 2 and results[0].score >= results[1].score
     assert results[0].metadata["title"] == "A"
@@ -118,7 +120,9 @@ async def test_similarity_search_ranks_the_matching_document_first(db: Database,
 async def test_similarity_search_filters_on_metadata(db: Database, fake_openai):
     await _embedded_rfp(db, "A", "same text", department="DND")
     await _embedded_rfp(db, "B", "same text", department="PSPC")
-    results = await embed_service.similarity_search("same text", "rfps", filter_dict={"department": "PSPC"})
+    results = await embed_service.similarity_search(
+        "same text", "rfps", filter_dict={"department": "PSPC"}
+    )
     assert [r.metadata["title"] for r in results] == ["B"]
 
 
@@ -169,8 +173,12 @@ async def test_embed_tools_return_results_or_error_dicts(db: Database, fake_open
 
 async def test_generate_all_embeddings_fills_only_missing_rows(db: Database, fake_openai):
     for i in range(5):
-        await db.execute("INSERT INTO awards (title, description) VALUES (%s, 'd')", (f"award {i}",))
-    await db.execute("INSERT INTO awards (title, description) VALUES (NULL, NULL)")  # nothing to embed
+        await db.execute(
+            "INSERT INTO awards (title, description) VALUES (%s, 'd')", (f"award {i}",)
+        )
+    await db.execute(
+        "INSERT INTO awards (title, description) VALUES (NULL, NULL)"
+    )  # nothing to embed
     out = await generate_all_embeddings("awards", batch_size=2, db=db)
     assert out["total"] == 6 and out["embedded"] == 5 and out["skipped"] == 1
     assert await db.fetch_val("SELECT count(*) FROM awards WHERE embedding IS NOT NULL") == 5
@@ -210,6 +218,8 @@ async def test_integrity_checks_detect_real_problems(db: Database):
     assert failed == {"rfp_without_bid_state"}
     # a bid forced to 'submitted' with no approved submission gate is flagged
     other = await make_bid(db)
-    await db.execute("UPDATE bid_state SET current_stage='submitted' WHERE rfp_id=%s", (other["id"],))
+    await db.execute(
+        "UPDATE bid_state SET current_stage='submitted' WHERE rfp_id=%s", (other["id"],)
+    )
     failed = {c["name"] for c in (await run_integrity_checks(db))["checks"] if not c["passed"]}
     assert "submitted_without_submission_approval" in failed

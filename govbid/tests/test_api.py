@@ -18,8 +18,6 @@ from govbid.repo import approvals, audit
 
 from .conftest import make_bid
 
-
-
 # ----------------------------------------------------------------------------- health
 
 
@@ -174,8 +172,13 @@ async def test_oversize_upload_is_rejected(
 async def _pending(db: Database, gate: str = "qualification") -> tuple[dict, str]:
     bid = await make_bid(db)
     aid, _ = await approvals.request(
-        rfp_id=bid["id"], checkpoint_type=gate, requested_by="t", context={"score": 80},
-        stage_from="discovered", stage_to="qualified", db=db,
+        rfp_id=bid["id"],
+        checkpoint_type=gate,
+        requested_by="t",
+        context={"score": 80},
+        stage_from="discovered",
+        stage_to="qualified",
+        db=db,
     )
     return bid, aid
 
@@ -199,7 +202,9 @@ async def test_approve_with_decided_by_actually_persists(client: httpx.AsyncClie
     """Regression: sending resolved_by hit a non-existent column and silently did nothing."""
     _, aid = await _pending(db)
     await client.post(f"/api/approvals/{aid}/approve", json={"decided_by": "ray"})
-    assert await db.fetch_val("SELECT status FROM approval_queue WHERE id = %s", (aid,)) == "approved"
+    assert (
+        await db.fetch_val("SELECT status FROM approval_queue WHERE id = %s", (aid,)) == "approved"
+    )
 
 
 async def test_deciding_twice_is_409_and_unknown_is_404(client: httpx.AsyncClient, db: Database):
@@ -216,8 +221,12 @@ async def test_deciding_twice_is_409_and_unknown_is_404(client: httpx.AsyncClien
 async def test_activity_and_analytics(client: httpx.AsyncClient, db: Database):
     bid = await make_bid(db)
     await audit.log_agent_run(
-        agent_name="writer", rfp_id=bid["id"], action="agent_run", status="completed",
-        token_count=100, db=db,
+        agent_name="writer",
+        rfp_id=bid["id"],
+        action="agent_run",
+        status="completed",
+        token_count=100,
+        db=db,
     )
     logs = (await client.get("/api/activity?agent_name=writer")).json()
     assert logs["count"] == 1 and logs["logs"][0]["token_count"] == 100
@@ -241,8 +250,13 @@ async def test_copilot_returns_agent_output_and_hides_internal_errors(
 
     class Ok:
         async def run(self, rfp_id: str, context: dict) -> AgentResult:
-            return AgentResult(agent_name="c", rfp_id=rfp_id, status=AgentStatus.SUCCESS,
-                               output="hello", tokens_used=5)
+            return AgentResult(
+                agent_name="c",
+                rfp_id=rfp_id,
+                status=AgentStatus.SUCCESS,
+                output="hello",
+                tokens_used=5,
+            )
 
     monkeypatch.setattr(copilot, "CopilotAgent", Ok)
     r = await client.post("/api/copilot/chat", json={"message": "hi"})
@@ -262,9 +276,7 @@ async def test_copilot_returns_agent_output_and_hides_internal_errors(
 # ----------------------------------------------------------------------------- auth + app wiring
 
 
-async def test_api_key_is_enforced_when_configured(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-):
+async def test_api_key_is_enforced_when_configured(db: Database, monkeypatch: pytest.MonkeyPatch):
     from govbid.main import create_app
 
     monkeypatch.setenv("API_KEY", "s3cret")
@@ -282,10 +294,18 @@ async def test_all_route_modules_are_registered():
 
     paths = set(create_app().openapi()["paths"])
     for expected in (
-        "/api/health", "/api/bids", "/api/bids/ingest", "/api/bids/{bid_id}",
-        "/api/bids/{bid_id}/advance", "/api/approvals", "/api/approvals/{approval_id}/approve",
-        "/api/approvals/{approval_id}/reject", "/api/copilot/chat", "/api/activity",
-        "/api/analytics", "/api/whatsapp/webhook",
+        "/api/health",
+        "/api/bids",
+        "/api/bids/ingest",
+        "/api/bids/{bid_id}",
+        "/api/bids/{bid_id}/advance",
+        "/api/approvals",
+        "/api/approvals/{approval_id}/approve",
+        "/api/approvals/{approval_id}/reject",
+        "/api/copilot/chat",
+        "/api/activity",
+        "/api/analytics",
+        "/api/whatsapp/webhook",
     ):
         assert expected in paths, expected
 

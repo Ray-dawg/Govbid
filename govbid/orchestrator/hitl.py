@@ -104,8 +104,12 @@ class HITLManager:
                 (note, row["id"]),
             )
         logger.info("approval %s applied: %s", row["id"], note)
-        return {"approval_id": str(row["id"]), "rfp_id": str(row["rfp_id"]),
-                "advanced": advanced, "note": note}
+        return {
+            "approval_id": str(row["id"]),
+            "rfp_id": str(row["rfp_id"]),
+            "advanced": advanced,
+            "note": note,
+        }
 
     async def apply_all_approved(self, limit: int = 100) -> int:
         n = 0

@@ -10,17 +10,16 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from typing import Any
 
 from govbid.agents.base import BaseAgent
 from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import ComplianceFinding, ComplianceResult
 from govbid.tools import (
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
     DB_EXECUTORS,
     DB_TOOLS,
+    EMBED_EXECUTORS,
+    EMBED_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,9 +65,7 @@ class ComplianceAgent(BaseAgent):
 
         requires_approval = len(findings) > 0
         status = (
-            AgentStatus.AWAITING_APPROVAL
-            if requires_approval
-            else AgentStatus(base_result.status)
+            AgentStatus.AWAITING_APPROVAL if requires_approval else AgentStatus(base_result.status)
         )
 
         result = ComplianceResult(

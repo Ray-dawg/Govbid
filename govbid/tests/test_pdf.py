@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-from typing import Any
-
 import pytest
 
 from govbid.services.pdf_service import (
@@ -43,9 +40,7 @@ class TestPdfService:
             # Each page should contain some text
             assert len(page.text) > 0
 
-    def test_extract_text_detects_section_headers(
-        self, test_pdf_bytes: bytes
-    ) -> None:
+    def test_extract_text_detects_section_headers(self, test_pdf_bytes: bytes) -> None:
         """Verify that section headers are detected on pages that have them."""
         result = extract_text(test_pdf_bytes)
 
@@ -90,9 +85,7 @@ class TestPdfService:
         with pytest.raises(ValueError, match="Unable to open PDF"):
             extract_text(b"this is not a PDF")
 
-    def test_chunk_document_splits_by_section(
-        self, sample_text_with_page_markers: str
-    ) -> None:
+    def test_chunk_document_splits_by_section(self, sample_text_with_page_markers: str) -> None:
         """Verify chunk_document produces chunks aligned to sections."""
         chunks = chunk_document(sample_text_with_page_markers, chunk_size=4000)
         assert len(chunks) > 0
@@ -108,20 +101,15 @@ class TestPdfService:
         sections = [c.section for c in chunks if c.section is not None]
         assert len(sections) > 0
 
-    def test_chunk_document_respects_size(
-        self, sample_text_with_page_markers: str
-    ) -> None:
+    def test_chunk_document_respects_size(self, sample_text_with_page_markers: str) -> None:
         """Verify no chunk exceeds chunk_size (with some tolerance for boundary)."""
         chunk_size = 200
-        chunks = chunk_document(
-            sample_text_with_page_markers, chunk_size=chunk_size, overlap=20
-        )
+        chunks = chunk_document(sample_text_with_page_markers, chunk_size=chunk_size, overlap=20)
         assert len(chunks) > 1  # should split into multiple chunks
         for chunk in chunks:
             # Allow small overshoot due to boundary-seeking logic
             assert len(chunk.text) <= chunk_size + 50, (
-                f"Chunk {chunk.chunk_index} has {len(chunk.text)} chars, "
-                f"exceeds {chunk_size}"
+                f"Chunk {chunk.chunk_index} has {len(chunk.text)} chars, exceeds {chunk_size}"
             )
 
     def test_chunk_document_overlap(self) -> None:
@@ -137,13 +125,8 @@ class TestPdfService:
             head = chunks[i + 1].text[:200]  # first 200 chars of next
             # At least part of the tail should appear in the head (overlap)
             # We check a substring match for a reasonable portion
-            overlap_found = any(
-                tail[j : j + 30] in head
-                for j in range(0, len(tail) - 30)
-            )
-            assert overlap_found, (
-                f"No overlap detected between chunk {i} and chunk {i + 1}"
-            )
+            overlap_found = any(tail[j : j + 30] in head for j in range(0, len(tail) - 30))
+            assert overlap_found, f"No overlap detected between chunk {i} and chunk {i + 1}"
 
     def test_chunk_document_empty_text(self) -> None:
         """Verify empty text returns no chunks."""
@@ -162,9 +145,7 @@ class TestPdfService:
         assert "Hello page one" in result
         assert "Hello page two" in result
 
-    def test_chunk_document_token_estimate(
-        self, sample_text_with_page_markers: str
-    ) -> None:
+    def test_chunk_document_token_estimate(self, sample_text_with_page_markers: str) -> None:
         """Verify each chunk has a positive token_estimate."""
         chunks = chunk_document(sample_text_with_page_markers)
         for chunk in chunks:
@@ -237,9 +218,7 @@ class TestPdfTools:
         assert "pdf_base64" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_execute_pdf_chunk(
-        self, sample_text_with_page_markers: str
-    ) -> None:
+    async def test_execute_pdf_chunk(self, sample_text_with_page_markers: str) -> None:
         """Call execute_pdf_chunk with text and verify chunks returned."""
         result = await execute_pdf_chunk(
             {
@@ -266,14 +245,9 @@ class TestPdfTools:
         assert "error" in result
 
     @pytest.mark.asyncio
-    async def test_execute_pdf_extract_tables(
-        self, test_pdf_base64: str
-    ) -> None:
+    async def test_execute_pdf_extract_tables(self, test_pdf_base64: str) -> None:
         """Call execute_pdf_extract_tables and verify structure."""
-        result = await execute_pdf_extract_tables(
-            {"pdf_base64": test_pdf_base64}
-        )
+        result = await execute_pdf_extract_tables({"pdf_base64": test_pdf_base64})
         assert "error" not in result
         assert "tables" in result
         assert isinstance(result["tables"], list)
-

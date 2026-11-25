@@ -14,8 +14,8 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import re
 import logging
+import re
 import time
 from datetime import datetime
 from typing import Any
@@ -84,11 +84,7 @@ def _normalize_record(record: dict[str, Any], resource_id: str) -> dict[str, Any
         or record.get("contract_sequence_number")
         or ""
     )
-    vendor = (
-        record.get("vendor_name")
-        or record.get("economic_object_code")
-        or ""
-    )
+    vendor = record.get("vendor_name") or record.get("economic_object_code") or ""
     department = (
         record.get("department_name_en")
         or record.get("owner_org")
@@ -96,10 +92,7 @@ def _normalize_record(record: dict[str, Any], resource_id: str) -> dict[str, Any
         or ""
     )
     description = (
-        record.get("description_en")
-        or record.get("description")
-        or record.get("comments_en")
-        or ""
+        record.get("description_en") or record.get("description") or record.get("comments_en") or ""
     )
     contract_value = _parse_float(
         record.get("contract_value")
@@ -108,9 +101,7 @@ def _normalize_record(record: dict[str, Any], resource_id: str) -> dict[str, Any
         or record.get("amendment_value")
     )
     award_date = _parse_date(
-        record.get("contract_date")
-        or record.get("contract_start_date")
-        or record.get("award_date")
+        record.get("contract_date") or record.get("contract_start_date") or record.get("award_date")
     )
     period_start = _parse_date(
         record.get("contract_period_start")
@@ -118,9 +109,7 @@ def _normalize_record(record: dict[str, Any], resource_id: str) -> dict[str, Any
         or record.get("contract_start_date")
     )
     period_end = _parse_date(
-        record.get("contract_period_end")
-        or record.get("end_date")
-        or record.get("delivery_date")
+        record.get("contract_period_end") or record.get("end_date") or record.get("delivery_date")
     )
     category = (
         record.get("commodity_type_en")
@@ -166,7 +155,9 @@ async def _fetch_with_retry(
     backoff = initial_backoff
     for attempt in range(1, max_retries + 1):
         try:
-            async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            async with session.get(
+                url, params=params, timeout=aiohttp.ClientTimeout(total=30)
+            ) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     if data.get("success"):
@@ -176,11 +167,13 @@ async def _fetch_with_retry(
                 elif resp.status == 429:
                     logger.warning("Rate limited (429), backing off %.1fs", backoff)
                 elif resp.status >= 500:
-                    logger.warning("Server error %d, retry %d/%d", resp.status, attempt, max_retries)
+                    logger.warning(
+                        "Server error %d, retry %d/%d", resp.status, attempt, max_retries
+                    )
                 else:
                     logger.error("Unexpected status %d for %s", resp.status, url)
                     return None
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, aiohttp.ClientError) as exc:
             logger.warning("Request error (attempt %d/%d): %s", attempt, max_retries, exc)
 
         if attempt < max_retries:

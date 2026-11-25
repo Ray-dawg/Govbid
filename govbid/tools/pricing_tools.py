@@ -8,9 +8,9 @@ service results to plain dicts suitable for tool-use responses.
 
 from __future__ import annotations
 
-import base64
 import logging
-from typing import Any, Callable, Coroutine
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 from govbid.services.pricing_service import (
     adjust_inflation,
@@ -71,7 +71,10 @@ PRICING_MODEL_SCHEMA: dict[str, Any] = {
                     "type": "object",
                     "properties": {
                         "category": {"type": "string", "description": "Labour category name."},
-                        "naics_code": {"type": "string", "description": "NAICS code for benchmarking."},
+                        "naics_code": {
+                            "type": "string",
+                            "description": "NAICS code for benchmarking.",
+                        },
                         "quantity": {"type": "integer", "description": "Number of resources."},
                         "hours": {"type": "integer", "description": "Hours per resource."},
                     },

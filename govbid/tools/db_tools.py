@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Callable, Coroutine
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 from govbid.db import Jsonb, get_db, ident, vec_literal
 
@@ -51,8 +52,14 @@ READABLE_TABLES: frozenset[str] = frozenset(
 # Agent-output tables only. NEVER: approval_queue, bid_state, agent_logs, company_profile,
 # templates, awards, user_preferences, schema_migrations.
 WRITABLE_TABLES: frozenset[str] = frozenset(
-    {"rfps", "rfp_chunks", "requirements", "proposal_sections", "pricing_models",
-     "compliance_checklists"}
+    {
+        "rfps",
+        "rfp_chunks",
+        "requirements",
+        "proposal_sections",
+        "pricing_models",
+        "compliance_checklists",
+    }
 )
 
 RPC_ALLOWLIST: frozenset[str] = frozenset(
@@ -63,8 +70,16 @@ MAX_LIMIT = 200
 _COLUMN_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 _OPERATORS = ("eq", "neq", "gt", "gte", "lt", "lte", "like", "ilike", "is_null", "in")
-_SQL_OP = {"eq": "=", "neq": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<=",
-           "like": "LIKE", "ilike": "ILIKE"}
+_SQL_OP = {
+    "eq": "=",
+    "neq": "<>",
+    "gt": ">",
+    "gte": ">=",
+    "lt": "<",
+    "lte": "<=",
+    "like": "LIKE",
+    "ilike": "ILIKE",
+}
 
 
 class ToolInputError(ValueError):
@@ -234,7 +249,8 @@ async def execute_supabase_insert(params: dict[str, Any]) -> dict[str, Any]:
             cols = ", ".join(_col(c) for c in rec)
             ph = ", ".join(["%s"] * len(rec))
             cur = await conn.execute(
-                f"INSERT INTO {table} ({cols}) VALUES ({ph}) RETURNING *", list(_adapt(rec).values())
+                f"INSERT INTO {table} ({cols}) VALUES ({ph}) RETURNING *",
+                list(_adapt(rec).values()),
             )
             out.append(await cur.fetchone())
     return {"records": out, "count": len(out)}
@@ -293,7 +309,8 @@ async def execute_supabase_rpc(params: dict[str, Any]) -> dict[str, Any]:
     if name == "search_similar":
         table_name = args.get("table_name", "rfps")
         rows = await get_db().fetch_all(
-            "SELECT * FROM search_similar(%s::vector, %s, %s)", (vec_literal(emb), count, table_name)
+            "SELECT * FROM search_similar(%s::vector, %s, %s)",
+            (vec_literal(emb), count, table_name),
         )
     elif name == "match_templates":
         rows = await get_db().fetch_all(

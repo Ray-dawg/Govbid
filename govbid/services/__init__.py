@@ -1,5 +1,17 @@
 """Core services for GovBid AI — PDF, embedding, pricing, scraping, assembly."""
 
+from govbid.services.assembly_service import (
+    assemble_proposal,
+    generate_compliance_matrix,
+    generate_pricing_table,
+)
+from govbid.services.embed_service import (
+    EmbeddingResult,
+    SearchResult,
+    batch_embed,
+    generate_embedding,
+    similarity_search,
+)
 from govbid.services.pdf_service import (
     DocumentChunk,
     ExtractedTable,
@@ -10,13 +22,6 @@ from govbid.services.pdf_service import (
     extract_tables,
     extract_text,
     pages_to_text,
-)
-from govbid.services.embed_service import (
-    EmbeddingResult,
-    SearchResult,
-    batch_embed,
-    generate_embedding,
-    similarity_search,
 )
 from govbid.services.pricing_service import (
     adjust_inflation,
@@ -30,11 +35,6 @@ from govbid.services.scraper_service import (
     normalize_award,
     scrape_canadabuys,
     scrape_pspc_awards,
-)
-from govbid.services.assembly_service import (
-    assemble_proposal,
-    generate_compliance_matrix,
-    generate_pricing_table,
 )
 
 __all__ = [

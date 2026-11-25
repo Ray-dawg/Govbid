@@ -84,9 +84,7 @@ async def create_bid(
 
 async def get_bid_summary(rfp_id: Any, *, db: Database | None = None) -> dict[str, Any]:
     db = db or get_db()
-    row = await db.fetch_one(
-        f"SELECT {_BID_COLUMNS} {_FROM} WHERE r.id = %s", (as_uuid(rfp_id),)
-    )
+    row = await db.fetch_one(f"SELECT {_BID_COLUMNS} {_FROM} WHERE r.id = %s", (as_uuid(rfp_id),))
     if row is None:
         raise NotFound(f"bid {rfp_id} not found")
     return row

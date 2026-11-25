@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ---------------------------------------------------------------------------
 
+
 def _provider() -> str:
     return get_settings().EMBEDDING_PROVIDER
 
@@ -102,9 +103,7 @@ async def _retry_with_backoff(coro_factory, *, description: str = "API call"):
         except Exception as exc:
             last_exception = exc
             if attempt == MAX_RETRIES:
-                logger.error(
-                    "%s failed after %d attempts: %s", description, MAX_RETRIES, exc
-                )
+                logger.error("%s failed after %d attempts: %s", description, MAX_RETRIES, exc)
                 raise
             delay = min(RETRY_BASE_DELAY * (2 ** (attempt - 1)), RETRY_MAX_DELAY)
             logger.warning(
@@ -198,9 +197,7 @@ async def _embed_voyage(texts: list[str], model: str) -> list[EmbeddingResult]:
         async def _call():
             return await vo.embed(texts, model=model)
 
-        response = await _retry_with_backoff(
-            _call, description=f"VoyageAI embed ({model})"
-        )
+        response = await _retry_with_backoff(_call, description=f"VoyageAI embed ({model})")
 
         dimensions = _MODEL_DIMENSIONS.get(model, len(response.embeddings[0]))
         total_tokens = getattr(response, "total_tokens", 0)
@@ -244,9 +241,7 @@ async def _embed_voyage(texts: list[str], model: str) -> list[EmbeddingResult]:
             resp.raise_for_status()
             return resp.json()
 
-    data = await _retry_with_backoff(
-        _http_call, description=f"VoyageAI HTTP embed ({model})"
-    )
+    data = await _retry_with_backoff(_http_call, description=f"VoyageAI HTTP embed ({model})")
 
     embeddings_data = sorted(data["data"], key=lambda d: d["index"])
     usage = data.get("usage", {})
@@ -330,9 +325,7 @@ async def generate_embedding(text: str) -> EmbeddingResult:
     return results[0]
 
 
-async def batch_embed(
-    texts: list[str], batch_size: int = 100
-) -> list[list[float]]:
+async def batch_embed(texts: list[str], batch_size: int = 100) -> list[list[float]]:
     """Generate embeddings for multiple texts in batches.
 
     Processes texts in chunks of *batch_size* to stay under API rate limits.
@@ -368,26 +361,26 @@ async def batch_embed(
         batch = texts[batch_start : batch_start + batch_size]
         batch_num = batch_start // batch_size + 1
         total_batches = (len(texts) + batch_size - 1) // batch_size
-        logger.info(
-            "Processing batch %d/%d (%d texts)", batch_num, total_batches, len(batch)
-        )
+        logger.info("Processing batch %d/%d (%d texts)", batch_num, total_batches, len(batch))
 
         results = await _embed_texts(batch)
         all_vectors.extend([r.vector for r in results])
 
     elapsed = time.perf_counter() - start
-    logger.info(
-        "Batch embedding complete: %d vectors in %.3fs", len(all_vectors), elapsed
-    )
+    logger.info("Batch embedding complete: %d vectors in %.3fs", len(all_vectors), elapsed)
     return all_vectors
 
 
 # Tables searchable by similarity: content expression, returned metadata columns.
 _SEARCH_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "rfps": ("COALESCE(raw_text, description, '')",
-             ("title", "solicitation_number", "department", "naics_code", "status")),
-    "awards": ("COALESCE(content, description, '')",
-               ("title", "vendor_name", "department", "naics_code", "award_value", "solicitation_number")),
+    "rfps": (
+        "COALESCE(raw_text, description, '')",
+        ("title", "solicitation_number", "department", "naics_code", "status"),
+    ),
+    "awards": (
+        "COALESCE(content, description, '')",
+        ("title", "vendor_name", "department", "naics_code", "award_value", "solicitation_number"),
+    ),
     "templates": ("content", ("title", "category", "verified")),
     "rfp_chunks": ("content", ("rfp_id", "chunk_index", "section", "page_start", "page_end")),
 }
@@ -439,7 +432,9 @@ async def similarity_search(
     rows = await get_db().fetch_all(sql, [lit, *params, lit, match_count])
     logger.info(
         "Similarity search on %s returned %d rows in %.3fs",
-        table, len(rows), time.perf_counter() - start,
+        table,
+        len(rows),
+        time.perf_counter() - start,
     )
 
     results = [
@@ -447,8 +442,11 @@ async def similarity_search(
             id=str(r["id"]),
             content=str(r["content"] or ""),
             score=float(r["similarity"]),
-            metadata={k: (str(v) if k == "rfp_id" else v) for k, v in r.items()
-                      if k not in ("id", "content", "similarity")},
+            metadata={
+                k: (str(v) if k == "rfp_id" else v)
+                for k, v in r.items()
+                if k not in ("id", "content", "similarity")
+            },
         )
         for r in rows
     ]

@@ -19,10 +19,10 @@ from govbid.models.schemas import QualificationResult
 from govbid.orchestrator.gates import GATES
 from govbid.orchestrator.hitl import HITLManager
 from govbid.tools import (
-    EMBED_EXECUTORS,
-    EMBED_TOOLS,
     DB_EXECUTORS,
     DB_TOOLS,
+    EMBED_EXECUTORS,
+    EMBED_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,9 +83,7 @@ class QualificationAgent(BaseAgent):
                     stage_to=gate.stage_to,
                 )
                 result.status = AgentStatus.AWAITING_APPROVAL
-                logger.info(
-                    "Qualification for %s awaiting approval (id=%s)", rfp_id, approval_id
-                )
+                logger.info("Qualification for %s awaiting approval (id=%s)", rfp_id, approval_id)
             except Exception as exc:
                 logger.exception("Failed to request approval for %s", rfp_id)
                 result.status = AgentStatus.ERROR

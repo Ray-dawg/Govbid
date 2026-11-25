@@ -58,7 +58,7 @@ async def generate_all_embeddings(
         if len(vectors) != len(usable):
             raise RuntimeError("embedding provider returned a different number of vectors")
         async with db.transaction() as conn:
-            for row, vec in zip(usable, vectors):
+            for row, vec in zip(usable, vectors, strict=True):
                 await conn.execute(
                     f'UPDATE "{table}" SET embedding = %s::vector WHERE id = %s',
                     (vec_literal(vec), row["id"]),

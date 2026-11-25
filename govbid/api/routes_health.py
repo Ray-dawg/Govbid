@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -26,7 +26,7 @@ async def health_check():
     body: dict = {
         "version": _VERSION,
         "uptime_seconds": round(time.monotonic() - _START_TIME, 2),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "database": False,
         "pgvector": False,
         "migrations_pending": None,
@@ -41,7 +41,9 @@ async def health_check():
         applied = {
             r["version"] for r in await db.fetch_all("SELECT version FROM schema_migrations")
         }
-        body["migrations_pending"] = sorted(m.version for m in discover() if m.version not in applied)
+        body["migrations_pending"] = sorted(
+            m.version for m in discover() if m.version not in applied
+        )
     except Exception:
         logger.exception("health check failed")
         body["status"] = "unhealthy"

@@ -15,8 +15,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Iterable, Sequence
+from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.adapt import Loader
@@ -66,9 +67,7 @@ class Database:
         self._pool = pool
 
     @classmethod
-    async def connect(
-        cls, dsn: str, *, min_size: int = 1, max_size: int = 10
-    ) -> "Database":
+    async def connect(cls, dsn: str, *, min_size: int = 1, max_size: int = 10) -> Database:
         if not dsn:
             raise DatabaseNotInitialised("No database DSN provided.")
         pool = AsyncConnectionPool(

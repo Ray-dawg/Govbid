@@ -26,26 +26,23 @@ _preferences_cache: dict[str, dict[str, Any]] = {}
 # Default preferences for new users
 _DEFAULTS: dict[str, Any] = {
     # Bid filters — which bids to auto-ingest and pursue
-    "auto_bid_keywords": [],         # e.g. ["PPE", "cybersecurity", "cloud"]
-    "auto_bid_naics": [],            # e.g. ["339113", "541512"]
-    "auto_bid_departments": [],      # e.g. ["PSPC", "DND", "PHAC"]
-    "min_bid_value": 0,              # minimum estimated value ($)
-    "max_bid_value": 0,              # 0 = no limit
-
+    "auto_bid_keywords": [],  # e.g. ["PPE", "cybersecurity", "cloud"]
+    "auto_bid_naics": [],  # e.g. ["339113", "541512"]
+    "auto_bid_departments": [],  # e.g. ["PSPC", "DND", "PHAC"]
+    "min_bid_value": 0,  # minimum estimated value ($)
+    "max_bid_value": 0,  # 0 = no limit
     # Auto-qualification rules
-    "auto_qualify_threshold": 0,     # 0 = manual, 1-100 = auto-approve if score >= N
+    "auto_qualify_threshold": 0,  # 0 = manual, 1-100 = auto-approve if score >= N
     "skip_security_clearance": False,  # skip bids requiring security clearance
-    "required_certifications": [],     # only bid if we have these certs
-
+    "required_certifications": [],  # only bid if we have these certs
     # Notifications
     "notify_new_bids": True,
-    "notify_deadlines": True,        # alert 48h before closing
-    "notify_approvals": True,        # alert when approval is needed
+    "notify_deadlines": True,  # alert 48h before closing
+    "notify_approvals": True,  # alert when approval is needed
     "notify_agent_complete": False,  # alert when agents finish processing
-
     # Display
     "language": "en",
-    "summary_length": "brief",      # "brief" | "detailed"
+    "summary_length": "brief",  # "brief" | "detailed"
 }
 
 
@@ -65,8 +62,7 @@ def update_preference(phone: str, key: str, value: Any) -> dict[str, Any]:
     prefs = get_preferences(phone)
     if key not in _DEFAULTS:
         raise ValueError(
-            f"Unknown preference '{key}'. "
-            f"Valid keys: {', '.join(sorted(_DEFAULTS.keys()))}"
+            f"Unknown preference '{key}'. Valid keys: {', '.join(sorted(_DEFAULTS.keys()))}"
         )
     prefs[key] = value
     _preferences_cache[phone] = prefs
@@ -126,7 +122,7 @@ def parse_settings_command(text: str) -> tuple[str, Any] | None:
     # "only bid on X" / "focus on X" / "filter for X"
     for prefix in ("only bid on ", "focus on ", "filter for ", "only show "):
         if lower.startswith(prefix):
-            keyword = text[len(prefix):].strip()
+            keyword = text[len(prefix) :].strip()
             return ("auto_bid_keywords", keyword)
 
     # "add keyword X"
@@ -140,7 +136,7 @@ def parse_settings_command(text: str) -> tuple[str, Any] | None:
     # "add department X" / "only department X"
     for prefix in ("add department ", "only department ", "filter department "):
         if lower.startswith(prefix):
-            return ("auto_bid_departments", text[len(prefix):].strip().upper())
+            return ("auto_bid_departments", text[len(prefix) :].strip().upper())
 
     # "remove department X"
     if lower.startswith("remove department "):
@@ -154,7 +150,7 @@ def parse_settings_command(text: str) -> tuple[str, Any] | None:
     for prefix in ("set min value to ", "set minimum value to ", "min value ", "minimum value "):
         if lower.startswith(prefix):
             try:
-                val = int(text[len(prefix):].strip().replace(",", "").replace("$", ""))
+                val = int(text[len(prefix) :].strip().replace(",", "").replace("$", ""))
                 return ("min_bid_value", val)
             except ValueError:
                 return None
@@ -163,7 +159,7 @@ def parse_settings_command(text: str) -> tuple[str, Any] | None:
     for prefix in ("set max value to ", "max value ", "maximum value "):
         if lower.startswith(prefix):
             try:
-                val = int(text[len(prefix):].strip().replace(",", "").replace("$", ""))
+                val = int(text[len(prefix) :].strip().replace(",", "").replace("$", ""))
                 return ("max_bid_value", val)
             except ValueError:
                 return None
@@ -172,7 +168,7 @@ def parse_settings_command(text: str) -> tuple[str, Any] | None:
     for prefix in ("auto qualify above ", "auto approve above ", "auto-qualify above "):
         if lower.startswith(prefix):
             try:
-                val = int(text[len(prefix):].strip())
+                val = int(text[len(prefix) :].strip())
                 return ("auto_qualify_threshold", min(val, 100))
             except ValueError:
                 return None

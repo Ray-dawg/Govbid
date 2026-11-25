@@ -78,15 +78,12 @@ PDF_CHUNK_SCHEMA: dict[str, Any] = {
             },
             "chunk_size": {
                 "type": "integer",
-                "description": (
-                    "Maximum characters per chunk.  Defaults to 4000 (~1000 tokens)."
-                ),
+                "description": ("Maximum characters per chunk.  Defaults to 4000 (~1000 tokens)."),
             },
             "overlap": {
                 "type": "integer",
                 "description": (
-                    "Number of overlapping characters between consecutive chunks.  "
-                    "Defaults to 200."
+                    "Number of overlapping characters between consecutive chunks.  Defaults to 200."
                 ),
             },
         },
