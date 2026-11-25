@@ -133,7 +133,10 @@ BEGIN
 END;
 $$;
 
--- agent_logs is also an audit surface: freeze it.
+-- agent_logs is also an audit surface: freeze it. Its FK to rfps (ON DELETE SET NULL) would make
+-- deleting a bid UPDATE audit rows, which the freeze forbids; like audit_log it must outlive the
+-- bid, so the reference becomes a plain column.
+ALTER TABLE agent_logs DROP CONSTRAINT IF EXISTS agent_logs_rfp_id_fkey;
 DROP TRIGGER IF EXISTS trg_agent_logs_immutable ON agent_logs;
 CREATE TRIGGER trg_agent_logs_immutable
     BEFORE UPDATE OR DELETE ON agent_logs

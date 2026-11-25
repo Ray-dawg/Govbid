@@ -314,3 +314,21 @@ async def test_auto_qualify_is_not_stored_and_the_reply_is_honest(configured, se
     assert "not available" in reply
     assert "auto-approved" not in reply and "enabled" not in reply
     assert await db.fetch_val("SELECT count(*) FROM user_preferences") == 0  # nothing was stored
+
+
+async def test_copilot_failures_are_never_relayed_to_the_chat_verbatim(
+    configured, llm_env, sent, db: Database
+):
+    """With default budgets the copilot refuses; the chat gets a generic message, not internals."""
+    await controls.update_controls(
+        {"dry_run": False, "daily_token_budget": 0}, updated_by="t", db=db
+    )
+    body = payload(text="how are we doing?", msg_id="w.err")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=make_app()), base_url="http://t"
+    ) as c:
+        await post(c, body, sign(body))
+    reply = sent[0]["text"]
+    assert (
+        "Budget" not in reply and "token" not in reply.lower() and "can't answer right now" in reply
+    )

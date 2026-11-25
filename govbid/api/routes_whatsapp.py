@@ -334,8 +334,7 @@ async def _get_copilot_response(
             "message": message,
             "history": history,
             "channel": "whatsapp",
-            "sender": sender,
-        }
+        }  # the sender's number is deliberately NOT sent to the model provider
 
         if preferences:
             context["user_preferences"] = preferences
@@ -348,6 +347,13 @@ async def _get_copilot_response(
 
         agent = CopilotAgent()
         result = await agent.run(rfp_id="", context=context)
+        if result.status == "error":
+            # never relay internal error text (budgets, kill switch, provider errors) to a chat
+            logger.warning("copilot run failed for a WhatsApp message: %s", result.errors)
+            return (
+                "I can't answer right now: the system may be paused, over its usage budget, "
+                "or unavailable. Please check the web app."
+            )
         return result.output or "I processed your request but have no response to show."
 
     except Exception:

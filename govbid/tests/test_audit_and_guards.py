@@ -447,3 +447,19 @@ async def test_only_drafts_the_gate_depends_on_are_in_the_review_hash(db: Databa
     )  # fmt: skip
     after = await artifacts.current_hash_for_row(await approvals.get(aid, db=db), db=db)
     assert after != before  # pricing is part of what 'review' approves
+
+
+async def test_audit_rows_outlive_the_bid_they_describe(db: Database):
+    """Deleting a bid must neither fail nor touch (UPDATE) its audit rows."""
+    bid = await make_bid(db)
+    await db.execute(
+        "INSERT INTO agent_logs (agent_name, rfp_id, action) VALUES ('writer', %s, 'agent_run')",
+        (bid["id"],),
+    )
+    await audit.record("decision", "user:ray", rfp_id=bid["id"], db=db)
+    await db.execute("DELETE FROM rfps WHERE id = %s", (bid["id"],))
+    assert (
+        await db.fetch_val("SELECT count(*) FROM agent_logs WHERE rfp_id = %s", (bid["id"],)) == 1
+    )
+    assert await db.fetch_val("SELECT count(*) FROM audit_log WHERE rfp_id = %s", (bid["id"],)) == 1
+    assert await audit.verify_chain(db=db) == []
