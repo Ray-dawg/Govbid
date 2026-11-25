@@ -1,116 +1,101 @@
 """
-GovBid AI configuration — environment variable loading and client singletons.
+GovBid configuration: the single source of truth for every environment variable.
 
-Uses pydantic-settings for typed, validated env var loading with .env support.
-All external clients (Supabase, Anthropic) are initialised lazily on first access.
+Every setting the application reads is a field on :class:`Settings`. Nothing else in
+the codebase may call ``os.getenv`` / ``os.environ`` for application settings;
+``tests/test_config.py`` enforces that and also checks that every field is documented
+in ``.env.example``.
+
+Fail-closed conventions:
+  * Settings that gate behaviour default to the *safe* value (empty / off).
+  * Anything that is required to do real work is validated at the point of use through
+    the ``require_*`` helpers, which raise :class:`ConfigError` instead of guessing.
 """
 
 from __future__ import annotations
 
 import logging
 from functools import lru_cache
-from typing import Optional
+from typing import Literal
 
-from pydantic_settings import BaseSettings
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
+# The embedding column width in migration 004. Changing it requires a new migration.
+EMBEDDING_DIMENSIONS = 1536
 
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
+
+class ConfigError(RuntimeError):
+    """A required setting is missing or invalid. Callers must stop, not fall back."""
 
 
 class Settings(BaseSettings):
-    """Typed application settings sourced from environment variables."""
+    """Typed application settings sourced from the environment (and ``.env``)."""
 
-    # Supabase
-    SUPABASE_URL: str = ""
-    SUPABASE_ANON_KEY: str = ""
-    SUPABASE_SERVICE_KEY: str = ""
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # Anthropic
+    # --- Application -------------------------------------------------------
+    APP_ENV: Literal["development", "test", "production"] = "development"
+    LOG_LEVEL: str = "INFO"
+    SCHEDULER_ENABLED: bool = False
+    CORS_ORIGINS: str = "http://localhost:3000"
+
+    # --- Database ----------------------------------------------------------
+    # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
+    # the pgvector extension). Required for the API/worker; there is no default.
+    DATABASE_URL: str = ""
+    DATABASE_POOL_MIN: int = Field(default=1, ge=1)
+    DATABASE_POOL_MAX: int = Field(default=10, ge=1)
+
+    # --- API access (replaced by users/roles in Phase 1) ---------------------
+    API_KEY: str | None = None
+
+    # --- LLM ---------------------------------------------------------------
     ANTHROPIC_API_KEY: str = ""
+    # Never hard-coded. Empty means "no LLM configured": agents refuse to run.
+    LLM_MODEL: str = ""
+    LLM_MAX_TOKENS: int = Field(default=4096, ge=256)
 
-    # Embedding
-    EMBEDDING_MODEL: str = "voyage-3"
+    # --- Embeddings --------------------------------------------------------
+    EMBEDDING_PROVIDER: Literal["openai", "voyage"] = "openai"
+    EMBEDDING_MODEL: str = "text-embedding-3-small"
+    OPENAI_API_KEY: str = ""
+    VOYAGE_API_KEY: str = ""
 
-    # CanadaBuys scraper
+    # --- Pricing -----------------------------------------------------------
+    # Interim. Phase 6 removes this: pricing will use the company rate card only.
+    COST_MULTIPLIER: float = Field(default=0.65, gt=0, le=1)
+
+    # --- Data sources ------------------------------------------------------
     CANADABUYS_BASE_URL: str = "https://canadabuys.canada.ca"
 
-    # CORS
-    CORS_ORIGINS: str = "https://app.govbid.ai"
-
-    # Logging
-    LOG_LEVEL: str = "INFO"
-
-    # Scheduler
-    SCHEDULER_ENABLED: bool = True
-
-    # API key auth (optional — if unset, auth middleware is bypassed)
-    API_KEY: Optional[str] = None
-
-    # WhatsApp (Meta Cloud API)
+    # --- WhatsApp (Meta Cloud API) ------------------------------------------
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_ACCESS_TOKEN: str = ""
     WHATSAPP_VERIFY_TOKEN: str = ""
 
-    model_config = {"env_file": ".env"}
+    # --- Helpers -----------------------------------------------------------
 
+    def require_database_url(self) -> str:
+        if not self.DATABASE_URL:
+            raise ConfigError("DATABASE_URL is not set.")
+        return self.DATABASE_URL
 
-# ---------------------------------------------------------------------------
-# Lazy singletons
-# ---------------------------------------------------------------------------
+    def require_llm(self) -> tuple[str, str]:
+        """Return ``(api_key, model)`` or raise. Never substitutes a default model."""
+        if not self.ANTHROPIC_API_KEY:
+            raise ConfigError("ANTHROPIC_API_KEY is not set; agents cannot run.")
+        if not self.LLM_MODEL:
+            raise ConfigError(
+                "LLM_MODEL is not set; agents cannot run. The model id is "
+                "configuration and is intentionally never defaulted in code."
+            )
+        return self.ANTHROPIC_API_KEY, self.LLM_MODEL
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Return a cached Settings instance (created once, reused thereafter)."""
-    settings = Settings()
-    logger.info("Settings loaded (log_level=%s)", settings.LOG_LEVEL)
-    return settings
-
-
-_supabase_client = None
-
-
-def get_supabase():
-    """Return a lazily-initialised Supabase client.
-
-    Uses the service-role key so the backend can bypass RLS where needed.
-
-    Returns:
-        supabase.Client: The Supabase client instance.
-    """
-    global _supabase_client
-    if _supabase_client is None:
-        from supabase import create_client, Client  # noqa: F811
-
-        settings = get_settings()
-        _supabase_client = create_client(  # type: ignore[no-redef]
-            settings.SUPABASE_URL,
-            settings.SUPABASE_SERVICE_KEY or settings.SUPABASE_ANON_KEY,
-        )
-        logger.info("Supabase client initialised (%s)", settings.SUPABASE_URL)
-    return _supabase_client
-
-
-_anthropic_client = None
-
-
-def get_anthropic():
-    """Return a lazily-initialised async Anthropic client.
-
-    Returns:
-        anthropic.AsyncAnthropic: The async Anthropic client.
-    """
-    global _anthropic_client
-    if _anthropic_client is None:
-        import anthropic
-
-        settings = get_settings()
-        _anthropic_client = anthropic.AsyncAnthropic(
-            api_key=settings.ANTHROPIC_API_KEY,
-        )
-        logger.info("Anthropic async client initialised")
-    return _anthropic_client
+    """Return the cached settings instance. Tests call ``get_settings.cache_clear()``."""
+    return Settings()

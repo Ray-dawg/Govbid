@@ -14,14 +14,15 @@ import time
 from typing import Any
 
 from govbid.agents.base import BaseAgent
-from govbid.models.enums import AgentStatus
+from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import QualificationResult
+from govbid.orchestrator.gates import GATES
 from govbid.orchestrator.hitl import HITLManager
 from govbid.tools import (
     EMBED_EXECUTORS,
     EMBED_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -31,8 +32,8 @@ class QualificationAgent(BaseAgent):
     """Produces a Go/No-Go qualification decision for an RFP."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
         super().__init__(name="qualification", tools=tools, executor_map=executors)
         self.hitl = HITLManager()
 
@@ -67,25 +68,28 @@ class QualificationAgent(BaseAgent):
             requires_approval=parsed.get("requires_approval", True),
         )
 
-        # If approval is needed, enqueue a HITL checkpoint
+        # If approval is needed, enqueue the gate's approval (idempotent: the orchestrator
+        # requests the same gate and both resolve to one pending row). Fail closed: if the
+        # approval cannot be recorded the run is an error, not a success.
         if result.requires_approval:
+            gate = GATES[PipelineStage.DISCOVERED]
             try:
                 approval_id = await self.hitl.request_approval(
                     rfp_id=rfp_id,
-                    checkpoint_type="qualification_go_nogo",
+                    checkpoint_type=gate.checkpoint_type,
                     agent_name=self.name,
                     data=result.data,
+                    stage_from=gate.stage_from,
+                    stage_to=gate.stage_to,
                 )
                 result.status = AgentStatus.AWAITING_APPROVAL
                 logger.info(
-                    "Qualification for %s awaiting approval (id=%s)",
-                    rfp_id,
-                    approval_id,
+                    "Qualification for %s awaiting approval (id=%s)", rfp_id, approval_id
                 )
-            except Exception:
-                logger.exception(
-                    "Failed to request HITL approval for %s", rfp_id
-                )
+            except Exception as exc:
+                logger.exception("Failed to request approval for %s", rfp_id)
+                result.status = AgentStatus.ERROR
+                result.errors.append(f"could not record approval: {exc}")
 
         return result
 

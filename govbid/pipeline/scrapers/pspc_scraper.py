@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 import time
 from datetime import datetime
@@ -60,12 +61,16 @@ def _parse_date(value: str | None) -> str | None:
     return None
 
 
+_CURRENCY_NOISE = re.compile(r"\b(?:CAD|USD|CDN)\b|CA\$|US\$|\$", re.IGNORECASE)
+
+
 def _parse_float(value: Any) -> float:
     """Coerce a value to float, defaulting to 0.0."""
     if value is None:
         return 0.0
+    cleaned = _CURRENCY_NOISE.sub("", str(value)).replace(",", "").replace(" ", "").strip()
     try:
-        return float(str(value).replace(",", "").replace("$", "").strip())
+        return float(cleaned)
     except (ValueError, TypeError):
         return 0.0
 

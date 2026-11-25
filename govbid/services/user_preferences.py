@@ -6,14 +6,17 @@ Stores per-user settings that control how the system behaves:
 - Notification preferences
 - Auto-qualification rules
 
-Preferences are stored in Supabase (user_preferences table) and
+Preferences are stored in PostgreSQL (user_preferences table) and
 cached in memory for fast access during WhatsApp conversations.
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
+
+from govbid.db import Jsonb, get_db
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +53,8 @@ def get_preferences(phone: str) -> dict[str, Any]:
     """Get preferences for a user, returning defaults if not set."""
     if phone in _preferences_cache:
         return _preferences_cache[phone]
-    return dict(_DEFAULTS)
+    # Deep copy: the defaults contain lists, and callers append to them in place.
+    return copy.deepcopy(_DEFAULTS)
 
 
 def update_preference(phone: str, key: str, value: Any) -> dict[str, Any]:
@@ -71,42 +75,27 @@ def update_preference(phone: str, key: str, value: Any) -> dict[str, Any]:
 
 
 async def save_preferences_to_db(phone: str) -> None:
-    """Persist preferences to Supabase (best-effort)."""
-    try:
-        from govbid.tools.supabase_tools import execute_supabase_upsert
-
-        prefs = get_preferences(phone)
-        await execute_supabase_upsert({
-            "table": "user_preferences",
-            "records": [{"phone": phone, "preferences": prefs}],
-            "on_conflict": "phone",
-        })
-    except Exception:
-        logger.warning("Failed to save preferences for %s to DB", phone, exc_info=True)
+    """Persist preferences. Raises on failure (callers must not claim a save that failed)."""
+    prefs = get_preferences(phone)
+    await get_db().execute(
+        """
+        INSERT INTO user_preferences (phone, preferences) VALUES (%s, %s)
+        ON CONFLICT (phone) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = now()
+        """,
+        (phone, Jsonb(prefs)),
+    )
 
 
 async def load_preferences_from_db(phone: str) -> dict[str, Any]:
-    """Load preferences from Supabase into cache."""
-    try:
-        from govbid.tools.supabase_tools import execute_supabase_query
-
-        result = await execute_supabase_query({
-            "table": "user_preferences",
-            "filters": [{"column": "phone", "operator": "eq", "value": phone}],
-            "limit": 1,
-        })
-        records = result.get("records", [])
-        if records:
-            stored = records[0].get("preferences", {})
-            # Merge with defaults so new keys are always present
-            merged = dict(_DEFAULTS)
-            merged.update(stored)
-            _preferences_cache[phone] = merged
-            return merged
-    except Exception:
-        logger.warning("Failed to load preferences for %s from DB", phone, exc_info=True)
-
-    return dict(_DEFAULTS)
+    """Load preferences from the database into the cache (defaults merged under stored)."""
+    row = await get_db().fetch_one(
+        "SELECT preferences FROM user_preferences WHERE phone = %s", (phone,)
+    )
+    merged = copy.deepcopy(_DEFAULTS)
+    if row:
+        merged.update(row["preferences"] or {})
+        _preferences_cache[phone] = merged
+    return merged
 
 
 def parse_settings_command(text: str) -> tuple[str, Any] | None:

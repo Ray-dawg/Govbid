@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from govbid.config import ConfigError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 class CopilotRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=8000)
     rfp_id: str = ""
-    history: list[dict] = []
+    history: list[dict] = Field(default_factory=list, max_length=50)
 
 
 @router.post("/copilot/chat")
 async def copilot_chat(req: CopilotRequest):
-    """Send a message to the CopilotAgent and return the response."""
+    """Send a message to the CopilotAgent and return its response."""
     from govbid.agents.copilot import CopilotAgent
 
     try:
@@ -29,11 +30,12 @@ async def copilot_chat(req: CopilotRequest):
             rfp_id=req.rfp_id or "",
             context={"message": req.message, "history": req.history},
         )
-    except Exception as exc:
+    except ConfigError:
+        raise HTTPException(status_code=503, detail="LLM is not configured") from None
+    except Exception:
         logger.exception("CopilotAgent error")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail="Copilot failed") from None
 
-    return {
-        "response": result.output,
-        "tokens_used": result.tokens_used,
-    }
+    if result.status == "error":
+        raise HTTPException(status_code=502, detail="Copilot could not produce a response")
+    return {"response": result.output, "tokens_used": result.tokens_used}

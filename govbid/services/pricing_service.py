@@ -17,7 +17,8 @@ import os
 import uuid
 from typing import Any
 
-from supabase import Client, create_client
+from govbid.config import get_settings
+from govbid.db import Jsonb, get_db  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -26,51 +27,13 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 # Cost multiplier used to estimate internal cost from the benchmark unit price.
-# margin_pct = (unit_price - unit_price * COST_MULTIPLIER) / unit_price
-COST_MULTIPLIER: float = float(os.getenv("COST_MULTIPLIER", "0.65"))
+# margin_pct = (unit_price - unit_price * _cost_multiplier()) / unit_price
+def _cost_multiplier() -> float:
+    return get_settings().COST_MULTIPLIER
+
 
 # Default CPI rate: Bank of Canada target (2%) + buffer for IT services
 DEFAULT_CPI_RATE: float = 0.027
-
-# ---------------------------------------------------------------------------
-# Supabase client (lazy singleton)
-# ---------------------------------------------------------------------------
-
-_supabase_client: Client | None = None
-
-
-def _get_supabase_client() -> Client:
-    """Lazily create and return a Supabase client singleton.
-
-    Uses ``SUPABASE_URL`` and ``SUPABASE_SERVICE_KEY`` environment variables.
-
-    Returns:
-        A configured Supabase client instance.
-
-    Raises:
-        ValueError: If required environment variables are missing.
-    """
-    global _supabase_client
-    if _supabase_client is not None:
-        return _supabase_client
-
-    url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_KEY")
-
-    if not url or not key:
-        raise ValueError(
-            "SUPABASE_URL and SUPABASE_SERVICE_KEY environment variables must be set."
-        )
-
-    _supabase_client = create_client(url, key)
-    logger.info("Supabase client initialized for pricing service at %s", url)
-    return _supabase_client
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
 
 def _interpolate_percentile(
     p25: float,
@@ -196,15 +159,15 @@ async def compute_benchmarks(
         labour_category,
     )
 
-    client = _get_supabase_client()
-
-    query = client.table("price_benchmarks").select("*").eq("naics_code", naics_code)
-
     if labour_category is not None:
-        query = query.eq("labour_category", labour_category)
-
-    response = query.execute()
-    rows = response.data if response.data else []
+        rows = await get_db().fetch_all(
+            "SELECT * FROM price_benchmarks WHERE naics_code = %s AND labour_category = %s",
+            (naics_code, labour_category),
+        )
+    else:
+        rows = await get_db().fetch_all(
+            "SELECT * FROM price_benchmarks WHERE naics_code = %s", (naics_code,)
+        )
 
     if not rows:
         logger.warning(
@@ -279,7 +242,6 @@ async def build_pricing_model(
         len(labour_categories),
     )
 
-    client = _get_supabase_client()
     model_rows: list[dict[str, Any]] = []
     line_items: list[dict[str, Any]] = []
     grand_total = 0.0
@@ -337,7 +299,7 @@ async def build_pricing_model(
 
         # Margin calculation: margin = (price - cost) / price
         # where cost = price * COST_MULTIPLIER
-        estimated_cost = unit_price * COST_MULTIPLIER
+        estimated_cost = unit_price * _cost_multiplier()
         margin_pct = round(
             ((unit_price - estimated_cost) / unit_price * 100)
             if unit_price > 0
@@ -380,22 +342,22 @@ async def build_pricing_model(
             }
         )
 
-    # Persist to Supabase pricing_models table
+    # Persist to pricing_models. Fail closed: if the rows cannot be stored the model is not
+    # returned as if it had been.
     if model_rows:
-        try:
-            insert_response = client.table("pricing_models").insert(model_rows).execute()
-            logger.info(
-                "Stored %d pricing model rows for rfp_id=%s",
-                len(insert_response.data) if insert_response.data else 0,
-                rfp_id,
-            )
-        except Exception as exc:
-            logger.error(
-                "Failed to persist pricing model for rfp_id=%s: %s",
-                rfp_id,
-                exc,
-            )
-            # Continue -- return the model even if persistence fails
+        async with get_db().transaction() as conn:
+            for row in model_rows:
+                await conn.execute(
+                    """
+                    INSERT INTO pricing_models
+                        (id, rfp_id, labour_category, unit_price, quantity, total_price,
+                         benchmark_percentile, margin_pct, notes)
+                    VALUES (%(id)s, %(rfp_id)s, %(labour_category)s, %(unit_price)s, %(quantity)s,
+                            %(total_price)s, %(benchmark_percentile)s, %(margin_pct)s, %(notes)s)
+                    """,
+                    row,
+                )
+        logger.info("Stored %d pricing model rows for rfp_id=%s", len(model_rows), rfp_id)
 
     # Aggregate positioning
     percentiles = [li["benchmark_percentile"] for li in line_items if li["benchmark_percentile"] > 0]
@@ -407,7 +369,7 @@ async def build_pricing_model(
         "grand_total": round(grand_total, 2),
         "avg_benchmark_percentile": avg_percentile,
         "target_percentile_range": "55-65",
-        "cost_multiplier": COST_MULTIPLIER,
+        "cost_multiplier": _cost_multiplier(),
         "positioning": (
             "Competitive sweet spot"
             if 45 <= avg_percentile <= 70

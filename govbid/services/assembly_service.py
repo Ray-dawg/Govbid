@@ -9,7 +9,7 @@ imports by tool executor functions (no HTTP).
 Dependencies:
     - python-docx: Word document generation
     - openpyxl: Excel spreadsheet generation
-    - supabase: Database access
+    - psycopg (via govbid.db): database access
     - pydantic: Data validation and serialization
 """
 
@@ -31,7 +31,7 @@ from docx.shared import Inches, Pt, RGBColor
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
-from supabase import Client, create_client
+from govbid.db import get_db
 
 logger = logging.getLogger(__name__)
 
@@ -73,35 +73,22 @@ class PricingTableResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Lazy Supabase client singleton
+# Data access
 # ---------------------------------------------------------------------------
 
-_supabase_client: Client | None = None
+async def _get_rfp(rfp_id: str, columns: str) -> dict[str, Any]:
+    """Fetch one rfp by id; ``ValueError`` if the id is invalid or the RFP does not exist."""
+    from govbid.repo.bids import as_uuid
+    from govbid.repo.errors import NotFound
 
-
-def _get_client() -> Client:
-    """Return a lazily-initialised Supabase client using env vars.
-
-    Returns:
-        A configured Supabase client instance.
-
-    Raises:
-        EnvironmentError: If required environment variables are missing.
-    """
-    global _supabase_client
-    if _supabase_client is not None:
-        return _supabase_client
-
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
-    if not url or not key:
-        raise EnvironmentError(
-            "SUPABASE_URL and SUPABASE_SERVICE_KEY (or SUPABASE_ANON_KEY) "
-            "must be set in environment variables."
-        )
-    _supabase_client = create_client(url, key)
-    logger.info("Supabase client initialised for %s", url)
-    return _supabase_client
+    try:
+        rid = as_uuid(rfp_id)
+    except NotFound:
+        raise ValueError(f"RFP not found: {rfp_id}") from None
+    row = await get_db().fetch_one(f"SELECT {columns} FROM rfps WHERE id = %s", (rid,))  # noqa: S608
+    if row is None:
+        raise ValueError(f"RFP not found: {rfp_id}")
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -249,33 +236,25 @@ async def assemble_proposal(rfp_id: str, output_format: str = "docx") -> dict[st
         ValueError: If the RFP is not found or no sections are available.
     """
     logger.info("Assembling proposal for rfp_id=%s (format=%s)", rfp_id, output_format)
-    client = _get_client()
+    db = get_db()
 
     # 1. Query RFP metadata
-    rfp_resp = client.table("rfps").select("*").eq("id", rfp_id).execute()
-    if not rfp_resp.data:
-        raise ValueError(f"RFP not found: {rfp_id}")
-    rfp = rfp_resp.data[0]
+    rfp = await _get_rfp(rfp_id, "*")
     rfp_title = rfp.get("title", "Untitled RFP")
     solicitation_number = rfp.get("solicitation_number", "N/A")
     department = rfp.get("department", "N/A")
 
     # 2. Query company profile
-    profile_resp = client.table("company_profile").select("*").limit(1).execute()
-    company = profile_resp.data[0] if profile_resp.data else {}
+    company = await db.fetch_one("SELECT * FROM company_profile ORDER BY created_at LIMIT 1") or {}
     company_name = company.get("company_name", "Company Name")
     legal_name = company.get("legal_name", company_name)
 
     # 3. Query proposal sections (review or final, ordered by section_number)
-    sections_resp = (
-        client.table("proposal_sections")
-        .select("*")
-        .eq("rfp_id", rfp_id)
-        .in_("status", ["review", "final"])
-        .order("section_number")
-        .execute()
+    sections = await db.fetch_all(
+        "SELECT * FROM proposal_sections WHERE rfp_id = %s AND status IN ('review', 'final') "
+        "ORDER BY section_number",
+        (rfp["id"],),
     )
-    sections = sections_resp.data or []
 
     if not sections:
         raise ValueError(
@@ -442,32 +421,20 @@ async def generate_compliance_matrix(rfp_id: str) -> dict[str, Any]:
         ValueError: If the RFP is not found.
     """
     logger.info("Generating compliance matrix for rfp_id=%s", rfp_id)
-    client = _get_client()
+    db = get_db()
 
     # Verify RFP exists
-    rfp_resp = client.table("rfps").select("id, title, solicitation_number").eq("id", rfp_id).execute()
-    if not rfp_resp.data:
-        raise ValueError(f"RFP not found: {rfp_id}")
-    rfp = rfp_resp.data[0]
+    rfp = await _get_rfp(rfp_id, "id, title, solicitation_number")
 
     # 1. Query requirements
-    req_resp = (
-        client.table("requirements")
-        .select("*")
-        .eq("rfp_id", rfp_id)
-        .order("section_number")
-        .execute()
+    requirements = await db.fetch_all(
+        "SELECT * FROM requirements WHERE rfp_id = %s ORDER BY section_number", (rfp["id"],)
     )
-    requirements = req_resp.data or []
 
     # 2. Query compliance checklists
-    cl_resp = (
-        client.table("compliance_checklists")
-        .select("*")
-        .eq("rfp_id", rfp_id)
-        .execute()
+    checklists = await db.fetch_all(
+        "SELECT * FROM compliance_checklists WHERE rfp_id = %s", (rfp["id"],)
     )
-    checklists = cl_resp.data or []
 
     # Index checklists by requirement_id for fast lookup
     checklist_map: dict[str, dict[str, Any]] = {}
@@ -726,22 +693,15 @@ async def generate_pricing_table(rfp_id: str) -> dict[str, Any]:
         ValueError: If the RFP is not found.
     """
     logger.info("Generating pricing table for rfp_id=%s", rfp_id)
-    client = _get_client()
+    db = get_db()
 
     # Verify RFP exists
-    rfp_resp = client.table("rfps").select("id, title, solicitation_number").eq("id", rfp_id).execute()
-    if not rfp_resp.data:
-        raise ValueError(f"RFP not found: {rfp_id}")
-    rfp = rfp_resp.data[0]
+    rfp = await _get_rfp(rfp_id, "id, title, solicitation_number")
 
     # 1. Query pricing models
-    pricing_resp = (
-        client.table("pricing_models")
-        .select("*")
-        .eq("rfp_id", rfp_id)
-        .execute()
+    pricing_items = await db.fetch_all(
+        "SELECT * FROM pricing_models WHERE rfp_id = %s", (rfp["id"],)
     )
-    pricing_items = pricing_resp.data or []
 
     # 2. Build openpyxl workbook
     wb = openpyxl.Workbook()

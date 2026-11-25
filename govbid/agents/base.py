@@ -6,7 +6,10 @@ Implements the agentic tool-use loop against Anthropic's Messages API with:
   - Tool dispatch via an executor map (tool name -> async function)
   - Retry logic with exponential backoff for transient API errors
   - Timeout protection (max 10 tool-use iterations)
-  - Structured run logging to Supabase agent_logs table
+  - Structured run logging to the agent_logs table (via govbid.repo.audit)
+
+The model id and API key come from configuration (``LLM_MODEL`` / ``ANTHROPIC_API_KEY``); an
+agent refuses to be constructed without them. Nothing here hard-codes a model.
 """
 
 from __future__ import annotations
@@ -20,7 +23,9 @@ from typing import Any, Callable, Coroutine
 
 import anthropic
 
+from govbid.config import get_settings
 from govbid.models.schemas import AgentResult
+from govbid.repo import audit as audit_repo
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +33,6 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_MODEL = "claude-sonnet-4-20250514"
-_MAX_TOKENS = 4096
 _MAX_TOOL_ITERATIONS = 10
 _MAX_RETRIES = 3
 _RETRY_BASE_DELAY = 1.0  # seconds
@@ -54,14 +57,14 @@ class BaseAgent:
 
     Example::
 
-        from govbid.tools.supabase_tools import SUPABASE_TOOLS, SUPABASE_EXECUTORS
+        from govbid.tools.db_tools import DB_TOOLS, DB_EXECUTORS
 
         class DiscoveryAgent(BaseAgent):
             def __init__(self) -> None:
                 super().__init__(
                     name="discovery",
-                    tools=SUPABASE_TOOLS,
-                    executor_map=SUPABASE_EXECUTORS,
+                    tools=DB_TOOLS,
+                    executor_map=DB_EXECUTORS,
                 )
     """
 
@@ -86,7 +89,10 @@ class BaseAgent:
         self.tools = tools
         self.executor_map = executor_map
         self.system_prompt = self._load_system_prompt(name)
-        self.client = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY from env
+        settings = get_settings()
+        api_key, self.model = settings.require_llm()  # raises ConfigError if unset
+        self.max_tokens = settings.LLM_MAX_TOKENS
+        self.client = anthropic.AsyncAnthropic(api_key=api_key)
 
     # ------------------------------------------------------------------
     # Public API
@@ -134,7 +140,7 @@ class BaseAgent:
                             {
                                 "type": "tool_result",
                                 "tool_use_id": block.id,
-                                "content": json.dumps(result),
+                                "content": json.dumps(result, default=str),
                             }
                         )
 
@@ -258,43 +264,19 @@ class BaseAgent:
         elapsed_seconds: float,
         tokens_used: int,
     ) -> None:
-        """Log the completed agent run to the Supabase ``agent_logs`` table.
-
-        This is best-effort — errors are logged but never propagated so
-        they cannot interfere with returning results to the caller.
-
-        Args:
-            rfp_id: The RFP identifier.
-            result: The final ``AgentResult``.
-            elapsed_seconds: Wall-clock time for the run.
-            tokens_used: Total tokens consumed (input + output).
-        """
-        try:
-            from govbid.tools.supabase_tools import execute_supabase_insert
-
-            await execute_supabase_insert(
-                {
-                    "table": "agent_logs",
-                    "records": [
-                        {
-                            "agent_name": self.name,
-                            "rfp_id": rfp_id,
-                            "status": result.status,
-                            "output_preview": (result.output or "")[:500],
-                            "tokens_used": tokens_used,
-                            "duration_seconds": round(elapsed_seconds, 2),
-                            "iterations": result.iterations,
-                        }
-                    ],
-                }
-            )
-        except Exception:
-            logger.warning(
-                "[%s] Failed to log run to agent_logs for rfp_id=%s",
-                self.name,
-                rfp_id,
-                exc_info=True,
-            )
+        """Write the run to ``agent_logs``. Raises on failure: no silent audit gaps."""
+        failed = result.status == "error"
+        await audit_repo.log_agent_run(
+            agent_name=self.name,
+            rfp_id=rfp_id,
+            action="agent_run",
+            status="failed" if failed else "completed",
+            input_summary=f"rfp_id={rfp_id}",
+            output_summary=None if failed else (result.output or ""),
+            error_message=(result.output or "")[:2000] if failed else None,
+            duration_ms=int(elapsed_seconds * 1000),
+            token_count=tokens_used,
+        )
 
     # ------------------------------------------------------------------
     # Anthropic API helpers
@@ -322,8 +304,8 @@ class BaseAgent:
         for attempt in range(_MAX_RETRIES):
             try:
                 response = await self.client.messages.create(
-                    model=_MODEL,
-                    max_tokens=_MAX_TOKENS,
+                    model=self.model,
+                    max_tokens=self.max_tokens,
                     system=self.system_prompt,
                     tools=self.tools,
                     messages=messages,

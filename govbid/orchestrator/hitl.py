@@ -1,29 +1,37 @@
 """
-Human-in-the-Loop (HITL) approval manager for GovBid AI.
+Human-in-the-loop approvals.
 
-Manages approval gates in the bid pipeline by writing to and reading
-from the ``approval_queue`` table in Supabase.
+An approval is created *pending* for a gate. A human decides it through the API
+(``repo.approvals.decide``). This module applies an approved decision to the bid:
+
+  * in ONE transaction: lock the approval row, compare-and-set the bid stage from the
+    approval's ``stage_from`` to ``stage_to``, and stamp ``applied_at``;
+  * if the bid is no longer at ``stage_from`` the approval is stamped stale and nothing moves
+    (so approving two overlapping approvals can never skip a stage);
+  * if the transaction fails, nothing is consumed and the next poll retries.
+
+Rejection handling (return to the prior stage with feedback attached) arrives in Phase 2.
 """
 
 from __future__ import annotations
 
 import logging
-import uuid
-from datetime import datetime, timezone
 from typing import Any
 
-from govbid.models.enums import ApprovalStatus
-from govbid.tools.supabase_tools import (
-    execute_supabase_insert,
-    execute_supabase_query,
-    execute_supabase_update,
-)
+from govbid.db import Database, get_db
+from govbid.models.enums import ApprovalStatus, PipelineStage
+from govbid.repo import approvals as approvals_repo
 
 logger = logging.getLogger(__name__)
 
 
 class HITLManager:
-    """Coordinates human approval checkpoints in the bid pipeline."""
+    def __init__(self, db: Database | None = None) -> None:
+        self._db = db
+
+    @property
+    def db(self) -> Database:
+        return self._db or get_db()
 
     async def request_approval(
         self,
@@ -31,45 +39,24 @@ class HITLManager:
         checkpoint_type: str,
         agent_name: str,
         data: dict[str, Any],
+        *,
+        stage_from: PipelineStage,
+        stage_to: PipelineStage,
     ) -> str:
-        """Create an approval request in the approval_queue table.
-
-        Args:
-            rfp_id: The RFP / bid identifier.
-            checkpoint_type: Type of checkpoint (e.g. ``discovered_to_qualified``).
-            agent_name: Name of the agent that produced the data under review.
-            data: Agent output or context for the reviewer.
-
-        Returns:
-            The generated approval_id (UUID string).
-        """
-        approval_id = str(uuid.uuid4())
-        record = {
-            "id": approval_id,
-            "rfp_id": rfp_id,
-            "checkpoint_type": checkpoint_type,
-            "requested_by": agent_name,
-            "status": ApprovalStatus.PENDING.value,
-            "context": data,
-        }
-
-        result = await execute_supabase_insert(
-            {"table": "approval_queue", "records": [record]}
+        """Create (or return the existing) pending approval for this gate."""
+        approval_id, created = await approvals_repo.request(
+            rfp_id=rfp_id,
+            checkpoint_type=checkpoint_type,
+            requested_by=agent_name,
+            context=data,
+            stage_from=stage_from.value,
+            stage_to=stage_to.value,
+            db=self.db,
         )
-
-        if "error" in result:
-            logger.error(
-                "Failed to create approval request for bid %s: %s",
-                rfp_id,
-                result["error"],
-            )
-            raise RuntimeError(
-                f"Could not create approval: {result['error']}"
-            )
-
         logger.info(
-            "Approval requested: id=%s bid=%s checkpoint=%s agent=%s",
+            "approval %s %s: bid=%s gate=%s by=%s",
             approval_id,
+            "requested" if created else "already pending",
             rfp_id,
             checkpoint_type,
             agent_name,
@@ -77,133 +64,51 @@ class HITLManager:
         return approval_id
 
     async def check_approval(self, approval_id: str) -> ApprovalStatus:
-        """Check the current status of an approval request.
+        row = await approvals_repo.get(approval_id, db=self.db)
+        return ApprovalStatus(row["status"])
 
-        Args:
-            approval_id: The UUID of the approval item.
-
-        Returns:
-            Current ApprovalStatus (PENDING, APPROVED, or REJECTED).
-        """
-        result = await execute_supabase_query(
-            {
-                "table": "approval_queue",
-                "columns": ["status"],
-                "filters": [
-                    {"column": "id", "operator": "eq", "value": approval_id}
-                ],
-                "limit": 1,
-            }
-        )
-
-        records = result.get("records", [])
-        if not records:
-            logger.warning("Approval %s not found", approval_id)
-            return ApprovalStatus.PENDING
-
-        try:
-            return ApprovalStatus(records[0]["status"])
-        except (KeyError, ValueError):
-            return ApprovalStatus.PENDING
-
-    async def poll_approvals(self) -> list[dict[str, Any]]:
-        """Find all newly approved items in the approval_queue.
-
-        Returns:
-            List of approval records with status == APPROVED that have not
-            yet been processed (resolved_at is null).
-        """
-        result = await execute_supabase_query(
-            {
-                "table": "approval_queue",
-                "filters": [
-                    {
-                        "column": "status",
-                        "operator": "eq",
-                        "value": ApprovalStatus.APPROVED.value,
-                    },
-                    {
-                        "column": "decided_at",
-                        "operator": "is",
-                        "value": None,
-                    },
-                ],
-                "order_by": "created_at",
-                "limit": 50,
-            }
-        )
-
-        records = result.get("records", [])
-        if records:
-            logger.info("Polled %d newly approved items", len(records))
-        return records
-
-    async def resume_after_approval(self, approval_id: str) -> None:
-        """Resume orchestration after an approval is granted.
-
-        Marks the approval as resolved, then advances the bid through
-        the orchestrator.
-
-        Args:
-            approval_id: The UUID of the approved item.
-        """
-        # Mark as resolved
-        now = datetime.now(timezone.utc).isoformat()
-        await execute_supabase_update(
-            {
-                "table": "approval_queue",
-                "updates": {"decided_at": now},
-                "filters": [
-                    {"column": "id", "operator": "eq", "value": approval_id}
-                ],
-            }
-        )
-
-        # Fetch the approval record to get rfp_id
-        result = await execute_supabase_query(
-            {
-                "table": "approval_queue",
-                "columns": ["rfp_id", "checkpoint_type"],
-                "filters": [
-                    {"column": "id", "operator": "eq", "value": approval_id}
-                ],
-                "limit": 1,
-            }
-        )
-        records = result.get("records", [])
-        if not records:
-            logger.error(
-                "Cannot resume: approval %s not found", approval_id
+    async def apply_next_approved(self) -> dict[str, Any] | None:
+        """Apply at most one approved-but-unapplied approval. Returns a summary or None."""
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT * FROM approval_queue
+                 WHERE status = 'approved' AND applied_at IS NULL
+                 ORDER BY decided_at, id
+                 LIMIT 1
+                 FOR UPDATE SKIP LOCKED
+                """
             )
-            return
+            row = await cur.fetchone()
+            if row is None:
+                return None
 
-        bid_id = records[0]["rfp_id"]
-        checkpoint = records[0].get("checkpoint_type", "")
+            if not row["stage_from"] or not row["stage_to"]:
+                advanced, note = False, "approval has no stage binding; not applied"
+            else:
+                cur = await conn.execute(
+                    """
+                    UPDATE bid_state SET current_stage = %s, stage_entered_at = now()
+                     WHERE rfp_id = %s AND current_stage = %s
+                    """,
+                    (row["stage_to"], row["rfp_id"], row["stage_from"]),
+                )
+                if cur.rowcount == 1:
+                    advanced, note = True, f"advanced {row['stage_from']} -> {row['stage_to']}"
+                else:
+                    advanced = False
+                    note = f"stale: bid is not at '{row['stage_from']}'; nothing moved"
 
-        logger.info(
-            "Resuming bid %s after approval %s (checkpoint=%s)",
-            bid_id,
-            approval_id,
-            checkpoint,
-        )
-
-        # Advance the bid to its next stage
-        from govbid.orchestrator.engine import BidOrchestrator
-
-        orchestrator = BidOrchestrator()
-
-        # The bid is still at the pre-gate stage — we need to update it
-        # to the post-gate stage and then continue processing.
-        current_stage = await orchestrator._get_current_stage(bid_id)
-        if current_stage is None:
-            logger.error("Cannot determine current stage for bid %s", bid_id)
-            return
-
-        valid_next = orchestrator.get_valid_transitions(current_stage)
-        if valid_next:
-            await orchestrator._update_stage(bid_id, valid_next[0])
-            logger.info(
-                "Bid %s advanced to %s after approval",
-                bid_id,
-                valid_next[0].value,
+            await conn.execute(
+                "UPDATE approval_queue SET applied_at = now(), apply_note = %s WHERE id = %s",
+                (note, row["id"]),
             )
+        logger.info("approval %s applied: %s", row["id"], note)
+        return {"approval_id": str(row["id"]), "rfp_id": str(row["rfp_id"]),
+                "advanced": advanced, "note": note}
+
+    async def apply_all_approved(self, limit: int = 100) -> int:
+        n = 0
+        while n < limit and await self.apply_next_approved() is not None:
+            n += 1
+        return n

@@ -18,8 +18,8 @@ from govbid.tools import (
     EMBED_TOOLS,
     PDF_EXECUTORS,
     PDF_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,8 @@ class DecomposerAgent(BaseAgent):
     """Decomposes an RFP into structured, categorised requirements."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS + PDF_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS, **PDF_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS + PDF_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS, **PDF_EXECUTORS}
         super().__init__(name="decomposer", tools=tools, executor_map=executors)
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:

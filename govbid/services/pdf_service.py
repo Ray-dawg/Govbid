@@ -6,7 +6,7 @@ for Canadian government procurement documents. Called directly as Python imports
 by tool executor functions (no HTTP).
 
 Dependencies:
-    - pymupdf (fitz): PDF text extraction and metadata
+    - pymupdf: PDF text extraction and metadata
     - pdfplumber: Table extraction from PDFs
     - pydantic: Data validation and serialization
 """
@@ -18,7 +18,7 @@ import logging
 import re
 from typing import Optional
 
-import fitz  # pymupdf
+import pymupdf
 import pdfplumber
 from pydantic import BaseModel, Field
 
@@ -147,7 +147,7 @@ def _clean_text(raw: str) -> str:
 
 
 def extract_text(pdf_content: bytes) -> PdfExtractResult:
-    """Extract text from a PDF document using pymupdf (fitz).
+    """Extract text from a PDF document using pymupdf.
 
     Processes each page, detects section headers, handles multi-column layouts
     by using pymupdf's text-block sorting, and extracts document metadata.
@@ -165,7 +165,7 @@ def extract_text(pdf_content: bytes) -> PdfExtractResult:
     logger.info("Starting PDF text extraction (%d bytes)", len(pdf_content))
 
     try:
-        doc = fitz.open(stream=pdf_content, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_content, filetype="pdf")
     except Exception as exc:
         logger.error("Failed to open PDF: %s", exc)
         raise ValueError(f"Unable to open PDF document: {exc}") from exc

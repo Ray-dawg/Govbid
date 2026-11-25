@@ -1,4 +1,4 @@
-"""GovBid AI orchestrator — pipeline state machine, HITL, and scheduling."""
+"""GovBid orchestrator: pipeline state machine, HITL gates, and scheduling."""
 
 from govbid.orchestrator.engine import BidOrchestrator
 from govbid.orchestrator.hitl import HITLManager

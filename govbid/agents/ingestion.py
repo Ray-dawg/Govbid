@@ -17,8 +17,8 @@ from govbid.tools import (
     EMBED_TOOLS,
     PDF_EXECUTORS,
     PDF_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,8 +28,8 @@ class IngestionAgent(BaseAgent):
     """Ingests RFP documents by extracting, embedding, and storing content."""
 
     def __init__(self) -> None:
-        tools = PDF_TOOLS + EMBED_TOOLS + SUPABASE_TOOLS
-        executors = {**PDF_EXECUTORS, **EMBED_EXECUTORS, **SUPABASE_EXECUTORS}
+        tools = PDF_TOOLS + EMBED_TOOLS + DB_TOOLS
+        executors = {**PDF_EXECUTORS, **EMBED_EXECUTORS, **DB_EXECUTORS}
         super().__init__(name="ingestion", tools=tools, executor_map=executors)
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:

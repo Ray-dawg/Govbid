@@ -18,8 +18,8 @@ from govbid.tools import (
     EMBED_TOOLS,
     PRICING_EXECUTORS,
     PRICING_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,8 @@ class PricingAgent(BaseAgent):
     """Builds pricing models and competitive cost estimates for bids."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS + PRICING_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS, **PRICING_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS + PRICING_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS, **PRICING_EXECUTORS}
         super().__init__(name="pricing", tools=tools, executor_map=executors)
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:

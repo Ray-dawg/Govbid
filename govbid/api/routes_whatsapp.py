@@ -108,10 +108,13 @@ async def _handle_text(msg) -> str:
         SETTINGS_HELP,
         format_preferences,
         get_preferences,
+        load_preferences_from_db,
         parse_settings_command,
         save_preferences_to_db,
         update_preference,
     )
+
+    await load_preferences_from_db(msg.sender)
 
     # Check if this is a settings command
     parsed = parse_settings_command(msg.text)

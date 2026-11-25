@@ -15,8 +15,8 @@ from govbid.agents.base import BaseAgent
 from govbid.tools import (
     EMBED_EXECUTORS,
     EMBED_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -26,8 +26,8 @@ class ArchitectureAgent(BaseAgent):
     """Designs the proposal structure given RFP requirements and eval criteria."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
         super().__init__(name="architecture", tools=tools, executor_map=executors)
 
     # ------------------------------------------------------------------

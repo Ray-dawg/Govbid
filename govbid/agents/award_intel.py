@@ -16,8 +16,8 @@ from govbid.agents.base import BaseAgent
 from govbid.tools import (
     EMBED_EXECUTORS,
     EMBED_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,8 +27,8 @@ class AwardIntelAgent(BaseAgent):
     """Gathers competitive intelligence from historical award data."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
         super().__init__(name="award_intel", tools=tools, executor_map=executors)
 
     def _build_input(self, rfp_id: str, context: dict[str, Any]) -> str:

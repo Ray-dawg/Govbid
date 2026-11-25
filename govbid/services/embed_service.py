@@ -2,21 +2,26 @@
 Embedding service for GovBid AI.
 
 Handles all embedding operations including generation, batch processing,
-and similarity search against pgvector-enabled Supabase tables.
+and similarity search against pgvector columns in PostgreSQL.
 Called directly as Python imports by tool executor functions (no HTTP).
+
+Fail closed: a missing key, an unknown provider, or a vector whose width differs from the
+database column (``EMBEDDING_DIMENSIONS``) raises; nothing is stored or searched with a
+mismatched vector.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
-from supabase import Client, create_client
+
+from govbid.config import EMBEDDING_DIMENSIONS, get_settings
+from govbid.db import get_db, vec_literal
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +29,13 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ---------------------------------------------------------------------------
 
-EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "openai")
-EMBEDDING_MODEL: str = os.getenv(
-    "EMBEDDING_MODEL",
-    "text-embedding-3-small" if os.getenv("EMBEDDING_PROVIDER", "openai") == "openai" else "voyage-3",
-)
+def _provider() -> str:
+    return get_settings().EMBEDDING_PROVIDER
+
+
+def _model() -> str:
+    return get_settings().EMBEDDING_MODEL
+
 
 # Dimension lookup per known model
 _MODEL_DIMENSIONS: dict[str, int] = {
@@ -66,41 +73,6 @@ class SearchResult(BaseModel):
     content: str
     score: float
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-# ---------------------------------------------------------------------------
-# Supabase client (lazy singleton)
-# ---------------------------------------------------------------------------
-
-_supabase_client: Client | None = None
-
-
-def _get_supabase_client() -> Client:
-    """Lazily create and return a Supabase client singleton.
-
-    Uses SUPABASE_URL and SUPABASE_SERVICE_KEY environment variables.
-
-    Returns:
-        A configured Supabase client instance.
-
-    Raises:
-        ValueError: If required environment variables are missing.
-    """
-    global _supabase_client
-    if _supabase_client is not None:
-        return _supabase_client
-
-    url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_KEY")
-
-    if not url or not key:
-        raise ValueError(
-            "SUPABASE_URL and SUPABASE_SERVICE_KEY environment variables must be set."
-        )
-
-    _supabase_client = create_client(url, key)
-    logger.info("Supabase client initialized for %s", url)
-    return _supabase_client
 
 
 # ---------------------------------------------------------------------------
@@ -161,9 +133,9 @@ async def _embed_openai(texts: list[str], model: str) -> list[EmbeddingResult]:
     """
     import openai
 
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = get_settings().OPENAI_API_KEY
     if not api_key:
-        raise ValueError("OPENAI_API_KEY environment variable must be set.")
+        raise ValueError("OPENAI_API_KEY is not set.")
 
     client = openai.AsyncOpenAI(api_key=api_key)
 
@@ -211,12 +183,9 @@ async def _embed_voyage(texts: list[str], model: str) -> list[EmbeddingResult]:
     Returns:
         List of EmbeddingResult objects in the same order as *texts*.
     """
-    voyage_api_key = os.getenv("VOYAGE_API_KEY", os.getenv("ANTHROPIC_API_KEY", ""))
+    voyage_api_key = get_settings().VOYAGE_API_KEY
     if not voyage_api_key:
-        raise ValueError(
-            "VOYAGE_API_KEY (or ANTHROPIC_API_KEY) environment variable must be set "
-            "when using the Anthropic/Voyage embedding provider."
-        )
+        raise ValueError("VOYAGE_API_KEY is not set.")
 
     # ------------------------------------------------------------------
     # Attempt 1: use the voyageai library
@@ -304,29 +273,22 @@ async def _embed_voyage(texts: list[str], model: str) -> list[EmbeddingResult]:
 
 
 async def _embed_texts(texts: list[str]) -> list[EmbeddingResult]:
-    """Route embedding to the configured provider.
-
-    Args:
-        texts: Texts to embed.
-
-    Returns:
-        List of EmbeddingResult objects.
-
-    Raises:
-        ValueError: If the configured provider is unknown.
-    """
-    provider = EMBEDDING_PROVIDER.lower()
-    model = EMBEDDING_MODEL
-
+    """Route embedding to the configured provider and validate vector width."""
+    provider = _provider().lower()
+    model = _model()
     if provider == "openai":
-        return await _embed_openai(texts, model)
-    elif provider in ("anthropic", "voyage", "voyageai"):
-        return await _embed_voyage(texts, model)
+        results = await _embed_openai(texts, model)
+    elif provider == "voyage":
+        results = await _embed_voyage(texts, model)
     else:
-        raise ValueError(
-            f"Unknown EMBEDDING_PROVIDER '{provider}'. "
-            "Supported values: 'openai', 'anthropic', 'voyage'."
-        )
+        raise ValueError(f"Unknown EMBEDDING_PROVIDER '{provider}'. Supported: 'openai', 'voyage'.")
+    for r in results:
+        if len(r.vector) != EMBEDDING_DIMENSIONS:
+            raise ValueError(
+                f"Embedding model '{model}' returned {len(r.vector)} dimensions; the database "
+                f"column requires {EMBEDDING_DIMENSIONS}. Refusing to use it."
+            )
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -357,8 +319,8 @@ async def generate_embedding(text: str) -> EmbeddingResult:
 
     logger.info(
         "Generating embedding (provider=%s, model=%s, text_len=%d)",
-        EMBEDDING_PROVIDER,
-        EMBEDDING_MODEL,
+        _provider(),
+        _model(),
         len(text),
     )
     start = time.perf_counter()
@@ -395,8 +357,8 @@ async def batch_embed(
         "Batch embedding %d texts (batch_size=%d, provider=%s, model=%s)",
         len(texts),
         batch_size,
-        EMBEDDING_PROVIDER,
-        EMBEDDING_MODEL,
+        _provider(),
+        _model(),
     )
     start = time.perf_counter()
 
@@ -420,6 +382,17 @@ async def batch_embed(
     return all_vectors
 
 
+# Tables searchable by similarity: content expression, returned metadata columns.
+_SEARCH_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "rfps": ("COALESCE(raw_text, description, '')",
+             ("title", "solicitation_number", "department", "naics_code", "status")),
+    "awards": ("COALESCE(content, description, '')",
+               ("title", "vendor_name", "department", "naics_code", "award_value", "solicitation_number")),
+    "templates": ("content", ("title", "category", "verified")),
+    "rfp_chunks": ("content", ("rfp_id", "chunk_index", "section", "page_start", "page_end")),
+}
+
+
 async def similarity_search(
     query_text: str,
     table: str,
@@ -427,98 +400,57 @@ async def similarity_search(
     match_count: int = 10,
     filter_dict: dict[str, Any] | None = None,
 ) -> list[SearchResult]:
-    """Run a pgvector cosine similarity search against a Supabase table.
-
-    Generates an embedding for *query_text*, then calls a Supabase RPC function
-    named ``match_{table}`` (convention) to perform the vector search.  If the
-    RPC does not exist, falls back to a raw SQL query via the ``rpc`` method
-    with the generic ``match_documents`` function.
+    """Cosine-similarity search over a pgvector column. Raises on any failure.
 
     Args:
-        query_text: Natural-language query to embed and search for.
-        table: The Supabase table containing the embeddings.
-        match_column: Column name that stores the embedding vector.
-            Defaults to ``"embedding"``.
-        match_count: Maximum number of results to return. Defaults to 10.
-        filter_dict: Optional key-value filters applied to the query (e.g.
-            ``{"status": "active"}``).
-
-    Returns:
-        A list of ``SearchResult`` objects ranked by descending similarity
-        score.
-
-    Raises:
-        ValueError: If *query_text* is empty or required env vars are missing.
+        query_text: Natural-language query to embed.
+        table: One of ``rfps``, ``awards``, ``templates``, ``rfp_chunks``.
+        match_column: Must be ``embedding``.
+        match_count: Maximum results (1-200).
+        filter_dict: Optional equality filters on the table's metadata columns.
     """
     if not query_text or not query_text.strip():
         raise ValueError("Cannot perform similarity search with empty query text.")
+    if table not in _SEARCH_TABLES:
+        raise ValueError(f"Similarity search is not supported on table '{table}'.")
+    if match_column != "embedding":
+        raise ValueError("Only the 'embedding' column can be searched.")
+    content_expr, meta_cols = _SEARCH_TABLES[table]
+    match_count = max(1, min(int(match_count), 200))
 
-    logger.info(
-        "Similarity search: table=%s, match_column=%s, match_count=%d, filters=%s",
-        table,
-        match_column,
-        match_count,
-        filter_dict,
+    clauses = ["embedding IS NOT NULL"]
+    params: list[Any] = []
+    for key, value in (filter_dict or {}).items():
+        if key not in meta_cols:
+            raise ValueError(f"Cannot filter '{table}' on '{key}'.")
+        clauses.append(f'"{key}" = %s')
+        params.append(value)
+
+    vector = (await generate_embedding(query_text)).vector
+    lit = vec_literal(vector)
+    cols = ", ".join(f'"{c}"' for c in meta_cols)
+    sql = (
+        f"SELECT id, {content_expr} AS content, {cols}, "
+        f"1 - (embedding <=> %s::vector) AS similarity "
+        f'FROM "{table}" WHERE {" AND ".join(clauses)} '
+        f"ORDER BY embedding <=> %s::vector LIMIT %s"
     )
-
-    # 1. Generate query embedding
-    embedding_result = await generate_embedding(query_text)
-    query_vector = embedding_result.vector
-
-    # 2. Call Supabase RPC for pgvector similarity search
-    client = _get_supabase_client()
-
-    rpc_function = f"match_{table}"
-    rpc_params: dict[str, Any] = {
-        "query_embedding": query_vector,
-        "match_count": match_count,
-    }
-    if filter_dict:
-        rpc_params["filter"] = filter_dict
-
-    logger.info("Calling Supabase RPC: %s", rpc_function)
     start = time.perf_counter()
-
-    try:
-        response = client.rpc(rpc_function, rpc_params).execute()
-    except Exception as exc:
-        # Fall back to the generic match_documents RPC if the table-specific
-        # one does not exist.
-        logger.warning(
-            "RPC %s failed (%s). Falling back to match_documents.", rpc_function, exc
-        )
-        rpc_params["table_name"] = table
-        rpc_params["match_column"] = match_column
-        response = client.rpc("match_documents", rpc_params).execute()
-
-    elapsed = time.perf_counter() - start
-    logger.info("Supabase RPC completed in %.3fs", elapsed)
-
-    # 3. Parse results
-    rows = response.data if response.data else []
-    results: list[SearchResult] = []
-    for row in rows:
-        # Build metadata from all columns except the ones we explicitly map.
-        metadata = {
-            k: v
-            for k, v in row.items()
-            if k not in ("id", "content", "similarity", match_column)
-        }
-        results.append(
-            SearchResult(
-                id=str(row.get("id", "")),
-                content=str(row.get("content", "")),
-                score=float(row.get("similarity", 0.0)),
-                metadata=metadata,
-            )
-        )
-
-    # Sort descending by score (should already be sorted by the RPC, but be safe).
-    results.sort(key=lambda r: r.score, reverse=True)
-
+    rows = await get_db().fetch_all(sql, [lit, *params, lit, match_count])
     logger.info(
-        "Similarity search returned %d results (top score=%.4f)",
-        len(results),
-        results[0].score if results else 0.0,
+        "Similarity search on %s returned %d rows in %.3fs",
+        table, len(rows), time.perf_counter() - start,
     )
+
+    results = [
+        SearchResult(
+            id=str(r["id"]),
+            content=str(r["content"] or ""),
+            score=float(r["similarity"]),
+            metadata={k: (str(v) if k == "rfp_id" else v) for k, v in r.items()
+                      if k not in ("id", "content", "similarity")},
+        )
+        for r in rows
+    ]
+    results.sort(key=lambda r: r.score, reverse=True)
     return results

@@ -6,75 +6,45 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from govbid.repo import approvals as approvals_repo
+from govbid.repo.errors import Conflict, NotFound
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-class ApprovalAction(BaseModel):
-    resolved_by: Optional[str] = None
+class ApprovalDecision(BaseModel):
+    decided_by: Optional[str] = Field(default=None, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=5000)
 
 
 @router.get("/approvals")
 async def list_approvals():
-    """List pending approvals from approval_queue."""
-    from govbid.tools.supabase_tools import execute_supabase_query
+    """Pending approvals, oldest first."""
+    rows = await approvals_repo.list_pending()
+    return {"approvals": rows, "count": len(rows)}
 
-    result = await execute_supabase_query({
-        "table": "approval_queue",
-        "filters": [{"column": "status", "operator": "eq", "value": "pending"}],
-        "order_by": "created_at",
-    })
-    records = result.get("records", [])
-    return {"approvals": records, "count": len(records)}
+
+async def _decide(approval_id: str, status: str, body: ApprovalDecision | None):
+    body = body or ApprovalDecision()
+    try:
+        row = await approvals_repo.decide(
+            approval_id, status=status, decided_by=body.decided_by, notes=body.notes
+        )
+    except NotFound:
+        raise HTTPException(status_code=404, detail="Approval item not found") from None
+    except Conflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"id": str(row["id"]), "status": row["status"]}
 
 
 @router.post("/approvals/{approval_id}/approve")
-async def approve_item(approval_id: str, body: ApprovalAction | None = None):
-    """Approve a pending approval item."""
-    from govbid.tools.supabase_tools import execute_supabase_query, execute_supabase_update
-
-    check = await execute_supabase_query({
-        "table": "approval_queue",
-        "filters": [{"column": "id", "operator": "eq", "value": approval_id}],
-        "limit": 1,
-    })
-    if not check.get("records"):
-        raise HTTPException(status_code=404, detail="Approval item not found")
-
-    updates: dict = {"status": "approved"}
-    if body and body.resolved_by:
-        updates["resolved_by"] = body.resolved_by
-
-    await execute_supabase_update({
-        "table": "approval_queue",
-        "updates": updates,
-        "filters": [{"column": "id", "operator": "eq", "value": approval_id}],
-    })
-    return {"id": approval_id, "status": "approved"}
+async def approve_item(approval_id: str, body: ApprovalDecision | None = None):
+    return await _decide(approval_id, "approved", body)
 
 
 @router.post("/approvals/{approval_id}/reject")
-async def reject_item(approval_id: str, body: ApprovalAction | None = None):
-    """Reject a pending approval item."""
-    from govbid.tools.supabase_tools import execute_supabase_query, execute_supabase_update
-
-    check = await execute_supabase_query({
-        "table": "approval_queue",
-        "filters": [{"column": "id", "operator": "eq", "value": approval_id}],
-        "limit": 1,
-    })
-    if not check.get("records"):
-        raise HTTPException(status_code=404, detail="Approval item not found")
-
-    updates: dict = {"status": "rejected"}
-    if body and body.resolved_by:
-        updates["resolved_by"] = body.resolved_by
-
-    await execute_supabase_update({
-        "table": "approval_queue",
-        "updates": updates,
-        "filters": [{"column": "id", "operator": "eq", "value": approval_id}],
-    })
-    return {"id": approval_id, "status": "rejected"}
+async def reject_item(approval_id: str, body: ApprovalDecision | None = None):
+    return await _decide(approval_id, "rejected", body)

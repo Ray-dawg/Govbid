@@ -6,7 +6,7 @@ to match the ``awards`` table schema, cleans values, validates required fields,
 and de-duplicates on (solicitation_number + vendor_name).
 
 Usage:
-    from data_pipeline.normalizers.award_norm import normalize_awards
+    from govbid.pipeline.normalizers.award_norm import normalize_awards
 
     valid, rejected, stats = normalize_awards(raw_records)
 """
@@ -204,6 +204,9 @@ def _normalise_vendor(name: str | None) -> str | None:
     return cleaned.lower()
 
 
+_CURRENCY_NOISE = re.compile(r"\b(?:CAD|USD|CDN)\b|CA\$|US\$|\$", re.IGNORECASE)
+
+
 def _clean_currency(value: Any) -> float | None:
     """Parse a currency value to a float.
 
@@ -216,11 +219,10 @@ def _clean_currency(value: Any) -> float | None:
         return float(value)
     if not isinstance(value, str):
         return None
-    s = value.strip()
-    # Remove currency prefixes / codes
-    s = re.sub(r"^(CAD|USD|CA\$|\$)\s*", "", s, flags=re.IGNORECASE)
-    # Remove thousands separators
-    s = s.replace(",", "").replace(" ", "")
+    # Remove currency codes/symbols wherever they appear ("$1,234.50 CAD", "CAD 500", "CA$5")
+    s = _CURRENCY_NOISE.sub("", value.strip())
+    # Remove thousands separators (incl. non-breaking spaces)
+    s = s.replace(",", "").replace(" ", "").replace(" ", "")
     try:
         return float(s)
     except ValueError:

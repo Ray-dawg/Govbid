@@ -1,327 +1,202 @@
 """
-State machine orchestrator for the GovBid AI bid pipeline.
+State machine for the GovBid bid pipeline.
 
-Manages 7-stage bid lifecycle from discovery through submission,
-coordinating agents and enforcing HITL approval gates.
+Stages: discovered -> qualified -> decomposition -> drafting -> review -> ready -> submitted.
+
+Rules enforced here (and by the database):
+  * A stage change is a compare-and-set; it cannot skip a stage or act on a stale view.
+  * Gated transitions never advance on their own: they enqueue ONE approval (idempotent per
+    gate) and stop. Only an approval decision applied by ``HITLManager`` moves the stage.
+  * ``ready -> submitted`` has no transition at all until the submission adapters exist
+    (Phase 7). Reaching ``submitted`` is therefore impossible, not merely discouraged.
+  * Fail closed: a missing agent, an agent error, or any non-success agent status stops the
+    transition and is reported as an error.
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
-from govbid.models.enums import AgentStatus, ApprovalStatus, PipelineStage
+from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import AgentResult
-from govbid.tools.supabase_tools import (
-    execute_supabase_query,
-    execute_supabase_update,
-)
+from govbid.orchestrator.gates import GATES, Gate
+from govbid.repo import bids as bids_repo
+from govbid.repo.errors import NotFound
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Transition table
-# ---------------------------------------------------------------------------
 
-# Maps current stage -> (next_stage, agent_names, requires_hitl)
-_TRANSITIONS: dict[PipelineStage, tuple[PipelineStage, list[str], bool]] = {
-    PipelineStage.DISCOVERED: (
-        PipelineStage.QUALIFIED,
-        ["QualificationAgent"],
-        True,
+@dataclass(frozen=True)
+class Transition:
+    next_stage: PipelineStage
+    agents: tuple[str, ...]
+    gate: Gate | None
+
+
+_TRANSITIONS: dict[PipelineStage, Transition] = {
+    PipelineStage.DISCOVERED: Transition(
+        PipelineStage.QUALIFIED, ("QualificationAgent",), GATES[PipelineStage.DISCOVERED]
     ),
-    PipelineStage.QUALIFIED: (
-        PipelineStage.DECOMPOSITION,
-        ["DecomposerAgent"],
-        False,
+    PipelineStage.QUALIFIED: Transition(PipelineStage.DECOMPOSITION, ("DecomposerAgent",), None),
+    PipelineStage.DECOMPOSITION: Transition(
+        PipelineStage.DRAFTING, ("PricingAgent", "ArchitectureAgent", "WriterAgent"), None
     ),
-    PipelineStage.DECOMPOSITION: (
-        PipelineStage.DRAFTING,
-        ["PricingAgent", "ArchitectureAgent", "WriterAgent"],
-        False,
+    PipelineStage.DRAFTING: Transition(
+        PipelineStage.REVIEW, ("ComplianceAgent",), GATES[PipelineStage.DRAFTING]
     ),
-    PipelineStage.DRAFTING: (
-        PipelineStage.REVIEW,
-        ["ComplianceAgent"],
-        True,
-    ),
-    PipelineStage.REVIEW: (
-        PipelineStage.READY,
-        [],
-        True,  # final sign-off
-    ),
-    PipelineStage.READY: (
-        PipelineStage.SUBMITTED,
-        [],
-        False,
-    ),
+    PipelineStage.REVIEW: Transition(PipelineStage.READY, (), GATES[PipelineStage.REVIEW]),
 }
 
-# Entry transition: new RFP -> discovered
-_ENTRY_AGENTS = ["IngestionAgent"]
+_AGENT_MODULES: dict[str, str] = {
+    "IngestionAgent": "govbid.agents.ingestion",
+    "AwardIntelAgent": "govbid.agents.award_intel",
+    "QualificationAgent": "govbid.agents.qualification",
+    "DecomposerAgent": "govbid.agents.decomposer",
+    "PricingAgent": "govbid.agents.pricing",
+    "ArchitectureAgent": "govbid.agents.architecture",
+    "WriterAgent": "govbid.agents.writer",
+    "ComplianceAgent": "govbid.agents.compliance",
+    "CopilotAgent": "govbid.agents.copilot",
+}
+
+_OK = (AgentStatus.SUCCESS, AgentStatus.AWAITING_APPROVAL)
 
 
-def _lazy_import_agent(agent_name: str) -> Any:
-    """Lazily import an agent class by name from govbid.agents.
+def _error(rfp_id: str, name: str, message: str) -> AgentResult:
+    return AgentResult(
+        agent_name=name, rfp_id=str(rfp_id), status=AgentStatus.ERROR, errors=[message]
+    )
 
-    Returns the class, or None if the module/class doesn't exist yet.
-    """
-    import importlib
 
-    module_name_map: dict[str, str] = {
-        "IngestionAgent": "govbid.agents.ingestion",
-        "AwardIntelAgent": "govbid.agents.award_intel",
-        "QualificationAgent": "govbid.agents.qualification",
-        "DecomposerAgent": "govbid.agents.decomposer",
-        "PricingAgent": "govbid.agents.pricing",
-        "ArchitectureAgent": "govbid.agents.architecture",
-        "WriterAgent": "govbid.agents.writer",
-        "ComplianceAgent": "govbid.agents.compliance",
-        "CopilotAgent": "govbid.agents.copilot",
-    }
-
-    module_path = module_name_map.get(agent_name)
+def _load_agent_class(agent_name: str) -> Any | None:
+    module_path = _AGENT_MODULES.get(agent_name)
     if module_path is None:
-        logger.warning("No module mapping for agent: %s", agent_name)
         return None
-
     try:
-        module = importlib.import_module(module_path)
-        return getattr(module, agent_name, None)
-    except (ImportError, ModuleNotFoundError):
-        logger.warning(
-            "Agent module %s not yet available — returning stub for %s",
-            module_path,
-            agent_name,
-        )
+        return getattr(importlib.import_module(module_path), agent_name, None)
+    except ImportError:
+        logger.exception("could not import agent %s", agent_name)
         return None
 
 
 class BidOrchestrator:
-    """Orchestrates bids through the 7-stage pipeline.
-
-    Lazily instantiates agent classes and coordinates transitions,
-    including HITL approval gates where required.
-    """
+    """Runs the agents for one stage transition and either gates or advances."""
 
     def __init__(self) -> None:
         self._agent_cache: dict[str, Any] = {}
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ public
 
-    async def process_bid(
-        self, rfp_id: str, stage: PipelineStage
-    ) -> AgentResult:
-        """Run the appropriate agent(s) for a given stage transition.
-
-        Args:
-            rfp_id: The RFP / bid identifier.
-            stage: The *current* stage to process out of.
-
-        Returns:
-            Aggregated AgentResult from the agent(s) that ran.
-        """
-        if stage not in _TRANSITIONS:
-            return AgentResult(
-                agent_name="orchestrator",
-                rfp_id=rfp_id,
-                status=AgentStatus.ERROR,
-                errors=[f"No transition defined from stage '{stage.value}'"],
+    async def process_bid(self, rfp_id: str, stage: PipelineStage) -> AgentResult:
+        transition = _TRANSITIONS.get(stage)
+        if transition is None:
+            return _error(
+                rfp_id,
+                "orchestrator",
+                f"No transition is defined from stage '{stage.value}'.",
             )
 
-        next_stage, agent_names, requires_hitl = _TRANSITIONS[stage]
-
-        # Special case: drafting pipeline runs agents in sequence
-        if stage == PipelineStage.DECOMPOSITION:
-            result = await self._run_drafting_pipeline(rfp_id)
-        elif agent_names:
-            result = await self._run_agents(rfp_id, agent_names)
+        if transition.agents:
+            result = await self._run_agents(rfp_id, list(transition.agents))
         else:
-            # No agents to run (e.g., review -> ready is pure approval)
             result = AgentResult(
                 agent_name="orchestrator",
-                rfp_id=rfp_id,
+                rfp_id=str(rfp_id),
                 status=AgentStatus.SUCCESS,
-                summary=f"No agents required for {stage.value} -> {next_stage.value}",
+                summary=f"No agents required for {stage.value} -> {transition.next_stage.value}",
             )
 
-        if result.status == AgentStatus.ERROR:
+        if result.status not in _OK:
+            if result.status != AgentStatus.ERROR:
+                result.errors.append(f"agent finished with non-success status '{result.status}'")
+                result.status = AgentStatus.ERROR
             return result
 
-        # If HITL gate, request approval instead of advancing
-        if requires_hitl:
+        if transition.gate is not None:
             from govbid.orchestrator.hitl import HITLManager
 
-            hitl = HITLManager()
-            approval_id = await hitl.request_approval(
+            gate = transition.gate
+            approval_id = await HITLManager().request_approval(
                 rfp_id=rfp_id,
-                checkpoint_type=f"{stage.value}_to_{next_stage.value}",
+                checkpoint_type=gate.checkpoint_type,
                 agent_name=result.agent_name,
                 data=result.data,
+                stage_from=gate.stage_from,
+                stage_to=gate.stage_to,
             )
             result.status = AgentStatus.AWAITING_APPROVAL
             result.data["approval_id"] = approval_id
             result.summary = (
-                f"Awaiting HITL approval ({approval_id}) to advance "
-                f"from {stage.value} to {next_stage.value}"
+                f"Awaiting approval {approval_id} ({gate.checkpoint_type}) to advance from "
+                f"{stage.value} to {transition.next_stage.value}"
             )
             return result
 
-        # No gate — advance directly
-        await self._update_stage(rfp_id, next_stage)
-        result.summary = f"Advanced bid to {next_stage.value}"
+        moved = await bids_repo.move_stage(rfp_id, expected_from=stage, to=transition.next_stage)
+        if not moved:
+            return _error(
+                rfp_id,
+                "orchestrator",
+                f"Bid is no longer at stage '{stage.value}'; refusing to advance a stale view.",
+            )
+        result.summary = f"Advanced bid to {transition.next_stage.value}"
         return result
 
     async def advance_bid(self, rfp_id: str) -> AgentResult:
-        """Determine the current stage and advance to the next one.
-
-        Fetches current stage from Supabase, then delegates to process_bid.
-
-        Args:
-            rfp_id: The RFP / bid identifier.
-
-        Returns:
-            AgentResult from the transition.
-        """
-        current_stage = await self._get_current_stage(rfp_id)
-        if current_stage is None:
-            return AgentResult(
-                agent_name="orchestrator",
-                rfp_id=rfp_id,
-                status=AgentStatus.ERROR,
-                errors=[f"Could not determine current stage for rfp_id={rfp_id}"],
-            )
-
-        return await self.process_bid(rfp_id, current_stage)
-
-    def get_valid_transitions(
-        self, stage: PipelineStage
-    ) -> list[PipelineStage]:
-        """Return valid next stages from the given stage.
-
-        Args:
-            stage: The current pipeline stage.
-
-        Returns:
-            List of reachable next stages (0 or 1 element in this linear pipeline).
-        """
-        if stage in _TRANSITIONS:
-            return [_TRANSITIONS[stage][0]]
-        return []
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    async def _get_current_stage(self, rfp_id: str) -> PipelineStage | None:
-        """Fetch the current stage for an RFP from Supabase."""
-        result = await execute_supabase_query(
-            {
-                "table": "bid_state",
-                "columns": ["current_stage"],
-                "filters": [
-                    {"column": "rfp_id", "operator": "eq", "value": rfp_id}
-                ],
-                "limit": 1,
-            }
-        )
-        records = result.get("records", [])
-        if not records:
-            return None
         try:
-            return PipelineStage(records[0]["current_stage"])
-        except (KeyError, ValueError):
-            return None
+            stage = await bids_repo.get_stage(rfp_id)
+        except NotFound:
+            stage = None
+        if stage is None:
+            return _error(
+                rfp_id, "orchestrator", f"Could not determine current stage for bid {rfp_id}."
+            )
+        return await self.process_bid(rfp_id, stage)
 
-    async def _update_stage(
-        self, rfp_id: str, new_stage: PipelineStage
-    ) -> None:
-        """Update the bid's stage in Supabase."""
-        await execute_supabase_update(
-            {
-                "table": "bid_state",
-                "updates": {"current_stage": new_stage.value},
-                "filters": [
-                    {"column": "rfp_id", "operator": "eq", "value": rfp_id}
-                ],
-            }
-        )
-        logger.info("Bid %s advanced to stage %s", rfp_id, new_stage.value)
+    @staticmethod
+    def get_valid_transitions(stage: PipelineStage) -> list[PipelineStage]:
+        t = _TRANSITIONS.get(stage)
+        return [t.next_stage] if t else []
 
-    async def _run_agents(
-        self, rfp_id: str, agent_names: list[str]
-    ) -> AgentResult:
-        """Run one or more agents sequentially and return an aggregated result."""
+    # ---------------------------------------------------------------- internal
+
+    async def _run_agents(self, rfp_id: str, agent_names: list[str]) -> AgentResult:
         combined = AgentResult(
-            agent_name=",".join(agent_names),
-            rfp_id=rfp_id,
-            status=AgentStatus.SUCCESS,
+            agent_name=",".join(agent_names), rfp_id=str(rfp_id), status=AgentStatus.SUCCESS
         )
-        all_data: dict[str, Any] = {}
+        data: dict[str, Any] = {}
         summaries: list[str] = []
-
         for name in agent_names:
             result = await self._run_single_agent(rfp_id, name)
-            all_data[name] = result.data
+            data[name] = result.data
             summaries.append(f"{name}: {result.summary}")
             combined.tokens_used += result.tokens_used
             combined.duration_seconds += result.duration_seconds
-
-            if result.status == AgentStatus.ERROR:
+            if result.status not in _OK:
                 combined.status = AgentStatus.ERROR
-                combined.errors.extend(result.errors)
+                combined.errors.extend(result.errors or [f"{name} returned status {result.status}"])
                 break
-
-        combined.data = all_data
+        combined.data = data
         combined.summary = "; ".join(summaries)
         return combined
 
-    async def _run_single_agent(
-        self, rfp_id: str, agent_name: str
-    ) -> AgentResult:
-        """Instantiate and run a single agent."""
+    async def _run_single_agent(self, rfp_id: str, agent_name: str) -> AgentResult:
         start = time.monotonic()
-        agent_cls = self._get_agent(agent_name)
-
+        if agent_name not in self._agent_cache:
+            self._agent_cache[agent_name] = _load_agent_class(agent_name)
+        agent_cls = self._agent_cache[agent_name]
         if agent_cls is None:
-            # Agent module not available yet — return a stub result
-            return AgentResult(
-                agent_name=agent_name,
-                rfp_id=rfp_id,
-                status=AgentStatus.SUCCESS,
-                summary=f"{agent_name} not yet implemented — stub pass-through",
-                duration_seconds=time.monotonic() - start,
-            )
-
+            # Fail closed: a missing agent is an error, never a silent pass-through.
+            return _error(rfp_id, agent_name, f"Agent {agent_name} is not available.")
         try:
             agent = agent_cls()
-            result: AgentResult = await agent.run(rfp_id, context={})
+            result: AgentResult = await agent.run(str(rfp_id), context={})
             result.duration_seconds = time.monotonic() - start
             return result
         except Exception as exc:
             logger.exception("Agent %s failed for %s", agent_name, rfp_id)
-            return AgentResult(
-                agent_name=agent_name,
-                rfp_id=rfp_id,
-                status=AgentStatus.ERROR,
-                errors=[str(exc)],
-                duration_seconds=time.monotonic() - start,
-            )
-
-    async def _run_drafting_pipeline(self, rfp_id: str) -> AgentResult:
-        """Run PricingAgent, ArchitectureAgent, WriterAgent in sequence.
-
-        Each agent's output feeds context to the next. Returns an aggregated
-        result covering all three.
-        """
-        agent_names = ["PricingAgent", "ArchitectureAgent", "WriterAgent"]
-        return await self._run_agents(rfp_id, agent_names)
-
-    def _get_agent(self, agent_name: str) -> Any:
-        """Retrieve an agent class, using a cache to avoid repeated imports."""
-        if agent_name not in self._agent_cache:
-            self._agent_cache[agent_name] = _lazy_import_agent(agent_name)
-        return self._agent_cache[agent_name]
+            return _error(rfp_id, agent_name, f"{type(exc).__name__}: {exc}")

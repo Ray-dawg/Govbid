@@ -14,13 +14,13 @@ import time
 from typing import Any
 
 from govbid.agents.base import BaseAgent
-from govbid.models.enums import AgentStatus
+from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import ComplianceFinding, ComplianceResult
 from govbid.tools import (
     EMBED_EXECUTORS,
     EMBED_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,8 +30,8 @@ class ComplianceAgent(BaseAgent):
     """Validates compliance and gates on HITL approval when findings exist."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
         super().__init__(name="compliance", tools=tools, executor_map=executors)
 
     # ------------------------------------------------------------------
@@ -84,15 +84,17 @@ class ComplianceAgent(BaseAgent):
             tokens_used=base_result.tokens_used,
         )
 
-        # If there are findings, request human approval via the HITL manager
+        # If there are findings, request the gate's approval (idempotent per gate). Fail
+        # closed: if it cannot be recorded the run is an error.
         if requires_approval:
             try:
+                from govbid.orchestrator.gates import GATES
                 from govbid.orchestrator.hitl import HITLManager
 
-                hitl = HITLManager()
-                approval_id = await hitl.request_approval(
+                gate = GATES[PipelineStage.DRAFTING]
+                approval_id = await HITLManager().request_approval(
                     rfp_id=rfp_id,
-                    checkpoint_type="compliance_review",
+                    checkpoint_type=gate.checkpoint_type,
                     agent_name=self.name,
                     data={
                         "passed": passed,
@@ -100,16 +102,13 @@ class ComplianceAgent(BaseAgent):
                         "mandatory_total": mandatory_total,
                         "findings": [f.model_dump() for f in findings],
                     },
+                    stage_from=gate.stage_from,
+                    stage_to=gate.stage_to,
                 )
-                logger.info(
-                    "[compliance] HITL approval requested: %s for rfp_id=%s",
-                    approval_id,
-                    rfp_id,
-                )
-            except Exception:
-                logger.exception(
-                    "[compliance] Failed to request HITL approval for rfp_id=%s",
-                    rfp_id,
-                )
+                logger.info("[compliance] approval %s for rfp_id=%s", approval_id, rfp_id)
+            except Exception as exc:
+                logger.exception("[compliance] could not record approval for rfp_id=%s", rfp_id)
+                result.status = AgentStatus.ERROR
+                result.errors.append(f"could not record approval: {exc}")
 
         return result

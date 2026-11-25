@@ -1,43 +1,36 @@
+# Runtime dependencies. Dev/test tooling lives in requirements-dev.txt.
+
 # Core
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
 pydantic>=2.10.0
 pydantic-settings>=2.7.0
+python-multipart>=0.0.17
+
+# Database (direct Postgres; no REST layer)
+psycopg[binary,pool]>=3.2
 
 # AI / LLM
 anthropic>=0.42.0
 openai>=1.60.0
 
-# PDF Processing
+# Document processing
 pymupdf>=1.25.0
 pdfplumber>=0.11.0
 python-docx>=1.1.0
+openpyxl>=3.1.0
 
-# Data / Math
+# Data / math
 pandas>=2.2.0
 numpy>=2.1.0
 scipy>=1.14.0
-openpyxl>=3.1.0
 
-# Supabase
-supabase>=2.11.0
-
-# Web Scraping
+# HTTP / scraping
 aiohttp>=3.11.0
 beautifulsoup4>=4.12.0
 
 # Scheduling
 apscheduler>=3.10.0
 
-# Auth / Security
+# Security
 slowapi>=0.1.9
-python-multipart>=0.0.17
-
-# Testing
-pytest>=8.3.0
-pytest-asyncio>=0.24.0
-pytest-cov>=6.0.0
-httpx>=0.28.0
-
-# Dev
-ruff>=0.8.0

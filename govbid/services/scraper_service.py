@@ -1,12 +1,12 @@
 """
 Scraper service for GovBid AI.
 
-Wraps the data-pipeline scrapers (CanadaBuys, PSPC) and normalizer for use
+Wraps the pipeline scrapers (CanadaBuys, PSPC) and normalizer for use
 by agents.  Provides an end-to-end ingest pipeline (scrape -> normalize ->
 store) and a query interface for the ``awards`` table.
 
 All functions are async with graceful error handling and fallback logic
-when the data-pipeline package is unavailable.
+when the pipeline package is unavailable.
 
 Called directly as Python imports by tool executor functions (no HTTP).
 """
@@ -15,39 +15,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
+import hashlib
 import re
 from datetime import datetime, timezone
 from typing import Any
+
+from govbid.db import Jsonb, get_db
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Lazy Supabase singleton (mirrors pattern from supabase_tools.py)
 # ---------------------------------------------------------------------------
-
-_supabase_client: Any | None = None
-
-
-def _get_supabase() -> Any:
-    """Return a lazily-initialised Supabase client using env vars."""
-    global _supabase_client
-    if _supabase_client is None:
-        from supabase import create_client
-
-        url = os.environ.get("SUPABASE_URL")
-        key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get(
-            "SUPABASE_ANON_KEY"
-        )
-        if not url or not key:
-            raise EnvironmentError(
-                "SUPABASE_URL and SUPABASE_SERVICE_KEY (or SUPABASE_ANON_KEY) "
-                "must be set in environment variables."
-            )
-        _supabase_client = create_client(url, key)
-        logger.info("Supabase client initialised for %s", url)
-    return _supabase_client
-
 
 # ---------------------------------------------------------------------------
 # Helper: ISO timestamp
@@ -71,8 +50,8 @@ async def scrape_canadabuys(
 ) -> dict[str, Any]:
     """Scrape award notices from CanadaBuys (canadabuys.canada.ca).
 
-    Attempts to delegate to the ``data_pipeline.scrapers.canadabuys``
-    module.  If that import fails (e.g. data-pipeline is not on the
+    Attempts to delegate to the ``govbid.pipeline.scrapers.canadabuys``
+    module.  If that import fails (e.g. pipeline is not on the
     Python path), falls back to a basic aiohttp scraper.
 
     Args:
@@ -93,9 +72,9 @@ async def scrape_canadabuys(
     )
 
     try:
-        # --- Primary path: delegate to data-pipeline scraper ---------------
+        # --- Primary path: delegate to pipeline scraper ---------------
         try:
-            from data_pipeline.scrapers.canadabuys import run_scraper
+            from govbid.pipeline.scrapers.canadabuys import run_scraper
 
             records = await run_scraper(
                 max_pages=max_pages,
@@ -103,7 +82,7 @@ async def scrape_canadabuys(
                 naics_code=naics_code,
             )
             logger.info(
-                "CanadaBuys data-pipeline scraper returned %d records",
+                "CanadaBuys pipeline scraper returned %d records",
                 len(records),
             )
             return {
@@ -114,7 +93,7 @@ async def scrape_canadabuys(
 
         except ImportError:
             logger.warning(
-                "data_pipeline.scrapers.canadabuys not available — "
+                "govbid.pipeline.scrapers.canadabuys not available — "
                 "falling back to built-in aiohttp scraper"
             )
 
@@ -229,7 +208,7 @@ async def scrape_pspc_awards(
 ) -> dict[str, Any]:
     """Scrape contract awards from PSPC Proactive Disclosure.
 
-    Attempts to delegate to the ``data_pipeline.scrapers.pspc_scraper``
+    Attempts to delegate to the ``govbid.pipeline.scrapers.pspc_scraper``
     module.  Falls back to a basic CKAN API scraper if unavailable.
 
     Args:
@@ -247,16 +226,16 @@ async def scrape_pspc_awards(
     )
 
     try:
-        # --- Primary path: delegate to data-pipeline scraper ---------------
+        # --- Primary path: delegate to pipeline scraper ---------------
         try:
-            from data_pipeline.scrapers.pspc_scraper import run_scraper
+            from govbid.pipeline.scrapers.pspc_scraper import run_scraper
 
             records = await run_scraper(
                 max_pages=max_pages,
                 since_date=since_date,
             )
             logger.info(
-                "PSPC data-pipeline scraper returned %d records", len(records)
+                "PSPC pipeline scraper returned %d records", len(records)
             )
             return {
                 "records": records,
@@ -266,7 +245,7 @@ async def scrape_pspc_awards(
 
         except ImportError:
             logger.warning(
-                "data_pipeline.scrapers.pspc_scraper not available — "
+                "govbid.pipeline.scrapers.pspc_scraper not available — "
                 "falling back to built-in CKAN API scraper"
             )
 
@@ -477,7 +456,7 @@ def _inline_clean_date(value: Any) -> str | None:
 async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
     """Normalize raw scraped records into the canonical awards schema.
 
-    Attempts to delegate to ``data_pipeline.normalizers.award_norm``.
+    Attempts to delegate to ``govbid.pipeline.normalizers.award_norm``.
     Falls back to basic inline normalization if the import fails.
 
     Args:
@@ -493,13 +472,13 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
     logger.info("normalize_award called with %d records", len(raw_records))
 
     try:
-        # --- Primary path: delegate to data-pipeline normalizer ------------
+        # --- Primary path: delegate to pipeline normalizer ------------
         try:
-            from data_pipeline.normalizers.award_norm import normalize_awards
+            from govbid.pipeline.normalizers.award_norm import normalize_awards
 
             valid, rejected, stats = normalize_awards(raw_records)
             logger.info(
-                "data-pipeline normalizer: %d valid, %d rejected",
+                "pipeline normalizer: %d valid, %d rejected",
                 len(valid),
                 len(rejected),
             )
@@ -516,7 +495,7 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
 
         except ImportError:
             logger.warning(
-                "data_pipeline.normalizers.award_norm not available — "
+                "govbid.pipeline.normalizers.award_norm not available — "
                 "using inline normalization"
             )
 
@@ -621,6 +600,44 @@ async def normalize_award(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+_AWARD_COLUMNS = (
+    "solicitation_number", "title", "vendor_name", "vendor_id", "department", "category",
+    "naics_code", "award_value", "award_date", "contract_period_start", "contract_period_end",
+    "source", "source_url", "description", "raw_data", "content", "dedupe_key",
+)
+_AWARD_UPSERT_SQL = (
+    "INSERT INTO awards ("
+    + ", ".join(_AWARD_COLUMNS)
+    + ") VALUES ("
+    + ", ".join(f"%({c})s" for c in _AWARD_COLUMNS)
+    + ") ON CONFLICT (dedupe_key) DO UPDATE SET "
+    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _AWARD_COLUMNS if c != "dedupe_key")
+)
+
+
+def award_dedupe_key(record: dict[str, Any]) -> str:
+    """Stable identity of an award: source + solicitation + vendor + date + value."""
+    parts = [
+        str(record.get("source") or "").strip().lower(),
+        str(record.get("solicitation_number") or "").strip().lower(),
+        re.sub(r"\s+", " ", str(record.get("vendor_name") or "").strip().lower()),
+        str(record.get("award_date") or "").strip(),
+        f"{float(record.get('award_value') or 0):.2f}",
+    ]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def _award_row(record: dict[str, Any]) -> dict[str, Any]:
+    row: dict[str, Any] = {c: record.get(c) for c in _AWARD_COLUMNS}
+    row["dedupe_key"] = award_dedupe_key(record)
+    raw = row["raw_data"]
+    row["raw_data"] = Jsonb(raw if isinstance(raw, (dict, list)) else {"value": str(raw)})
+    for key in ("award_date", "contract_period_start", "contract_period_end"):
+        row[key] = row[key] or None  # '' -> NULL for date columns
+    return row
+
+
+
 async def ingest_awards(
     source: str = "all",
     max_pages: int = 50,
@@ -716,69 +733,25 @@ async def ingest_awards(
             f"{title} | {department} | {vendor_name} | {naics_code} | {description}"
         )
 
-    # --- Step 4: Upsert into Supabase -------------------------------------
+    # --- Step 4: Upsert into awards (natural key: dedupe_key) ---------------
     stored_count = 0
     try:
-        client = _get_supabase()
-
-        # Prepare records for upsert — keep only columns that match the
-        # awards table schema and remove internal helper keys.
-        _AWARDS_COLUMNS = {
-            "solicitation_number",
-            "title",
-            "vendor_name",
-            "vendor_id",
-            "department",
-            "category",
-            "naics_code",
-            "award_value",
-            "award_date",
-            "contract_period_start",
-            "contract_period_end",
-            "source",
-            "source_url",
-            "description",
-            "raw_data",
-            "content",
-        }
-
-        db_records: list[dict[str, Any]] = []
-        for record in valid_records:
-            db_record = {
-                k: v for k, v in record.items() if k in _AWARDS_COLUMNS
-            }
-            # Ensure raw_data is JSON-serialisable
-            if "raw_data" in db_record and not isinstance(
-                db_record["raw_data"], (dict, list)
-            ):
-                db_record["raw_data"] = {"value": str(db_record["raw_data"])}
-            db_records.append(db_record)
-
-        # Upsert in batches of 500 to avoid payload limits
+        db_rows = [_award_row(r) for r in valid_records]
         BATCH_SIZE = 500
-        for i in range(0, len(db_records), BATCH_SIZE):
-            batch = db_records[i : i + BATCH_SIZE]
+        for i in range(0, len(db_rows), BATCH_SIZE):
+            batch = db_rows[i : i + BATCH_SIZE]
             try:
-                response = (
-                    client.table("awards")
-                    .upsert(batch, on_conflict="solicitation_number")
-                    .execute()
-                )
-                batch_stored = len(response.data) if response.data else len(batch)
-                stored_count += batch_stored
-                logger.info(
-                    "Upserted batch %d-%d: %d records",
-                    i,
-                    i + len(batch),
-                    batch_stored,
-                )
+                async with get_db().transaction() as conn:
+                    for row in batch:
+                        await conn.execute(_AWARD_UPSERT_SQL, row)
+                stored_count += len(batch)
+                logger.info("Upserted awards batch %d-%d", i, i + len(batch))
             except Exception as exc:
                 error_msg = f"Upsert batch {i}-{i + len(batch)} failed: {exc}"
                 logger.error(error_msg)
                 errors.append(error_msg)
-
     except Exception as exc:
-        error_msg = f"Supabase storage failed: {exc}"
+        error_msg = f"Award storage failed: {exc}"
         logger.exception(error_msg)
         errors.append(error_msg)
 
@@ -829,18 +802,22 @@ async def get_latest_awards(
     )
 
     try:
-        client = _get_supabase()
-        query = client.table("awards").select("*")
-
+        clauses: list[str] = []
+        params: list[Any] = []
         if department:
-            query = query.ilike("department", f"%{department}%")
+            clauses.append("department ILIKE %s")
+            params.append(f"%{department}%")
         if naics_code:
-            query = query.eq("naics_code", naics_code)
-
-        query = query.order("award_date", desc=True).limit(limit)
-        response = query.execute()
-
-        awards = response.data or []
+            clauses.append("naics_code = %s")
+            params.append(naics_code)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(max(1, min(int(limit), 500)))
+        awards = await get_db().fetch_all(
+            "SELECT id, solicitation_number, title, vendor_name, department, naics_code, "
+            "award_value, award_date, source, source_url, description FROM awards "
+            f"{where} ORDER BY award_date DESC NULLS LAST LIMIT %s",
+            params,
+        )
         logger.info("get_latest_awards returned %d records", len(awards))
         return {
             "awards": awards,

@@ -18,8 +18,8 @@ from govbid.models.schemas import AgentResult
 from govbid.tools import (
     EMBED_EXECUTORS,
     EMBED_TOOLS,
-    SUPABASE_EXECUTORS,
-    SUPABASE_TOOLS,
+    DB_EXECUTORS,
+    DB_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,8 @@ class CopilotAgent(BaseAgent):
     """Interactive assistant that answers user questions about bids."""
 
     def __init__(self) -> None:
-        tools = SUPABASE_TOOLS + EMBED_TOOLS
-        executors = {**SUPABASE_EXECUTORS, **EMBED_EXECUTORS}
+        tools = DB_TOOLS + EMBED_TOOLS
+        executors = {**DB_EXECUTORS, **EMBED_EXECUTORS}
         super().__init__(name="copilot", tools=tools, executor_map=executors)
 
     # ------------------------------------------------------------------
