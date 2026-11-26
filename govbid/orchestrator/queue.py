@@ -42,6 +42,11 @@ class LeaseLost(Exception):
     """
 
 
+class StopRequested(Exception):
+    """The operator switched ``autodrive`` off for this bid while a system-queued job was waiting
+    or running. The job stops at the next checkpoint (before any agent, before any gate)."""
+
+
 @dataclass(frozen=True)
 class Job:
     id: str
@@ -50,6 +55,13 @@ class Job:
     attempts: int
     max_attempts: int
     worker_id: str
+    requested_by: str = ""
+
+    @property
+    def needs_autodrive(self) -> bool:
+        """Jobs the SYSTEM queued (driver, sweep, approval hook) only run while ``autodrive`` is
+        on. A job a human asked for (``advance``) is one explicit run and does not need it."""
+        return self.requested_by.startswith("system:")
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> Job:
@@ -60,6 +72,7 @@ class Job:
             attempts=row["attempts"],
             max_attempts=row["max_attempts"],
             worker_id=row["locked_by"],
+            requested_by=row["requested_by"],
         )
 
 

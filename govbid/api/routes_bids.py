@@ -6,7 +6,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from govbid.api.deps import rate_limit, require_user
 from govbid.auth.service import Principal
@@ -107,7 +107,7 @@ async def advance_bid(bid_id: str, principal: Principal = Depends(require_user))
 class AutodriveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool
+    enabled: StrictBool
 
 
 @router.put("/bids/{bid_id}/autodrive")

@@ -129,6 +129,38 @@ within a phase.
     Before trusting any agent output, run a supervised pass with a real `LLM_MODEL` on a
     non-sensitive tender and read the audit log (`GET /api/audit`) to see exactly what it did.
 
+## Phase 2 (orchestrator)
+
+22. **Unattended driving is opt-in per bid, default off.** Nothing is driven until you call
+    `PUT /api/bids/{id}/autodrive {"enabled": true}`. The alternative (drive every ingested bid)
+    spends money on bids nobody chose, and classification (Phase 4) does not exist yet to decide
+    which bids are eligible. *Conservative choice made.* *Owner:* once Phase 4 exists, say whether
+    DIRECT bids should be opted in automatically.
+
+23. **What a rejection does.** A rejection that sends the bid to an earlier stage (compliance ->
+    decomposition, review -> drafting) re-runs those agents by itself, with your feedback, if the
+    bid is opted in. A rejection that leaves the bid where it is (qualification) switches
+    unattended driving **off** and waits for you, because re-running the same agent on the same
+    tender with "out of scope" would usually give the same answer and cost money. You can ask for
+    another pass with `POST /api/bids/{id}/advance`. *Owner:* confirm, or say which gates should
+    loop automatically.
+
+24. **Retry limits.** A failing step is tried `JOB_MAX_ATTEMPTS` (3) times with backoff 30 s, 60 s,
+    ... capped at 15 min, then the bid is escalated and not touched again until a human resolves
+    it. A killed worker counts as an attempt. The kill switch and spent budgets do not count: they
+    pause the work, re-checked every `JOB_HALT_RECHECK_SECONDS` (60). There is no cap on
+    reject-and-re-run loops by a human (each needs you; the per-bid token budget bounds the
+    cost). *Owner:* adjust the numbers or ask for a cap.
+
+25. **Where the worker runs.** Recommended for production: a separate worker process
+    (`python -m govbid.orchestrator.worker`; `docker compose` has a `worker` service); several
+    are safe. `WORKER_ENABLED=true` runs one inside the API process, fine for a single operator,
+    but an API restart then interrupts a running stage (it is recovered, not lost). *Owner:*
+    decide, and say whether the budgets you set should cover unattended runs.
+
+26. **`/advance` changed meaning.** It used to run the LLM inside the HTTP request; it now queues
+    one run and returns 202 with a job id. The frontend (Phase 9) must poll the job or the bid.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

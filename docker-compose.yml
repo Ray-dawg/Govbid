@@ -1,5 +1,5 @@
 # Local development stack: PostgreSQL 16 + pgvector, a one-shot migration runner, and the API.
-# NOTE (Phase 0): written but not executed in the audit environment (Docker daemon was not
+# NOTE (Phase 0/2): written but not executed in the audit environment (Docker daemon was not
 # running there). The same schema is exercised daily by the test suite via an embedded
 # PostgreSQL 16 + pgvector 0.6.2. Verify `docker compose up --build` before relying on it.
 services:
@@ -44,6 +44,22 @@ services:
       DATABASE_URL: postgresql://govbid:govbid-dev-only@db:5432/govbid
     volumes:
       - .:/app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # The stage-driving worker: claims queued jobs and runs bids one stage at a time. Safe to scale
+  # (`docker compose up --scale worker=3`): the queue hands each job to exactly one worker.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "govbid.orchestrator.worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://govbid:govbid-dev-only@db:5432/govbid
     depends_on:
       migrate:
         condition: service_completed_successfully

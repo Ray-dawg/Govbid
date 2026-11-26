@@ -127,7 +127,9 @@ class HITLManager:
                 "UPDATE approval_queue SET applied_at = now(), apply_note = %s WHERE id = %s",
                 (note, row["id"]),
             )
-            if outcome == "advanced":
+            if outcome in ("advanced", "stale"):
+                # "stale": nothing moved and the step ledger for this visit was retired, so the
+                # next run re-checks the changed artifact and asks for a fresh approval.
                 await continue_driving(row["rfp_id"], requested_by="system:hitl", db=conn)
             elif outcome == "returned":
                 if row["stage_from"] == gate.reject_to.value:
@@ -171,6 +173,12 @@ class HITLManager:
             return "stale", "approved artifact does not match the requested artifact; nothing moved"
         live = await artifacts.current_hash_for_row(row, db=conn)
         if live != row["artifact_hash"]:
+            # A new visit to the same stage: finished steps for the old artifact must not be reused.
+            await conn.execute(
+                "UPDATE bid_state SET stage_seq = stage_seq + 1 "
+                "WHERE rfp_id = %s AND current_stage = %s",
+                (row["rfp_id"], row["stage_from"]),
+            )
             return (
                 "stale",
                 "the artifact changed after approval; nothing moved (re-request approval)",

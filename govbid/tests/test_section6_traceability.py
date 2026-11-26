@@ -70,6 +70,8 @@ FIXED: dict[int, list[str]] = {
         "test_rejection_returns_the_bid_with_feedback_attached",
         "test_rejecting_qualification_keeps_the_bid_at_discovered_with_feedback",
         "test_feedback_reaches_the_agents_that_rerun_and_is_then_consumed",
+        "test_a_rejection_returns_the_bid_and_the_agents_rerun_with_the_feedback",
+        "test_rejecting_qualification_stops_unattended_driving_until_a_human_restarts_it",
         "test_rejecting_requires_feedback",
         "test_a_decided_approval_cannot_be_reopened_or_rewritten",
         "test_deciding_twice_is_409_and_unknown_is_404",

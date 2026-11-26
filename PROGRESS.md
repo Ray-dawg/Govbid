@@ -13,7 +13,7 @@ verified in this environment.
 |---|---|---|---|
 | 0 | Foundations (W2, W3, W20 part, W22, W23) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-0-foundations` |
 | 1 | Safety core (W4, W16, W17) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-1-safety-core` |
-| 2 | Orchestrator (W15) | Not started | |
+| 2 | Orchestrator (W15) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-2-orchestrator` |
 | 3 | Ingestion (W5) | Not started | |
 | 4 | Documents and classification (W6, W7) | Not started | |
 | 5 | Requirements and bid/no-bid (W8, W9) | Not started | |
@@ -22,6 +22,98 @@ verified in this environment.
 | 8 | Deadlines, notifications, tracking (W18) | Not started | |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 2: Orchestrator (W15)
+
+Branch `phase-2-orchestrator` (on top of `phase-1-safety-core`; nothing pushed or merged). Exit
+criterion from the brief: *a fixture bid moves through every stage unattended in dry-run,
+survives a restart mid-run, and cannot skip a gate.*
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| A fixture bid moves through every stage unattended, in dry-run | `discovered -> qualified -> decomposition -> drafting -> review -> ready`. The operator opts the bid in once and decides three gates; the system runs every agent between them by itself, each exactly once. `ready -> submitted` is Phase 7 and remains unreachable (the database refuses it). | **[V]** `test_a_bid_runs_every_stage_unattended_and_stops_only_at_human_gates` (real agents, tools, queue, worker, orchestrator, database; only the LLM is scripted). Checks the 5 stage changes in the audit log, 6 ledger rows, 3 approvals all decided by the human, `dry_run` still on, audit chain intact. |
+| Survives a restart mid-run | A process killed inside the 2nd of 3 agents of a stage: a brand-new worker does not touch the job while its lease lives, recovers it when the lease expires, does NOT repeat the finished agent, and finishes the stage. Also: a kill between a human decision and its application; graceful shutdown (no attempt lost); a stalled worker that lost its lease cannot run another agent or move the stage. | **[V]** `test_a_process_kill_mid_stage_is_recovered_without_repeating_finished_steps`, `test_a_kill_between_the_decision_and_its_effect_loses_nothing`, `test_a_worker_shut_down_gracefully_...`, `test_a_stalled_worker_that_lost_its_lease_cannot_move_the_bid`. "Restart" = a new `Worker` + new `BidOrchestrator` sharing only the database. **[U]** not a real OS-level kill of a real process. |
+| Cannot skip a gate | The driver stops at every gate however it is run and however often; a decision on a changed artifact does not advance and asks again; a rejection returns the bid with feedback and the agents re-run with it; a rejection in place switches unattended driving off. The Phase 1 database trigger still refuses every other route. | **[V]** `test_the_driver_cannot_pass_a_gate_however_often_it_runs`, `test_a_gate_decided_on_a_changed_artifact_...`, `test_a_rejection_returns_the_bid_and_the_agents_rerun_...`, `test_rejecting_qualification_stops_unattended_driving_...`, plus the Phase 1 trigger tests. |
+| The tests have teeth | Five behaviours were broken one at a time (ledger reuse, lease fencing, the engine's lease re-check, the `autodrive` stop, the stale-approval new visit) and the matching test failed each time. | **[V]** mutation run, then every file restored (the throwaway script is not committed). |
+
+### What changed
+
+* **Durable job queue** (`jobs`, migration 012; `orchestrator/queue.py`). One active job per
+  (bid, kind) is enforced by a unique index, so enqueueing is idempotent. Workers claim with
+  `FOR UPDATE SKIP LOCKED` under a lease with a heartbeat; a worker that dies loses it and the job
+  is retried. A crash counts as an attempt, so a job that keeps killing its worker is failed after
+  `JOB_MAX_ATTEMPTS` and escalated. Every completion is fenced by the lease holder: a worker that
+  lost its lease cannot finish, retry or fail the job. Every lifecycle change is audited in the
+  same transaction.
+* **Idempotent steps** (`bid_steps`; `repo/steps.py`). Each finished agent step is recorded per
+  *stage visit* (`bid_state.stage_seq`, bumped by a trigger on every stage change and by an
+  in-place rejection or stale approval). A retried run reuses finished steps (no repeat, no
+  re-billing) and re-runs everything on a new visit, so reviewer feedback is always seen.
+* **Engine rewrite** (`engine.py`): `run_stage` returns a typed outcome (advanced, awaiting
+  approval, idle, stale, halted, retry, failed). The kill switch and spent budgets are *halted*,
+  not *failed*: the job is put back without consuming an attempt and nothing is escalated. A step
+  failure is retried with exponential backoff, then the bid is escalated. A missing agent is
+  escalated at once. `process_bid` / `advance_bid` keep their `AgentResult` contract as wrappers.
+* **Automatic stage driving** (`driver.py`, `worker.py`). One predicate says when a bid is drivable
+  (opted in, no open escalation, not waiting on a gate, stage has a transition). The next run is
+  queued in the same transaction that applies an approval, and a level-triggered sweep repairs
+  anything a crash lost. The worker also applies decided approvals and reaps dead leases. Run it
+  with `python -m govbid.orchestrator.worker` (or `WORKER_ENABLED=true` in the API); any number of
+  workers is safe. A `worker` service is in `docker-compose.yml`.
+* **Opt-in per bid** (`bid_state.autodrive`, default **off**). Nothing is driven unasked.
+  Switching it off stops a system-queued job before its next agent and before any gate or stage
+  change. (An automated security review of the first commit found this was not enforced; fixed
+  and tested.)
+* **Escalations** (`escalations`, `repo/escalations.py`): the human queue for work the system will
+  not continue. A bid with an open escalation is never driven; resolving one is a human act with
+  who and why, audited. Phase 4 reuses this table for classification and missing documents.
+* **API**: `POST /bids/{id}/advance` now **queues** one run (202, idempotent) instead of running
+  an LLM inside the request; `PUT /bids/{id}/autodrive`; `GET /jobs`, `/jobs/{id}`,
+  `POST /jobs/{id}/cancel`; `GET /escalations`, `POST /escalations/{id}/resolve`. All behind the
+  session requirement; starting work is refused (503) while the kill switch is on.
+* The scheduler no longer applies approvals (the worker does); `check_approvals` is gone.
+
+### Deferred / not verified
+
+* **[U]** No real LLM, GitHub Actions run, Python 3.12, or Docker (including the new compose
+  `worker` service). No OS-level process kill: the restart tests simulate it with an exception no
+  handler catches, which leaves exactly the state a SIGKILL would (a running job holding a lease).
+* **[R]** At-least-once, not exactly-once: if an agent finishes but its ledger row cannot be
+  written, the step runs again. The agents' write tools replace rather than append, so a repeat is
+  safe; an agent that passes `replace=false` could duplicate rows (Phases 5-6 tighten the tools).
+* **[R]** A step that is *running* when the operator turns `autodrive` off finishes (its result is
+  kept in the ledger and reused if driving resumes) but the stage is not changed.
+* **[R]** There is no cap on how many times a human can reject and re-run the same gate; each
+  loop needs a human and is bounded by the per-bid token budget (OPEN_QUESTIONS 24).
+* Driving does not yet consult classification or the bid-value cap. Once classification exists
+  (Phase 4) only DIRECT bids may be driven unattended; the value cap applies to the submission
+  adapters (Phase 7). Until then the per-bid opt-in is the control.
+
+### Verification run
+
+Run locally against the embedded PostgreSQL 16 + pgvector (the same fixtures CI uses), **[V]**:
+
+| Step | Result |
+|---|---|
+| `ruff check .` | All checks passed |
+| `ruff format --check .` | 128 files already formatted |
+| `test_migrations.py`, `test_hygiene.py`, `test_section6_traceability.py` | 31 passed (migration 012 applies on a fresh database; env vars and `.env.example` agree) |
+| `pytest -q` (one process) | **414 passed, 0 failed, 0 xfailed** (311 s) |
+
+Growth since Phase 1: 378 -> 414 (+17 queue tests, +19 pipeline tests). Three `test_api.py` tests
+were rewritten for the queued `/advance` contract (each keeps the property it protected: refused
+at `ready`, fail-closed without an LLM, stops at a pending approval); no test was deleted, skipped
+or weakened. Not run here: GitHub Actions, Python 3.12, Docker.
+
+### Owner actions for Phase 2
+
+1. Decide how the worker runs in production (its own process is recommended, or `WORKER_ENABLED`).
+2. Read OPEN_QUESTIONS 22-26 and confirm or change the defaults chosen (opt-in per bid, what a
+   rejection does, retry limits).
+3. Opt a bid in with `PUT /api/bids/{id}/autodrive {"enabled": true}` only when you want it
+   driven; keep dry-run on and the budgets set.
 
 ## Phase 1: Safety core (W4, W16, W17)
 

@@ -14,6 +14,8 @@ What a worker will NOT do, by construction:
     agent; such jobs are put back without consuming an attempt);
   * pass a gate: it requests the approval and stops. Only a human decision moves the bid;
   * touch a job it no longer holds: every write is fenced by the lease holder;
+  * keep driving a bid the operator switched off: a job the system queued re-checks ``autodrive``
+    before every agent and before any gate or stage change, and stops if it is off;
   * keep retrying forever: after ``JOB_MAX_ATTEMPTS`` the job fails and the bid is escalated to
     a human, and a bid with an open escalation is never driven.
 """
@@ -35,6 +37,7 @@ from govbid.orchestrator import driver, queue
 from govbid.orchestrator.engine import BidOrchestrator, Outcome, StageOutcome
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import escalations
+from govbid.repo.bids import as_uuid
 from govbid.safety import controls
 
 logger = logging.getLogger(__name__)
@@ -56,8 +59,15 @@ class JobLease:
         self._db = db
 
     async def assert_held(self) -> None:
+        """Called before every agent and before a gate or stage change is made."""
         if not await queue.holds_lease(self._job, db=self._db):
             raise queue.LeaseLost(f"job {self._job.id} is no longer held by {self._job.worker_id}")
+        if self._job.needs_autodrive:
+            on = await (self._db or get_db()).fetch_val(
+                "SELECT autodrive FROM bid_state WHERE rfp_id = %s", (as_uuid(self._job.rfp_id),)
+            )
+            if not on:
+                raise queue.StopRequested("autodrive was switched off for this bid")
 
 
 def default_worker_id() -> str:
@@ -103,12 +113,17 @@ class Worker:
 
     async def execute(self, job: queue.Job) -> JobReport:
         heartbeat = asyncio.create_task(self._keep_lease(job), name=f"heartbeat-{job.id}")
+        lease = JobLease(job, self.db)
         try:
             if await escalations.has_open(job.rfp_id, db=self.db):
                 await queue.complete(job, outcome="blocked_by_escalation", db=self.db)
                 return JobReport(job.id, job.rfp_id, "blocked_by_escalation")
-            outcome = await self.orchestrator.run_stage(job.rfp_id, lease=JobLease(job, self.db))
+            await lease.assert_held()  # a stopped bid does not even start
+            outcome = await self.orchestrator.run_stage(job.rfp_id, lease=lease)
             return await self._settle(job, outcome)
+        except queue.StopRequested as exc:
+            await queue.complete(job, outcome="stopped", result={"why": str(exc)}, db=self.db)
+            return JobReport(job.id, job.rfp_id, "stopped", str(exc))
         except queue.LeaseLost as exc:
             logger.warning("abandoning job %s: %s", job.id, exc)
             return JobReport(job.id, job.rfp_id, "lease_lost", str(exc))
