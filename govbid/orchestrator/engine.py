@@ -10,10 +10,16 @@ Rules enforced here (and by the database):
   * ``ready -> submitted`` has no transition at all until the submission adapters exist
     (Phase 7). Reaching ``submitted`` is therefore impossible, not merely discouraged.
   * Fail closed: a missing agent, an agent error, or any non-success agent status stops the
-    transition and is reported as an error.
-  * The kill switch stops everything before any agent runs; an already-pending gate is never
-    re-run (no double billing, no duplicate approvals).
+    transition and is reported as a failure; it is never read as success.
+  * The kill switch (and an exhausted budget) stops everything before any agent runs; an
+    already-pending gate is never re-run (no double billing, no duplicate approvals).
   * Reviewer feedback from an earlier rejection is passed to the agents that re-run.
+  * Steps are idempotent: each finished agent step is recorded in a ledger keyed by the stage
+    VISIT, so a run that is interrupted and retried does not repeat finished work.
+
+``run_stage`` is the one primitive. The worker (``worker.py``) calls it with a job lease; the
+older ``process_bid`` / ``advance_bid`` entry points are thin wrappers that keep the
+``AgentResult`` contract.
 """
 
 from __future__ import annotations
@@ -21,18 +27,47 @@ from __future__ import annotations
 import importlib
 import logging
 import time
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Protocol
 
 from govbid.db import get_db
 from govbid.models.enums import AgentStatus, PipelineStage
 from govbid.models.schemas import AgentResult
 from govbid.orchestrator.gates import GATES, Gate
 from govbid.repo import bids as bids_repo
+from govbid.repo import steps as steps_repo
 from govbid.repo.errors import NotFound
 from govbid.safety import controls
 
 logger = logging.getLogger(__name__)
+
+
+class Lease(Protocol):
+    """What the engine needs from a worker: proof it still owns the work."""
+
+    async def assert_held(self) -> None:
+        """Raise ``queue.LeaseLost`` if the lease is gone."""
+
+
+class Outcome(str, Enum):
+    ADVANCED = "advanced"  # the bid moved to the next stage
+    AWAITING_APPROVAL = "awaiting_approval"  # stopped at a human gate (new or already pending)
+    IDLE = "idle"  # nothing to do from this stage (ready/submitted)
+    STALE = "stale"  # the bid moved while we worked: nothing was changed by us
+    HALTED = "halted"  # kill switch / budget: nothing ran or nothing more may run
+    RETRY = "retry"  # a step failed in a way another attempt may fix
+    FAILED = "failed"  # a failure no retry can fix: escalate to a human
+
+
+@dataclass
+class StageOutcome:
+    outcome: Outcome
+    result: AgentResult
+    stage: PipelineStage | None = None
+    next_stage: PipelineStage | None = None
+    reason: str = ""
+    reused_steps: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -96,60 +131,119 @@ class BidOrchestrator:
 
     # ------------------------------------------------------------------ public
 
-    async def process_bid(self, rfp_id: str, stage: PipelineStage) -> AgentResult:
+    async def run_stage(
+        self,
+        rfp_id: str,
+        *,
+        lease: Lease | None = None,
+        expected_stage: PipelineStage | None = None,
+    ) -> StageOutcome:
+        """Do the work for the bid's CURRENT stage, once, and say what happened."""
+        rid = str(rfp_id)
+
+        def out(
+            outcome: Outcome,
+            result: AgentResult,
+            *,
+            stage: PipelineStage | None = None,
+            next_stage: PipelineStage | None = None,
+            reason: str = "",
+            reused: list[str] | None = None,
+        ) -> StageOutcome:
+            return StageOutcome(outcome, result, stage, next_stage, reason, reused or [])
+
+        try:
+            state = await bids_repo.get_stage_state(rid)
+        except NotFound:
+            return out(
+                Outcome.FAILED,
+                _error(rid, "orchestrator", f"Could not determine current stage for bid {rid}."),
+                reason="bid not found",
+            )
+        stage: PipelineStage = state["stage"]
+        seq: int = state["stage_seq"]
+
+        if expected_stage is not None and expected_stage != stage:
+            return out(
+                Outcome.STALE,
+                _error(
+                    rid,
+                    "orchestrator",
+                    f"Bid is at stage '{stage.value}', not '{expected_stage.value}'; refusing to "
+                    "act on a stale view.",
+                ),
+                stage=stage,
+                reason="stale view",
+            )
+
         transition = _TRANSITIONS.get(stage)
         if transition is None:
-            return _error(
-                rfp_id,
-                "orchestrator",
-                f"No transition is defined from stage '{stage.value}'.",
+            return out(
+                Outcome.IDLE,
+                _error(
+                    rid, "orchestrator", f"No transition is defined from stage '{stage.value}'."
+                ),
+                stage=stage,
+                reason=f"no transition from {stage.value}",
             )
 
         try:
             await controls.assert_running()
         except controls.ControlsError as exc:
-            return _error(rfp_id, "orchestrator", str(exc))
+            return out(
+                Outcome.HALTED, _error(rid, "orchestrator", str(exc)), stage=stage, reason=str(exc)
+            )
 
         if transition.gate is not None:
-            pending = await get_db().fetch_one(
-                "SELECT id FROM approval_queue WHERE rfp_id = %s AND checkpoint_type = %s "
-                "AND status = 'pending'",
-                (bids_repo.as_uuid(rfp_id), transition.gate.checkpoint_type),
-            )
-            if pending is not None:
-                return AgentResult(
-                    agent_name="orchestrator",
-                    rfp_id=str(rfp_id),
-                    status=AgentStatus.AWAITING_APPROVAL,
-                    data={"approval_id": str(pending["id"])},
-                    summary=(
-                        f"Already awaiting approval {pending['id']} "
-                        f"({transition.gate.checkpoint_type}); agents were not re-run"
+            waiting = await self._waiting_approval(rid, transition.gate)
+            if waiting is not None:
+                return out(
+                    Outcome.AWAITING_APPROVAL,
+                    AgentResult(
+                        agent_name="orchestrator",
+                        rfp_id=rid,
+                        status=AgentStatus.AWAITING_APPROVAL,
+                        data={"approval_id": str(waiting["id"])},
+                        summary=(
+                            f"Already awaiting approval {waiting['id']} "
+                            f"({transition.gate.checkpoint_type}, {waiting['status']}); "
+                            "agents were not re-run"
+                        ),
                     ),
+                    stage=stage,
+                    next_stage=transition.next_stage,
                 )
 
+        reused: list[str] = []
         if transition.agents:
-            result = await self._run_agents(rfp_id, list(transition.agents))
+            result, failure, reused = await self._run_agents(
+                rid, stage, seq, list(transition.agents), lease
+            )
         else:
+            failure = None
             result = AgentResult(
                 agent_name="orchestrator",
-                rfp_id=str(rfp_id),
+                rfp_id=rid,
                 status=AgentStatus.SUCCESS,
                 summary=f"No agents required for {stage.value} -> {transition.next_stage.value}",
             )
 
-        if result.status not in _OK:
-            if result.status != AgentStatus.ERROR:
+        if failure is not None or result.status not in _OK:
+            if result.status not in (AgentStatus.ERROR, *_OK):
                 result.errors.append(f"agent finished with non-success status '{result.status}'")
-                result.status = AgentStatus.ERROR
-            return result
+            result.status = AgentStatus.ERROR
+            kind = failure or await self._classify_failure(rid)
+            return out(kind, result, stage=stage, reason="; ".join(result.errors)[:500])
+
+        if lease is not None:
+            await lease.assert_held()  # raises LeaseLost: the caller must not touch the bid
 
         if transition.agents:
             # The agents saw the reviewer's feedback and finished: it has been addressed.
             await get_db().execute(
                 "UPDATE bid_feedback SET consumed_at = now() "
                 "WHERE rfp_id = %s AND consumed_at IS NULL",
-                (bids_repo.as_uuid(rfp_id),),
+                (bids_repo.as_uuid(rid),),
             )
 
         if transition.gate is not None:
@@ -157,7 +251,7 @@ class BidOrchestrator:
 
             gate = transition.gate
             approval_id = await HITLManager().request_approval(
-                rfp_id=rfp_id,
+                rfp_id=rid,
                 checkpoint_type=gate.checkpoint_type,
                 agent_name=result.agent_name,
                 data=result.data,
@@ -170,16 +264,49 @@ class BidOrchestrator:
                 f"Awaiting approval {approval_id} ({gate.checkpoint_type}) to advance from "
                 f"{stage.value} to {transition.next_stage.value}"
             )
-            return result
+            return out(
+                Outcome.AWAITING_APPROVAL,
+                result,
+                stage=stage,
+                next_stage=transition.next_stage,
+                reused=reused,
+            )
 
-        moved = await bids_repo.move_stage(rfp_id, expected_from=stage, to=transition.next_stage)
+        moved = await bids_repo.move_stage(rid, expected_from=stage, to=transition.next_stage)
         if not moved:
-            return _error(
-                rfp_id,
-                "orchestrator",
-                f"Bid is no longer at stage '{stage.value}'; refusing to advance a stale view.",
+            return out(
+                Outcome.STALE,
+                _error(
+                    rid,
+                    "orchestrator",
+                    f"Bid is no longer at stage '{stage.value}'; refusing to advance a stale view.",
+                ),
+                stage=stage,
+                reason="stale view",
+                reused=reused,
             )
         result.summary = f"Advanced bid to {transition.next_stage.value}"
+        return out(
+            Outcome.ADVANCED,
+            result,
+            stage=stage,
+            next_stage=transition.next_stage,
+            reused=reused,
+        )
+
+    async def process_bid(self, rfp_id: str, stage: PipelineStage) -> AgentResult:
+        """``run_stage`` for a bid the caller believes is at ``stage``; returns the AgentResult.
+
+        Anything other than a clean advance or a stop at a human gate is reported as ERROR.
+        """
+        outcome = await self.run_stage(rfp_id, expected_stage=stage)
+        result = outcome.result
+        if outcome.outcome in (Outcome.ADVANCED, Outcome.AWAITING_APPROVAL):
+            return result
+        if result.status != AgentStatus.ERROR:
+            result.status = AgentStatus.ERROR
+        if not result.errors:
+            result.errors.append(outcome.reason or f"stage run ended as '{outcome.outcome.value}'")
         return result
 
     async def advance_bid(self, rfp_id: str) -> AgentResult:
@@ -198,36 +325,89 @@ class BidOrchestrator:
         t = _TRANSITIONS.get(stage)
         return [t.next_stage] if t else []
 
+    @staticmethod
+    def has_transition(stage: PipelineStage) -> bool:
+        return stage in _TRANSITIONS
+
+    @staticmethod
+    def gate_for(stage: PipelineStage) -> Gate | None:
+        t = _TRANSITIONS.get(stage)
+        return t.gate if t else None
+
     # ---------------------------------------------------------------- internal
 
-    async def _run_agents(self, rfp_id: str, agent_names: list[str]) -> AgentResult:
+    @staticmethod
+    async def _waiting_approval(rfp_id: str, gate: Gate) -> dict[str, Any] | None:
+        """An approval that is pending, or decided but not yet applied, for THIS gate."""
+        return await get_db().fetch_one(
+            """
+            SELECT id, status FROM approval_queue
+             WHERE rfp_id = %s AND checkpoint_type = %s AND stage_from = %s
+               AND (status = 'pending' OR (status IN ('approved', 'rejected') AND applied_at IS NULL))
+             ORDER BY created_at DESC LIMIT 1
+            """,
+            (bids_repo.as_uuid(rfp_id), gate.checkpoint_type, gate.stage_from.value),
+        )
+
+    @staticmethod
+    async def _classify_failure(rfp_id: str) -> Outcome:
+        """A step failed. Is the SYSTEM halted (kill switch, spent budget) or did the step itself
+        fail? Halted work is deferred for free; a failed step is retried and eventually escalated."""
+        try:
+            await controls.assert_can_spend(rfp_id)
+        except controls.ControlsError:
+            return Outcome.HALTED
+        return Outcome.RETRY
+
+    async def _run_agents(
+        self,
+        rfp_id: str,
+        stage: PipelineStage,
+        seq: int,
+        agent_names: list[str],
+        lease: Lease | None,
+    ) -> tuple[AgentResult, Outcome | None, list[str]]:
         combined = AgentResult(
             agent_name=",".join(agent_names), rfp_id=str(rfp_id), status=AgentStatus.SUCCESS
         )
         data: dict[str, Any] = {}
         summaries: list[str] = []
+        reused: list[str] = []
+        failure: Outcome | None = None
         for name in agent_names:
-            result = await self._run_single_agent(rfp_id, name)
+            done = await steps_repo.get_step(rfp_id, seq, name)
+            if done is not None:
+                result = done
+                reused.append(name)
+            else:
+                if lease is not None:
+                    await lease.assert_held()  # before spending anything
+                result, permanent = await self._run_single_agent(rfp_id, name)
+                if permanent:
+                    failure = Outcome.FAILED
+                if result.status in _OK and not permanent:
+                    await steps_repo.record_step(rfp_id, stage.value, seq, name, result)
             data[name] = result.data
             summaries.append(f"{name}: {result.summary}")
             combined.tokens_used += result.tokens_used
             combined.duration_seconds += result.duration_seconds
-            if result.status not in _OK:
+            if result.status not in _OK or failure is not None:
                 combined.status = AgentStatus.ERROR
                 combined.errors.extend(result.errors or [f"{name} returned status {result.status}"])
                 break
         combined.data = data
         combined.summary = "; ".join(summaries)
-        return combined
+        return combined, failure, reused
 
-    async def _run_single_agent(self, rfp_id: str, agent_name: str) -> AgentResult:
+    async def _run_single_agent(self, rfp_id: str, agent_name: str) -> tuple[AgentResult, bool]:
+        """Run one agent. Returns ``(result, permanent)``; ``permanent`` = no retry can fix it."""
         start = time.monotonic()
         if agent_name not in self._agent_cache:
             self._agent_cache[agent_name] = _load_agent_class(agent_name)
         agent_cls = self._agent_cache[agent_name]
         if agent_cls is None:
             # Fail closed: a missing agent is an error, never a silent pass-through.
-            return _error(rfp_id, agent_name, f"Agent {agent_name} is not available.")
+            return _error(rfp_id, agent_name, f"Agent {agent_name} is not available."), True
         try:
             agent = agent_cls()
             feedback = await get_db().fetch_all(
@@ -240,7 +420,7 @@ class BidOrchestrator:
                 context["human_feedback_to_address"] = feedback
             result: AgentResult = await agent.run(str(rfp_id), context=context)
             result.duration_seconds = time.monotonic() - start
-            return result
+            return result, False
         except Exception as exc:
             logger.exception("Agent %s failed for %s", agent_name, rfp_id)
-            return _error(rfp_id, agent_name, f"{type(exc).__name__}: {exc}")
+            return _error(rfp_id, agent_name, f"{type(exc).__name__}: {exc}"), False

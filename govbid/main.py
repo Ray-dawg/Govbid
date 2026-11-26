@@ -15,6 +15,7 @@ Security posture (Phase 1):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -72,9 +73,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         start_scheduler()
         scheduler_started = True
         logger.info("Background scheduler started")
+    worker_task = None
+    stop_worker = asyncio.Event()
+    if settings.WORKER_ENABLED:
+        from govbid.orchestrator.worker import Worker
+
+        worker_task = asyncio.create_task(Worker().run_forever(stop_worker), name="orchestrator")
+        logger.info("Orchestrator worker started in-process")
     try:
         yield
     finally:
+        if worker_task is not None:
+            stop_worker.set()
+            try:
+                await asyncio.wait_for(worker_task, timeout=30)
+            except (TimeoutError, asyncio.CancelledError):
+                worker_task.cancel()
         if scheduler_started:
             from govbid.orchestrator.scheduler import stop_scheduler
 
@@ -92,6 +106,7 @@ _ROUTER_MODULES = (
     "routes_activity",
     "routes_analytics",
     "routes_controls",
+    "routes_jobs",
     "routes_whatsapp",
 )
 

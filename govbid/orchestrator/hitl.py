@@ -16,6 +16,11 @@ bid, in ONE transaction (REPEATABLE READ):
     * return the bid to the gate's ``reject_to`` stage, attach the reviewer's feedback
       (``bid_feedback``) so the next agent run sees it, stamp ``applied_at``.
 
+When the bid has ``autodrive`` on, the next stage run is queued in the SAME transaction (so a
+crash cannot lose it). A rejection that leaves the bid where it is (the qualification gate)
+switches ``autodrive`` off instead: the human said no to this very work, so it is not re-run
+unattended.
+
 If the transaction fails nothing is consumed and the next poll retries. A stale approval can
 never skip a stage. While the kill switch is engaged nothing is applied.
 """
@@ -29,9 +34,10 @@ from psycopg import errors as pg_errors
 
 from govbid.db import Database, get_db
 from govbid.models.enums import ApprovalStatus, PipelineStage
+from govbid.orchestrator.driver import continue_driving
 from govbid.orchestrator.gates import GATES_BY_CHECKPOINT
 from govbid.repo import approvals as approvals_repo
-from govbid.safety import artifacts, controls
+from govbid.safety import artifacts, audit, controls
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +127,13 @@ class HITLManager:
                 "UPDATE approval_queue SET applied_at = now(), apply_note = %s WHERE id = %s",
                 (note, row["id"]),
             )
+            if outcome == "advanced":
+                await continue_driving(row["rfp_id"], requested_by="system:hitl", db=conn)
+            elif outcome == "returned":
+                if row["stage_from"] == gate.reject_to.value:
+                    await self._stop_driving(conn, row)
+                else:
+                    await continue_driving(row["rfp_id"], requested_by="system:hitl", db=conn)
         logger.info("approval %s applied (%s): %s", row["id"], outcome, note)
         return {
             "approval_id": str(row["id"]),
@@ -129,6 +142,25 @@ class HITLManager:
             "advanced": outcome == "advanced",
             "note": note,
         }
+
+    @staticmethod
+    async def _stop_driving(conn: Any, row: dict[str, Any]) -> None:
+        cur = await conn.execute(
+            "UPDATE bid_state SET autodrive = false WHERE rfp_id = %s AND autodrive",
+            (row["rfp_id"],),
+        )
+        if cur.rowcount:
+            await audit.record(
+                "decision",
+                "system:hitl",
+                rfp_id=row["rfp_id"],
+                subject=str(row["id"]),
+                detail={
+                    "event": "autodrive_off",
+                    "why": "rejected in place: the work was refused and is not re-run unattended",
+                },
+                conn=conn,
+            )
 
     @staticmethod
     async def _apply_approval(conn: Any, row: dict[str, Any]) -> tuple[str, str]:
@@ -158,10 +190,11 @@ class HITLManager:
     async def _apply_rejection(conn: Any, row: dict[str, Any], reject_to: str) -> tuple[str, str]:
         cur = await conn.execute(
             """
-            UPDATE bid_state SET current_stage = %s, stage_entered_at = now()
+            UPDATE bid_state SET current_stage = %s, stage_entered_at = now(),
+                   stage_seq = CASE WHEN current_stage = %s THEN stage_seq + 1 ELSE stage_seq END
              WHERE rfp_id = %s AND current_stage = %s
             """,
-            (reject_to, row["rfp_id"], row["stage_from"]),
+            (reject_to, reject_to, row["rfp_id"], row["stage_from"]),
         )
         if cur.rowcount != 1:
             return "stale", f"stale: bid is not at '{row['stage_from']}'; nothing moved"

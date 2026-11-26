@@ -1,0 +1,244 @@
+"""The orchestrator worker: claims queued jobs and drives bids one stage at a time.
+
+Run it as its own process (``python -m govbid.orchestrator.worker``) or inside the API process
+(``WORKER_ENABLED=true``). Run as many as you like: the queue hands each job to exactly one.
+
+Each ``tick`` does, in order:
+  1. apply decided approvals (moves bids past gates, or returns them with feedback);
+  2. reap jobs whose worker died (their lease expired);
+  3. sweep: queue every drivable bid that has no active job (the safety net);
+  4. claim at most one job and run it.
+
+What a worker will NOT do, by construction:
+  * run anything while the kill switch is on or a budget is spent (the engine checks before every
+    agent; such jobs are put back without consuming an attempt);
+  * pass a gate: it requests the approval and stops. Only a human decision moves the bid;
+  * touch a job it no longer holds: every write is fenced by the lease holder;
+  * keep retrying forever: after ``JOB_MAX_ATTEMPTS`` the job fails and the bid is escalated to
+    a human, and a bid with an open escalation is never driven.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+import socket
+import uuid
+from dataclasses import dataclass
+
+from govbid.config import get_settings
+from govbid.db import Database, get_db
+from govbid.orchestrator import driver, queue
+from govbid.orchestrator.engine import BidOrchestrator, Outcome, StageOutcome
+from govbid.orchestrator.hitl import HITLManager
+from govbid.repo import escalations
+from govbid.safety import controls
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class JobReport:
+    job_id: str
+    rfp_id: str
+    outcome: str
+    detail: str = ""
+
+
+class JobLease:
+    """The engine's proof of ownership: re-checked in the database before each step."""
+
+    def __init__(self, job: queue.Job, db: Database | None = None) -> None:
+        self._job = job
+        self._db = db
+
+    async def assert_held(self) -> None:
+        if not await queue.holds_lease(self._job, db=self._db):
+            raise queue.LeaseLost(f"job {self._job.id} is no longer held by {self._job.worker_id}")
+
+
+def default_worker_id() -> str:
+    return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+
+
+class Worker:
+    def __init__(
+        self,
+        orchestrator: BidOrchestrator | None = None,
+        *,
+        worker_id: str | None = None,
+        db: Database | None = None,
+    ) -> None:
+        self.orchestrator = orchestrator or BidOrchestrator()
+        self.worker_id = worker_id or default_worker_id()
+        self._db = db
+
+    @property
+    def db(self) -> Database:
+        return self._db or get_db()
+
+    # ------------------------------------------------------------------------- one tick
+
+    async def reconcile(self) -> None:
+        """Steps 1-3 of a tick. Each is idempotent and safe to run from any number of workers."""
+        await HITLManager(self.db).apply_all_approved()
+        await queue.reap_expired(db=self.db)
+        try:
+            await controls.assert_running(db=self.db)
+        except controls.ControlsError:
+            return  # halted: do not queue new work
+        await driver.sweep(db=self.db)
+
+    async def tick(self) -> JobReport | None:
+        await self.reconcile()
+        job = await queue.claim_next(self.worker_id, db=self.db)
+        if job is None:
+            return None
+        return await self.execute(job)
+
+    # ----------------------------------------------------------------------- one job
+
+    async def execute(self, job: queue.Job) -> JobReport:
+        heartbeat = asyncio.create_task(self._keep_lease(job), name=f"heartbeat-{job.id}")
+        try:
+            if await escalations.has_open(job.rfp_id, db=self.db):
+                await queue.complete(job, outcome="blocked_by_escalation", db=self.db)
+                return JobReport(job.id, job.rfp_id, "blocked_by_escalation")
+            outcome = await self.orchestrator.run_stage(job.rfp_id, lease=JobLease(job, self.db))
+            return await self._settle(job, outcome)
+        except queue.LeaseLost as exc:
+            logger.warning("abandoning job %s: %s", job.id, exc)
+            return JobReport(job.id, job.rfp_id, "lease_lost", str(exc))
+        except asyncio.CancelledError:
+            # Graceful shutdown: hand the job back without costing it an attempt.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(
+                    queue.defer(job, reason="worker shutting down", delay_seconds=0, db=self.db)
+                )
+            raise
+        except Exception as exc:
+            logger.exception("job %s crashed the engine", job.id)
+            return await self._retry_or_fail(job, f"{type(exc).__name__}: {exc}")
+        finally:
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await heartbeat
+
+    async def _settle(self, job: queue.Job, so: StageOutcome) -> JobReport:
+        s = get_settings()
+        o = so.outcome
+        summary = {
+            "outcome": o.value,
+            "stage": so.stage.value if so.stage else None,
+            "next_stage": so.next_stage.value if so.next_stage else None,
+            "summary": so.result.summary,
+            "reused_steps": so.reused_steps,
+        }
+
+        if o in (Outcome.ADVANCED, Outcome.AWAITING_APPROVAL, Outcome.IDLE, Outcome.STALE):
+            if not await queue.complete(job, outcome=o.value, result=summary, db=self.db):
+                return JobReport(job.id, job.rfp_id, "lease_lost")
+            if o in (Outcome.ADVANCED, Outcome.STALE):
+                # Level-triggered fallback: if this crashes, the next sweep queues it anyway.
+                await driver.continue_driving(job.rfp_id, requested_by="system:driver", db=self.db)
+            return JobReport(job.id, job.rfp_id, o.value, so.result.summary)
+
+        if o is Outcome.HALTED:
+            ok = await queue.defer(
+                job,
+                reason=f"halted: {so.reason}",
+                delay_seconds=s.JOB_HALT_RECHECK_SECONDS,
+                db=self.db,
+            )
+            return JobReport(job.id, job.rfp_id, "halted" if ok else "lease_lost", so.reason)
+
+        if o is Outcome.RETRY:
+            return await self._retry_or_fail(job, so.reason or "stage run failed")
+
+        # Outcome.FAILED: no retry can fix it
+        ok = await queue.fail(
+            job,
+            error=so.reason or "stage run failed",
+            escalation_kind=escalations.STAGE_FAILED,
+            db=self.db,
+        )
+        return JobReport(job.id, job.rfp_id, "failed" if ok else "lease_lost", so.reason)
+
+    async def _retry_or_fail(self, job: queue.Job, error: str) -> JobReport:
+        if job.attempts >= job.max_attempts:
+            ok = await queue.fail(
+                job,
+                error=f"gave up after {job.attempts} attempts: {error}",
+                escalation_kind=escalations.STAGE_FAILED,
+                db=self.db,
+            )
+            return JobReport(job.id, job.rfp_id, "failed" if ok else "lease_lost", error)
+        delay = queue.backoff_seconds(job.attempts)
+        ok = await queue.retry_later(job, error=error, delay_seconds=delay, db=self.db)
+        return JobReport(job.id, job.rfp_id, "retry_scheduled" if ok else "lease_lost", error)
+
+    async def _keep_lease(self, job: queue.Job) -> None:
+        interval = max(get_settings().JOB_LEASE_SECONDS / 3, 1)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                if not await queue.heartbeat(job, db=self.db):
+                    logger.warning("job %s: heartbeat refused, the lease is gone", job.id)
+                    return
+            except Exception:
+                logger.exception("job %s: heartbeat failed; will try again", job.id)
+
+    # ------------------------------------------------------------------------ the loop
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        poll = get_settings().WORKER_POLL_SECONDS
+        logger.info("worker %s started", self.worker_id)
+        while not stop.is_set():
+            report: JobReport | None = None
+            try:
+                report = await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("worker tick failed; continuing")
+            if report is None:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=poll)
+        logger.info("worker %s stopped", self.worker_id)
+
+
+# ------------------------------------------------------------------------------- the process
+
+
+async def _amain() -> None:
+    from govbid.db import close_db, open_db
+    from govbid.main import configure_logging
+
+    configure_logging()
+    settings = get_settings()
+    await open_db(
+        settings.require_database_url(),
+        min_size=settings.DATABASE_POOL_MIN,
+        max_size=settings.DATABASE_POOL_MAX,
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError, RuntimeError):  # Windows
+            loop.add_signal_handler(sig, stop.set)
+    try:
+        await Worker().run_forever(stop)
+    finally:
+        await close_db()
+
+
+def main() -> None:  # pragma: no cover - process entry point
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(_amain())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

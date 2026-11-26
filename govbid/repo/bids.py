@@ -164,3 +164,28 @@ async def move_stage(
         (to.value, as_uuid(rfp_id), expected_from.value),
     )
     return n == 1
+
+
+async def get_stage_state(rfp_id: Any, *, db: Database | None = None) -> dict[str, Any]:
+    """``{stage, stage_seq, autodrive}`` for a bid (one consistent read). Raises ``NotFound``."""
+    db = db or get_db()
+    row = await db.fetch_one(
+        "SELECT current_stage, stage_seq, autodrive FROM bid_state WHERE rfp_id = %s",
+        (as_uuid(rfp_id),),
+    )
+    if row is None:
+        raise NotFound(f"bid {rfp_id} not found")
+    return {
+        "stage": PipelineStage(row["current_stage"]),
+        "stage_seq": row["stage_seq"],
+        "autodrive": row["autodrive"],
+    }
+
+
+async def set_autodrive(rfp_id: Any, enabled: bool, *, db: Database | None = None) -> None:
+    """The operator's opt-in/out for unattended stage driving. Raises ``NotFound``."""
+    n = await (db or get_db()).execute(
+        "UPDATE bid_state SET autodrive = %s WHERE rfp_id = %s", (enabled, as_uuid(rfp_id))
+    )
+    if n != 1:
+        raise NotFound(f"bid {rfp_id} not found")

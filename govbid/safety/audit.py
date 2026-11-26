@@ -30,6 +30,8 @@ EVENT_TYPES = frozenset(
         "webhook",
         "outbound",
         "system",
+        "job",
+        "escalation",
     }
 )
 

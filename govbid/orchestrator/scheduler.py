@@ -1,9 +1,9 @@
 """
 APScheduler jobs for GovBid.
 
-Interim (Phase 0): in-process scheduler. Phase 2 replaces automatic stage driving and the
-approval poller with a durable Postgres job queue; Phase 3 replaces the awards job with the
-open-tender feed ingestion.
+In-process scheduler for periodic jobs. Stage driving and applying approvals are NOT here: they
+belong to the durable job queue and its worker (``govbid.orchestrator.worker``). Phase 3 replaces
+the awards job with the open-tender feed ingestion.
 """
 
 from __future__ import annotations
@@ -72,18 +72,6 @@ async def refresh_benchmarks() -> None:
         logger.exception("[scheduler] refresh_benchmarks failed")
 
 
-async def check_approvals() -> None:
-    """Apply decided approvals to their bids."""
-    try:
-        from govbid.orchestrator.hitl import HITLManager
-
-        applied = await HITLManager().apply_all_approved()
-        if applied:
-            logger.info("[scheduler] applied %d approval(s)", applied)
-    except Exception:
-        logger.exception("[scheduler] check_approvals failed")
-
-
 def setup_scheduler() -> AsyncIOScheduler:
     global _scheduler
     scheduler = AsyncIOScheduler()
@@ -115,16 +103,6 @@ def setup_scheduler() -> AsyncIOScheduler:
         hour=4,
         id="refresh_benchmarks",
         name="Refresh pricing benchmarks",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        check_approvals,
-        "interval",
-        seconds=5,
-        id="check_approvals",
-        name="Apply decided approvals",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

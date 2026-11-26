@@ -1,17 +1,22 @@
-"""Bid endpoints: list, detail, PDF upload, and stage advancement."""
+"""Bid endpoints: list, detail, PDF upload, and queueing stage work (never running it inline)."""
 
 from __future__ import annotations
 
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel, ConfigDict
 
-from govbid.api.deps import rate_limit
-from govbid.models.enums import AgentStatus, PipelineStage, Priority
+from govbid.api.deps import rate_limit, require_user
+from govbid.auth.service import Principal
+from govbid.models.enums import PipelineStage, Priority
+from govbid.orchestrator import driver, queue
+from govbid.orchestrator.engine import BidOrchestrator
 from govbid.repo import bids as bids_repo
+from govbid.repo import escalations
 from govbid.repo.errors import NotFound
+from govbid.safety import audit, controls
 from govbid.services import ingest_service
 from govbid.services.ingest_service import IngestError, ingest_pdf_bytes
 
@@ -61,18 +66,70 @@ async def get_bid(bid_id: str):
         raise HTTPException(status_code=404, detail="Bid not found") from None
 
 
-@router.post("/bids/{bid_id}/advance", dependencies=[rate_limit("advance", "RATE_LIMIT_EXPENSIVE")])
-async def advance_bid(bid_id: str):
-    """Run the next stage's agents. Gated transitions stop at a pending approval."""
-    from govbid.orchestrator.engine import BidOrchestrator
-
+async def _require_drivable(bid_id: str) -> PipelineStage:
+    """Shared preconditions for starting unattended work on a bid. Raises HTTPException."""
     try:
-        await bids_repo.get_bid_summary(bid_id)
+        stage = await bids_repo.get_stage(bid_id)
+    except NotFound:
+        stage = None
+    if stage is None:
+        raise HTTPException(status_code=404, detail="Bid not found")
+    try:
+        await controls.assert_running()
+    except controls.ControlsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    if not BidOrchestrator.has_transition(stage):
+        raise HTTPException(status_code=409, detail=f"Nothing to run from stage '{stage.value}'.")
+    if await escalations.has_open(bid_id):
+        raise HTTPException(
+            status_code=409,
+            detail="This bid has an open escalation; a human must resolve it first.",
+        )
+    return stage
+
+
+@router.post(
+    "/bids/{bid_id}/advance",
+    status_code=202,
+    dependencies=[rate_limit("advance", "RATE_LIMIT_EXPENSIVE")],
+)
+async def advance_bid(bid_id: str, principal: Principal = Depends(require_user)):
+    """Queue ONE run of the bid's current stage (idempotent: a second call is the same job).
+
+    The work happens in a worker, never in this request. Gated transitions stop at a pending
+    approval; read the outcome from ``GET /jobs/{job_id}``.
+    """
+    await _require_drivable(bid_id)
+    job_id, created = await queue.enqueue(bid_id, requested_by=principal.email)
+    return {"bid_id": bid_id, "job_id": job_id, "created": created}
+
+
+class AutodriveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+@router.put("/bids/{bid_id}/autodrive")
+async def set_autodrive(
+    bid_id: str, body: AutodriveBody, principal: Principal = Depends(require_user)
+):
+    """Opt this bid in (or out) of unattended stage driving. Off by default; gates still apply:
+    the system stops at every human approval whatever this is set to."""
+    if body.enabled:
+        await _require_drivable(bid_id)
+    try:
+        await bids_repo.set_autodrive(bid_id, body.enabled)
     except NotFound:
         raise HTTPException(status_code=404, detail="Bid not found") from None
-
-    result = await BidOrchestrator().advance_bid(bid_id)
-    payload = {"bid_id": bid_id, "result": result.model_dump()}
-    if result.status == AgentStatus.ERROR:
-        return JSONResponse(status_code=409, content=payload)
-    return payload
+    await audit.record(
+        "decision",
+        principal.email,
+        rfp_id=bid_id,
+        subject="autodrive",
+        detail={"enabled": body.enabled},
+    )
+    job_id = None
+    if body.enabled:
+        job_id = await driver.continue_driving(bid_id, requested_by=principal.email)
+    return {"bid_id": bid_id, "autodrive": body.enabled, "job_id": job_id}

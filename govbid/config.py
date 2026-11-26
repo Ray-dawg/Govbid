@@ -42,6 +42,22 @@ class Settings(BaseSettings):
     SCHEDULER_ENABLED: bool = False
     CORS_ORIGINS: str = "http://localhost:3000"
 
+    # --- Orchestrator worker (durable job queue) -------------------------------
+    # Run the stage-driving worker inside the API process. Production normally runs it as its own
+    # process instead: ``python -m govbid.orchestrator.worker``. Several workers are safe.
+    WORKER_ENABLED: bool = False
+    WORKER_POLL_SECONDS: float = Field(default=2.0, gt=0)
+    # A running job holds a lease; a worker that stops heartbeating loses it after this long and
+    # the job is retried by another worker. Must comfortably exceed one heartbeat interval.
+    JOB_LEASE_SECONDS: int = Field(default=120, ge=10)
+    # Attempts per job (a crash that expires the lease also counts), then the bid is escalated.
+    JOB_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    JOB_RETRY_BASE_SECONDS: int = Field(default=30, ge=1)
+    JOB_RETRY_MAX_SECONDS: int = Field(default=900, ge=1)
+    # While the kill switch or a budget halts work, a job is re-checked this often (free: no attempt
+    # is consumed and no agent runs).
+    JOB_HALT_RECHECK_SECONDS: int = Field(default=60, ge=1)
+
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.

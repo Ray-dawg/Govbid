@@ -76,27 +76,39 @@ async def test_unknown_bid_is_404_never_500(client: httpx.AsyncClient, bad_id: s
 
 
 async def test_advance_at_ready_is_refused(client: httpx.AsyncClient, db: Database):
+    """Nothing can run from `ready` until the Phase 7 submission gate exists: refused up front,
+    no job is queued, the bid does not move."""
     bid = await make_bid(db)
     await force_stage(db, bid["id"], "ready")
     r = await client.post(f"/api/bids/{bid['id']}/advance")
-    assert r.status_code == 409 and r.json()["result"]["status"] == "error"
+    assert r.status_code == 409 and "Nothing to run" in r.json()["detail"]
     assert (await client.get(f"/api/bids/{bid['id']}")).json()["bid"]["stage"] == "ready"
+    assert await db.fetch_val("SELECT count(*) FROM jobs") == 0
 
 
 async def test_advance_without_llm_configuration_fails_closed(
     client: httpx.AsyncClient, db: Database
 ):
+    """The request only QUEUES the work (202). When a worker runs it with no LLM configured the
+    step fails closed: the bid does not move, no approval appears, the failure is on the job."""
+    from govbid.orchestrator.worker import Worker
+
     bid = await make_bid(db)  # no LLM_MODEL / ANTHROPIC_API_KEY in the test environment
     r = await client.post(f"/api/bids/{bid['id']}/advance")
-    assert r.status_code == 409
-    assert "agents cannot run" in " ".join(r.json()["result"]["errors"])
+    assert r.status_code == 202 and r.json()["created"] is True
+    report = await Worker(db=db).tick()
+    assert report is not None and report.outcome == "retry_scheduled"
+    job = (await client.get(f"/api/jobs/{r.json()['job_id']}")).json()
+    assert job["status"] == "queued" and "agents cannot run" in job["last_error"]
     assert await db.fetch_val("SELECT current_stage FROM bid_state") == "discovered"
+    assert await db.fetch_val("SELECT count(*) FROM approval_queue") == 0
 
 
 async def test_advance_gated_stage_returns_pending_approval(
     client: httpx.AsyncClient, db: Database, monkeypatch: pytest.MonkeyPatch
 ):
     import govbid.orchestrator.engine as engine
+    from govbid.orchestrator.worker import Worker
 
     class Agent:
         async def run(self, rfp_id: str, context: dict[str, Any]) -> AgentResult:
@@ -105,8 +117,13 @@ async def test_advance_gated_stage_returns_pending_approval(
     monkeypatch.setattr(engine, "_load_agent_class", lambda name: Agent)
     bid = await make_bid(db)
     r = await client.post(f"/api/bids/{bid['id']}/advance")
-    assert r.status_code == 200
-    assert r.json()["result"]["status"] == "awaiting_approval"
+    assert r.status_code == 202
+    again = await client.post(f"/api/bids/{bid['id']}/advance")  # idempotent: the same job
+    assert again.json()["job_id"] == r.json()["job_id"] and again.json()["created"] is False
+    report = await Worker(db=db).tick()
+    assert report is not None and report.outcome == "awaiting_approval"
+    job = (await client.get(f"/api/jobs/{r.json()['job_id']}")).json()
+    assert job["status"] == "succeeded" and job["outcome"] == "awaiting_approval"
     assert (await client.get("/api/approvals")).json()["count"] == 1
 
 

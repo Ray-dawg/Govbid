@@ -25,6 +25,12 @@ budgets) are NOT environment variables: they live in the database, are changed o
 authenticated admin through `PUT /api/controls`, and every change is audited. Their shipped
 defaults are the restrictive ones: dry-run on, cap 0, no channels, budgets 0 (nothing may spend).
 | `SCHEDULER_ENABLED` | Default `false`. |
+| `WORKER_ENABLED` | Default `false`. Run the stage-driving worker inside the API process. Production normally runs `python -m govbid.orchestrator.worker` as its own process; several workers are safe. |
+| `WORKER_POLL_SECONDS` | Default `2`. How often an idle worker looks for work. |
+| `JOB_LEASE_SECONDS` | Default `120`. A running job's lease; a worker that stops heartbeating loses it and the job is retried elsewhere. |
+| `JOB_MAX_ATTEMPTS` | Default `3`. Attempts per job (a crash counts) before the bid is escalated to a human. |
+| `JOB_RETRY_BASE_SECONDS` / `JOB_RETRY_MAX_SECONDS` | Defaults `30` / `900`. Exponential backoff between attempts. |
+| `JOB_HALT_RECHECK_SECONDS` | Default `60`. While the kill switch or a budget halts work, jobs are re-checked this often; no attempt is consumed. |
 | `COST_MULTIPLIER` | Interim pricing assumption, removed in Phase 6. |
 
 Database tooling:
