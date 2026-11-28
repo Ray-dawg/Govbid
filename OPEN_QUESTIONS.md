@@ -173,6 +173,70 @@ within a phase.
   phase is built and tested against the local database and scripted/recorded fixtures only, and
   nothing can spend (budgets are 0) or send (dry-run on).
 
+## Phase 3 (ingestion)
+
+27. **Which notices become bids.** Every notice in the open-tender feed is stored (so amendments and
+    cancellations are tracked). A notice becomes a *bid* (`discovered`, not driven) unless it is
+    **construction only** (owner scope: goods, services, goods related to services). Construction
+    mixed with other categories, or no category at all, is `unknown`: it becomes a bid and a human
+    decides. Nothing else is filtered yet, so the feed's **notice types that are not an ordinary
+    competitive bid** (Request for Information, Advance Contract Award Notice, Directed Contract,
+    Request for Supply Arrangement, RFP against a Supply Arrangement, Request for Standing Offer)
+    are visible as bids. The first two usually cannot be bid on at all, and "against a Supply
+    Arrangement" needs you to already hold that arrangement. *Conservative choice made* (show, do not
+    hide); Phases 4-5 add the hard stops. *Owner:* list the supply arrangements / standing offers the
+    company holds, and say whether RFIs and ACANs should be hidden outright.
+
+28. **Closing times.** The feed publishes closing times in a fixed UTC-05:00 offset all year (its data
+    dictionary says so explicitly: a "13:00" value in summer is 2 pm in Ottawa). That is how they are
+    stored. A tender that has no closing time is refused. The deadline rules that use these times
+    (Phases 5 and 8) should keep a safety margin; they are not built yet.
+
+29. **Polite access to public data.** Only the official files at `canadabuys.canada.ca/opendata/pub/`
+    are read (Open Government Licence - Canada): the host is fixed in code and cannot be changed by
+    configuration. One request per `INGEST_MIN_REQUEST_INTERVAL_SECONDS` (5), conditional requests so
+    an unchanged file costs a header, the open file about hourly at most (the feed itself refreshes
+    about hourly). Scheduled ingestion is **off** (`INGEST_ENABLED=false`) until you turn it on.
+    *Owner:* put a contact address or URL in `INGEST_USER_AGENT`, and tell me if you want a different
+    interval. W25 (legal review of automated access and terms) is still yours.
+
+30. **Kill switch and ingestion.** The scheduled ingestion stops while the kill switch is on, like the
+    other jobs that reach outside the system. A manual run (`POST /api/ingestion/runs`, the CLI) still
+    works: it is the operator's act, spends nothing, and cancellations matter most while things are
+    paused. *Owner:* say if the kill switch should block manual runs too.
+
+31. **What a change does to a bid already under way.** If the tender behind a bid that is past
+    `discovered`, opted in for driving, or waiting on an approval or a job is **amended** (anything
+    material: description, documents, closing time, category, notice type, status), **cancelled**,
+    **closed**, **reopened** or **disappears** without explanation, unattended driving is switched
+    **off** and an escalation (`tender_amended`, `tender_cancelled`, `tender_closed`,
+    `tender_missing`) is opened for a human. Nothing is restarted automatically after you resolve it.
+    A cancelled or closed tender (or one past its closing time) is also never driven, whatever else
+    is true. Not done yet: an amendment does not by itself invalidate approvals already given on
+    earlier drafts; re-running requirements and drafts against the amended documents belongs to
+    Phases 5-6.
+
+32. **Duplicates across sources.** One row per CanadaBuys reference number. The same solicitation
+    published under different reference numbers (a MERX copy, a "Step 1 / Step 2" pair) is **not**
+    merged, and a tender you upload by hand or through WhatsApp is **not** matched to its feed notice.
+    Merging is guesswork that could hide a tender; I left it. *Owner:* say if you want matching by
+    solicitation number.
+
+33. **Tenders start being tracked when first seen open.** There is no backfill of tenders that opened
+    and closed before the first run, and expired/cancelled notices for tenders never seen open are
+    ignored. The per-fiscal-year status files are only read for tenders that disappeared from the
+    open snapshot (at most every 6 hours), the current and the previous fiscal year.
+
+34. **Language.** The feed has no reliable language field (a notice with an empty English description
+    is not necessarily French-only). French-only detection, and sending those to the human queue,
+    needs the documents and is done in Phase 4. Until then `description` is the English text, or the
+    French text when there is no English.
+
+35. **Legacy awards scrapers are off by default** (`AWARDS_SCRAPE_ENABLED=false`). They read CanadaBuys
+    web pages with guessed selectors for price benchmarks the bidding flow no longer uses (pricing
+    comes from your rate card, Phase 6). Previously they started with the scheduler. *Owner:* say if
+    you want them removed altogether.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

@@ -14,7 +14,7 @@ verified in this environment.
 | 0 | Foundations (W2, W3, W20 part, W22, W23) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-0-foundations` |
 | 1 | Safety core (W4, W16, W17) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-1-safety-core` |
 | 2 | Orchestrator (W15) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-2-orchestrator` |
-| 3 | Ingestion (W5) | Not started | |
+| 3 | Ingestion (W5) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-3-ingestion` |
 | 4 | Documents and classification (W6, W7) | Not started | |
 | 5 | Requirements and bid/no-bid (W8, W9) | Not started | |
 | 6 | Knowledge base, drafting, pricing (W10-W12) | Not started | |
@@ -22,6 +22,73 @@ verified in this environment.
 | 8 | Deadlines, notifications, tracking (W18) | Not started | |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 3: Ingestion (W5)
+
+Branch `phase-3-ingestion` (on top of `phase-2-orchestrator`; nothing pushed or merged). Exit
+criterion from the brief: *runs against recorded real feed files.*
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| Runs against recorded real feed files | The official CanadaBuys open-data files, recorded as fixtures: **82 real open notices** (chosen to cover every source prefix, notice type, category mix and amendment number, plus the awkward ones: empty description, HTML entities, the longest text, a non-ASCII solicitation number, several attachment URLs), the real "new notices" file, and **20 real Cancelled/Expired notices**. Rows are byte-for-byte what the feed published (`MANIFEST.json` has source URLs and checksums; `scripts/build_feed_fixtures.py` rebuilds them). | **[V]** `test_ingest_feed.py`, `test_ingest_fetch.py`, `test_ingest_sync.py`, `test_ingest_api.py`; the whole path runs on a real PostgreSQL, only the HTTP boundary is replaced by a host that serves the recorded bytes with real ETag / Content-Length / Content-MD5 behaviour |
+| ...and against the live feed | The **entire real open-tender file (925 notices) was applied to a real database**: 925 tenders, 925 versions, 774 bids, 151 construction-only notices kept without bids, 0 rejected rows. A second run fetched the feed **live through the real HTTP client**, verified it and found it byte-identical (sha256) to the saved copy, so it stopped as `unchanged` after one request. | **[V]** one-off run (throwaway script, not committed), embedded PostgreSQL 16 + the real network |
+| One row per tender (dedupe) | Keyed by CanadaBuys `referenceNumber`; a unique index enforces it. Re-reading the same bytes costs one conditional request; a re-ordered copy of the same notices adds nothing. | **[V]** `test_reading_the_same_file_again_is_a_cheap_no_op`, `test_the_same_notices_in_a_different_file_are_not_duplicated`, `test_the_database_itself_refuses_a_second_row_for_one_reference` |
+| Amendments and closing-date changes | A changed notice gets a new immutable version and an `amended` event listing which fields moved; a moved closing time also gets `closing_date_changed` with direction and hours. An older amendment number never overwrites a newer one. | **[V]** `test_an_amendment_makes_a_new_version_...`, `test_a_closing_date_moved_earlier_...`, `test_an_older_amendment_never_overwrites_...` |
+| Cancellations | A tender that leaves the open snapshot is `missing`; the per-fiscal-year status files say Cancelled/Expired and the tender is cancelled/closed with the timestamp; past its closing time it is closed without any lookup; unexplained ones are flagged. | **[V]** `test_a_tender_that_vanishes_and_is_cancelled_...`, `test_an_expired_status_closes_the_tender`, `test_a_vanished_tender_whose_closing_time_passed_...`, `test_a_tender_that_vanishes_unexplained_...` |
+| A change under a bid already moving stops it | Amended, cancelled, closed, reopened or unexplained-missing tender plus a bid past `discovered` (or opted in, or waiting on an approval or job): autodrive is switched **off** and an escalation is opened (audited, never duplicated). A bid nobody started is just updated. A cancelled, closed or past-deadline tender is never driven, whatever else is true. | **[V]** `test_amending_a_tender_under_an_in_flight_bid_...`, `test_a_cancelled_closed_or_past_tender_is_never_driven` |
+| Fails closed | A damaged, truncated, wrong-format or suspicious file changes nothing: bad structure, non-UTF-8, missing column, a download that fails its Content-Length/MD5, a snapshot far smaller than the last, too many rejected rows, an unreachable host, and a database error half way through (the whole feed rolls back). One bad row is skipped with its reason recorded. | **[V]** `test_a_snapshot_far_smaller_...`, `test_a_file_with_many_bad_rows_...`, `test_a_failure_while_applying_rolls_the_whole_feed_back`, and the parser and fetcher files |
+| Polite, one host | Fixed official https host only (redirects too); identifying User-Agent; 5 s between requests; conditional requests; retry with back-off honouring `Retry-After`; size cap. The test suite cannot reach the real network (an autouse guard). | **[V]** `test_ingest_fetch.py`, `test_the_suite_cannot_reach_the_real_network` |
+| The tests have teeth | Eight protections were broken one at a time (stale amendments, the in-flight stop, the shrunken-snapshot check, the closing-time offset, the MD5 check, the host allow-list, the never-drive-a-cancelled-tender guard, apply atomicity) and a test failed each time. (My first atomicity mutation did not actually change behaviour and "survived"; it was redone correctly and is caught.) | **[V]** mutation run, every file restored; the script is not committed |
+| Full suite | **516 passed, 0 failed, 0 xfailed** in one process against real PostgreSQL (312 s), up from 414 (+102: 36 parser, 19 fetcher, 28 sync, 19 API/scheduler/guards). `ruff check .` and `ruff format --check .` clean (141 files). No existing test was changed except two additive edits: the migration test now also expects the four new tables, and section 6 item 17 moved from deferred to fixed. | **[V]** |
+
+### What changed
+
+* **Migration 013**: feed facts on `rfps` (reference number, amendment, notice type, procurement
+  method, categories, scope, notice URL, attachment URLs, content hash, feed state, first/last seen,
+  closed/cancelled times); `feed_runs` (one row per fetch, at most one running per feed),
+  `feed_rejects`, `tender_versions` and `tender_events` (append-only; the database refuses updates).
+* **`govbid/ingestion/`**: `feed.py` (strict parser: structure errors refuse the file, row errors
+  reject the row; text cleaned, never interpreted; closing times in the feed's fixed UTC-05:00),
+  `fetch.py` (polite verified downloader), `sync.py` (one transaction per feed; the rules above),
+  `runner.py`, CLI `python -m govbid.ingestion run|status`.
+* **API** (behind the session): `GET /api/ingestion/runs[/{id}]`, `POST /api/ingestion/runs`
+  (background, one at a time), `GET /api/tenders` (filter by scope, status, text),
+  `GET /api/tenders/{id}/history` (every version and event).
+* **Scheduler**: `ingest_open_tenders` every `INGEST_INTERVAL_MINUTES` when `INGEST_ENABLED`
+  (default off); stops on the kill switch. The legacy awards-page scrapers now need
+  `AWARDS_SCRAPE_ENABLED` (default off).
+* **Driving guard**: the driver predicate, the engine and the API all refuse to work on a
+  cancelled, closed or past-deadline tender.
+* STATUS_REPORT section 6 item 17 (wrong scrape target) moves from deferred to fixed, with named
+  evidence tests in `test_section6_traceability.py`.
+
+### Deferred / not verified
+
+* **[U]** No *real* amendment, closing-date move or cancellation of a tender we had seen open has
+  been observed yet: the live feed had not republished between my two fetches. Those tests use real
+  rows with named columns edited (the edits are visible in the tests); the real files prove the
+  parsing and the first-load and dedupe path. Run `python -m govbid.ingestion run` against the live
+  feed over a few days to watch real changes.
+* **[U]** The 26 MB per-fiscal-year status file was exercised through recorded rows, not downloaded
+  live inside the sync path (I downloaded it once to build fixtures).
+* **[U]** GitHub Actions, Python 3.12, Docker (unchanged from earlier phases).
+* **[R]** Applying a feed runs row by row inside one transaction; later hourly runs write only
+  changed rows, but the first 925-row load is 925 inserts and was not timed against a remote
+  database.
+* Attachments are listed, not downloaded; the notice's third-party portal links are stored but not
+  yet classified (Phase 4).
+* An amendment does not yet invalidate approvals already given (OPEN_QUESTIONS 31); that needs
+  requirements and drafts (Phases 5-6).
+
+### Owner actions for Phase 3
+
+1. Put a contact address or URL in `INGEST_USER_AGENT`, then set `INGEST_ENABLED=true` (with
+   `SCHEDULER_ENABLED=true`) when you want hourly ingestion; or run `python -m govbid.ingestion run`.
+2. Read OPEN_QUESTIONS 27-35. Most useful from you: which supply arrangements / standing offers the
+   company holds, and whether RFIs and ACANs should be hidden outright.
+3. W25 (legal review of automated access and bid-document terms) is still yours.
 
 ## Phase 2: Orchestrator (W15)
 
