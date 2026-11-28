@@ -161,6 +161,18 @@ within a phase.
 26. **`/advance` changed meaning.** It used to run the LLM inside the HTTP request; it now queues
     one run and returns 202 with a job id. The frontend (Phase 9) must poll the job or the bid.
 
+## Owner decisions received (after Phase 2)
+
+* **Q23 confirmed:** rejecting at compliance or review sends the bid back and re-runs it with the
+  feedback (if opted in); rejecting at qualification keeps it in place and switches autodrive off.
+* **Q24 confirmed:** retry defaults stay at 3 attempts, 30 s backoff doubling to a 15 min cap.
+* **Q25 decided:** the worker runs as its own process (`python -m govbid.orchestrator.worker`);
+  `WORKER_ENABLED` stays false in the API process.
+* **Phase 1 owner actions (admin account, `LLM_MODEL`/`ANTHROPIC_API_KEY`, budgets, WhatsApp
+  secrets, Q14/Q15) are deferred by the owner to the end, "at full testing".** Until then every
+  phase is built and tested against the local database and scripted/recorded fixtures only, and
+  nothing can spend (budgets are 0) or send (dry-run on).
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector
