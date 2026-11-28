@@ -31,6 +31,10 @@ defaults are the restrictive ones: dry-run on, cap 0, no channels, budgets 0 (no
 | `JOB_MAX_ATTEMPTS` | Default `3`. Attempts per job (a crash counts) before the bid is escalated to a human. |
 | `JOB_RETRY_BASE_SECONDS` / `JOB_RETRY_MAX_SECONDS` | Defaults `30` / `900`. Exponential backoff between attempts. |
 | `JOB_HALT_RECHECK_SECONDS` | Default `60`. While the kill switch or a budget halts work, jobs are re-checked this often; no attempt is consumed. |
+| `INGEST_ENABLED` | Default `false`. Ingest the CanadaBuys open-tender feed every `INGEST_INTERVAL_MINUTES` (default `60`, minimum `15`) from the in-process scheduler (needs `SCHEDULER_ENABLED=true`). Manual runs (`python -m govbid.ingestion run`, `POST /api/ingestion/runs`) always work. The feed URLs are fixed in code to the official `canadabuys.canada.ca` open-data files. |
+| `INGEST_USER_AGENT` | Sent with every request. Add a contact address or URL so the site operator can reach you. |
+| `INGEST_MIN_REQUEST_INTERVAL_SECONDS`, `INGEST_TIMEOUT_SECONDS`, `INGEST_MAX_BYTES` | Politeness (default 5 s between requests to a host), request timeout, and the largest file accepted. |
+| `INGEST_MIN_ROWS_RATIO`, `INGEST_MAX_REJECT_RATIO` | Fail-closed sanity checks: a snapshot with fewer rows than this share of the previous one (default `0.5`), or with more rejected rows than this share of the file (default `0.05`), is refused whole. |
 | `COST_MULTIPLIER` | Interim pricing assumption, removed in Phase 6. |
 
 Database tooling:

@@ -1,0 +1,23 @@
+{
+  "license": "Open Government Licence - Canada",
+  "files": {
+    "open_snapshot_A.csv": {
+      "source": "https://canadabuys.canada.ca/opendata/pub/openTenderNotice-ouvertAvisAppelOffres.csv",
+      "source_sha256": "6aad6fce51b7196420251a4cbc2651906bf502b491fff65d42ad2feb550e2023",
+      "source_rows": 925,
+      "kept_rows": 82
+    },
+    "new_A.csv": {
+      "source": "https://canadabuys.canada.ca/opendata/pub/newTenderNotice-nouvelAvisAppelOffres.csv",
+      "source_sha256": "4d8843524197f69fd926ee987e5cf6e1db7d6433522951faed5b2d5f3144c948",
+      "source_rows": 1,
+      "kept_rows": 1
+    },
+    "status_2026_2027.csv": {
+      "source": "https://canadabuys.canada.ca/opendata/pub/2026-2027-TenderNotice-AvisAppelOffres.csv",
+      "source_sha256": "80de5f262d2069768b332a9bf73bcb67edc101b736d3c8ce784d00b2cdc70ef9",
+      "source_rows": 4401,
+      "kept_rows": 20
+    }
+  }
+}

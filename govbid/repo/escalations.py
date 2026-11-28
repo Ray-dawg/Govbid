@@ -20,6 +20,11 @@ from govbid.safety import audit
 STAGE_FAILED = "stage_failed"
 NO_TRANSITION = "no_transition"
 LEASE_EXPIRED = "job_lease_expired"
+# Raised by ingestion when the tender behind an in-flight bid changes or goes away.
+TENDER_AMENDED = "tender_amended"
+TENDER_CANCELLED = "tender_cancelled"
+TENDER_CLOSED = "tender_closed"
+TENDER_MISSING = "tender_missing"
 
 
 async def raise_escalation(

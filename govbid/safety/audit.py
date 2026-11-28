@@ -32,6 +32,7 @@ EVENT_TYPES = frozenset(
         "system",
         "job",
         "escalation",
+        "ingestion",
     }
 )
 

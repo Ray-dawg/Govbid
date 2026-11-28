@@ -85,6 +85,9 @@ async def _require_drivable(bid_id: str) -> PipelineStage:
             status_code=409,
             detail="This bid has an open escalation; a human must resolve it first.",
         )
+    closed = await bids_repo.open_for_bidding(bid_id)
+    if closed is not None:
+        raise HTTPException(status_code=409, detail=f"Not running this bid: {closed}.")
     return stage
 
 

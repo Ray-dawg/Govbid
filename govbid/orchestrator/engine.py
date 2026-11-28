@@ -187,6 +187,16 @@ class BidOrchestrator:
                 reason=f"no transition from {stage.value}",
             )
 
+        # A cancelled or closed tender is never worked on, however the run was requested.
+        closed = await bids_repo.open_for_bidding(rid)
+        if closed is not None:
+            return out(
+                Outcome.IDLE,
+                _error(rid, "orchestrator", f"Not running this bid: {closed}."),
+                stage=stage,
+                reason=closed,
+            )
+
         try:
             await controls.assert_running()
         except controls.ControlsError as exc:

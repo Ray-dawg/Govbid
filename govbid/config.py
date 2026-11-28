@@ -58,6 +58,24 @@ class Settings(BaseSettings):
     # is consumed and no agent runs).
     JOB_HALT_RECHECK_SECONDS: int = Field(default=60, ge=1)
 
+    # --- Open-tender ingestion (CanadaBuys open data; Phase 3) ---------------------
+    # The feed URLs are NOT settings: they are fixed to the official https://canadabuys.canada.ca
+    # open-data files so a changed environment can never point the fetcher somewhere else.
+    # Scheduled ingestion is off until the operator turns it on; `python -m govbid.ingestion` and
+    # POST /api/ingestion/runs always work.
+    INGEST_ENABLED: bool = False
+    INGEST_INTERVAL_MINUTES: int = Field(default=60, ge=15)
+    # Sent with every request. Add a contact address or URL so the site operator can reach you.
+    INGEST_USER_AGENT: str = "GovBid-ingest/1.0 (public open-data client)"
+    # Minimum pause between two requests to the same host (politeness).
+    INGEST_MIN_REQUEST_INTERVAL_SECONDS: float = Field(default=5.0, ge=1.0)
+    INGEST_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0)
+    INGEST_MAX_BYTES: int = Field(default=150 * 1024 * 1024, ge=1024)
+    # Fail closed on a suspicious feed: fewer rows than this share of the previous snapshot, or more
+    # rejected rows than this share of the file, stops the run before anything is applied.
+    INGEST_MIN_ROWS_RATIO: float = Field(default=0.5, ge=0, le=1)
+    INGEST_MAX_REJECT_RATIO: float = Field(default=0.05, ge=0, le=1)
+
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.

@@ -182,6 +182,25 @@ async def get_stage_state(rfp_id: Any, *, db: Database | None = None) -> dict[st
     }
 
 
+async def open_for_bidding(rfp_id: Any, *, db: Database | None = None) -> str | None:
+    """``None`` when the tender behind this bid can still be bid on, else the reason it cannot.
+
+    A cancelled or closed tender, or one whose closing time has passed, is never worked on by the
+    system, whatever else is true of the bid.
+    """
+    row = await (db or get_db()).fetch_one(
+        "SELECT status, closing_date, closing_date <= now() AS past FROM rfps WHERE id = %s",
+        (as_uuid(rfp_id),),
+    )
+    if row is None:
+        raise NotFound(f"bid {rfp_id} not found")
+    if row["status"] != "active":
+        return f"the tender is {row['status']}"
+    if row["past"]:
+        return "the tender's closing time has passed"
+    return None
+
+
 async def set_autodrive(rfp_id: Any, enabled: bool, *, db: Database | None = None) -> None:
     """The operator's opt-in/out for unattended stage driving. Raises ``NotFound``."""
     n = await (db or get_db()).execute(

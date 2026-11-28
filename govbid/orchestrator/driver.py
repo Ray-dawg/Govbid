@@ -4,7 +4,8 @@ A bid is drivable only if ALL of these hold:
   * the operator turned ``autodrive`` on for it (default off; nothing is driven unasked);
   * it has no open escalation (a human must look at it first);
   * it is not waiting on a human gate (an approval pending, or decided but not yet applied);
-  * its stage has a transition (``ready`` waits for the Phase 7 submission gate).
+  * its stage has a transition (``ready`` waits for the Phase 7 submission gate);
+  * its tender is still open for bids: not cancelled, not closed, closing time not passed.
 
 Two callers use it: ``continue_driving`` (right after a stage change, in the same transaction as
 the change, so a crash cannot lose the continuation) and ``sweep`` (a level-triggered safety net
@@ -29,7 +30,10 @@ Queryable = Database | AsyncConnection
 _DRIVABLE = """
 SELECT b.rfp_id, b.current_stage
   FROM bid_state b
+  JOIN rfps r ON r.id = b.rfp_id
  WHERE b.autodrive
+   AND r.status = 'active'
+   AND (r.closing_date IS NULL OR r.closing_date > now())
    AND NOT EXISTS (SELECT 1 FROM escalations e
                     WHERE e.rfp_id = b.rfp_id AND e.resolved_at IS NULL)
    AND NOT EXISTS (SELECT 1 FROM approval_queue a

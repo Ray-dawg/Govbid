@@ -2,8 +2,8 @@
 APScheduler jobs for GovBid.
 
 In-process scheduler for periodic jobs. Stage driving and applying approvals are NOT here: they
-belong to the durable job queue and its worker (``govbid.orchestrator.worker``). Phase 3 replaces
-the awards job with the open-tender feed ingestion.
+belong to the durable job queue and its worker (``govbid.orchestrator.worker``). Open-tender
+ingestion (Phase 3) runs here when ``INGEST_ENABLED`` is set; the historical awards jobs remain.
 """
 
 from __future__ import annotations
@@ -27,6 +27,27 @@ async def _halted() -> bool:
     except controls.ControlsError as exc:
         logger.warning("[scheduler] skipped: %s", exc)
         return True
+
+
+async def ingest_open_tenders() -> None:
+    """Read the CanadaBuys open-tender feed. Skipped while the kill switch is on."""
+    if await _halted():
+        return
+    try:
+        from govbid.ingestion.fetch import PoliteFetcher
+        from govbid.ingestion.runner import run_ingestion
+
+        fetcher = PoliteFetcher()
+        try:
+            summaries = await run_ingestion(feed="open", trigger="schedule", fetcher=fetcher)
+        finally:
+            await fetcher.aclose()
+        for s in summaries:
+            logger.info(
+                "[scheduler] tenders %s: %s %s", s.feed, s.status, s.counts or s.error or ""
+            )
+    except Exception:
+        logger.exception("[scheduler] ingest_open_tenders failed")
 
 
 async def ingest_awards_recent() -> None:
@@ -74,7 +95,20 @@ async def refresh_benchmarks() -> None:
 
 def setup_scheduler() -> AsyncIOScheduler:
     global _scheduler
+    from govbid.config import get_settings
+
     scheduler = AsyncIOScheduler()
+    if get_settings().INGEST_ENABLED:
+        scheduler.add_job(
+            ingest_open_tenders,
+            "interval",
+            minutes=get_settings().INGEST_INTERVAL_MINUTES,
+            id="ingest_open_tenders",
+            name="Ingest CanadaBuys open tenders",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
     scheduler.add_job(
         ingest_awards_recent,
         "interval",
