@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     # rejected rows than this share of the file, stops the run before anything is applied.
     INGEST_MIN_ROWS_RATIO: float = Field(default=0.5, ge=0, le=1)
     INGEST_MAX_REJECT_RATIO: float = Field(default=0.05, ge=0, le=1)
+    # The legacy contract-AWARDS scrapers read CanadaBuys web pages (not the open-data files) and
+    # feed price benchmarks that the bidding flow no longer uses. Off unless an operator wants them.
+    AWARDS_SCRAPE_ENABLED: bool = False
 
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with

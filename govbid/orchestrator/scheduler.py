@@ -109,27 +109,28 @@ def setup_scheduler() -> AsyncIOScheduler:
             max_instances=1,
             coalesce=True,
         )
-    scheduler.add_job(
-        ingest_awards_recent,
-        "interval",
-        hours=6,
-        id="ingest_awards_recent",
-        name="Ingest recent contract awards",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        refresh_award_data,
-        "cron",
-        day_of_week="mon",
-        hour=2,
-        id="refresh_award_data",
-        name="Refresh contract award data",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
+    if get_settings().AWARDS_SCRAPE_ENABLED:
+        scheduler.add_job(
+            ingest_awards_recent,
+            "interval",
+            hours=6,
+            id="ingest_awards_recent",
+            name="Ingest recent contract awards",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            refresh_award_data,
+            "cron",
+            day_of_week="mon",
+            hour=2,
+            id="refresh_award_data",
+            name="Refresh contract award data",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
     scheduler.add_job(
         refresh_benchmarks,
         "cron",

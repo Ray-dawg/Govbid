@@ -92,6 +92,10 @@ async def test_every_expected_table_exists(db: Database):
         "naics_reference",
         "department_reference",
         "schema_migrations",
+        "feed_runs",
+        "feed_rejects",
+        "tender_versions",
+        "tender_events",
     }
     have = {
         r["tablename"]

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from govbid.api.deps import rate_limit, require_user
 from govbid.auth.service import Principal
 from govbid.db import get_db
+from govbid.ingestion.fetch import PoliteFetcher
 from govbid.ingestion.runner import run_ingestion
 from govbid.repo.bids import as_uuid
 from govbid.repo.errors import NotFound
@@ -23,6 +24,9 @@ from govbid.safety import audit
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# How a manual run builds its downloader. A seam for tests, which swap the HTTP boundary.
+make_fetcher = PoliteFetcher
 
 _RUN_COLUMNS = (
     "id, feed, url, trigger, requested_by, status, started_at, finished_at, counts, error, "
@@ -98,10 +102,15 @@ async def start_run(request: Request, body: RunBody, principal: Principal = Depe
     )
 
     async def _go() -> None:
+        fetcher = make_fetcher()
         try:
-            await run_ingestion(feed=body.feed, trigger="manual", requested_by=principal.email)
+            await run_ingestion(
+                feed=body.feed, trigger="manual", requested_by=principal.email, fetcher=fetcher
+            )
         except Exception:
             logger.exception("[ingest] manual run crashed")
+        finally:
+            await fetcher.aclose()
 
     tasks: set[asyncio.Task] = request.app.state.__dict__.setdefault("ingest_tasks", set())
     task = asyncio.create_task(_go(), name=f"ingest-{body.feed}")

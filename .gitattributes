@@ -4,3 +4,6 @@
 *.md text eol=lf
 *.sh text eol=lf
 *.yml text eol=lf
+# Recorded feed files must stay byte-for-byte what the publisher sent (no newline conversion).
+govbid/tests/fixtures/canadabuys/*.csv -text
+govbid/tests/fixtures/canadabuys/*.json -text

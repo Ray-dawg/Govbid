@@ -60,6 +60,21 @@ def _isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite never touches the internet: the feed downloader must be given a test transport."""
+    from govbid.ingestion import fetch
+
+    original = fetch.PoliteFetcher._http
+
+    def guarded(self: fetch.PoliteFetcher) -> Any:
+        if self._client is None:
+            raise AssertionError("a test tried to open a real HTTP client")
+        return original(self)
+
+    monkeypatch.setattr(fetch.PoliteFetcher, "_http", guarded)
+
+
 @pytest.fixture
 def llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")

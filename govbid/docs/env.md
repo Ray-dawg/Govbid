@@ -35,6 +35,7 @@ defaults are the restrictive ones: dry-run on, cap 0, no channels, budgets 0 (no
 | `INGEST_USER_AGENT` | Sent with every request. Add a contact address or URL so the site operator can reach you. |
 | `INGEST_MIN_REQUEST_INTERVAL_SECONDS`, `INGEST_TIMEOUT_SECONDS`, `INGEST_MAX_BYTES` | Politeness (default 5 s between requests to a host), request timeout, and the largest file accepted. |
 | `INGEST_MIN_ROWS_RATIO`, `INGEST_MAX_REJECT_RATIO` | Fail-closed sanity checks: a snapshot with fewer rows than this share of the previous one (default `0.5`), or with more rejected rows than this share of the file (default `0.05`), is refused whole. |
+| `AWARDS_SCRAPE_ENABLED` | Default `false`. The legacy contract-awards scrapers read CanadaBuys web pages (not the open-data files) for price benchmarks. They only run when this is on (and the scheduler is). |
 | `COST_MULTIPLIER` | Interim pricing assumption, removed in Phase 6. |
 
 Database tooling:

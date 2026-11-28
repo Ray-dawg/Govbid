@@ -117,6 +117,13 @@ FIXED: dict[int, list[str]] = {
         "test_second_run_is_a_noop",
         "test_similarity_functions_work",
     ],
+    17: [  # wrong scrape target: awards pages instead of open tenders (High; Phase 3)
+        "test_every_recorded_notice_parses_with_no_rejects",
+        "test_first_ingest_stores_every_notice_with_its_history_and_a_bid_where_in_scope",
+        "test_an_amendment_makes_a_new_version_and_records_what_moved",
+        "test_a_tender_that_vanishes_and_is_cancelled_is_cancelled_and_its_bid_stopped",
+        "test_only_the_official_https_host_can_be_fetched",
+    ],
     20: [  # embedding configuration contradictions (High)
         "test_wrong_vector_width_fails_closed",
         "test_voyage_provider_requires_its_own_key_not_the_anthropic_key",
@@ -130,11 +137,6 @@ FIXED: dict[int, list[str]] = {
 
 # (phase, what already mitigates it). These are NOT claimed as fixed.
 DEFERRED: dict[int, tuple[str, str]] = {
-    17: (
-        "Phase 3",
-        "Scrapers still target awards pages, not open tenders. Phase 3 replaces them with the "
-        "official open-tender feed. Mitigation now: the scheduler's external jobs stop on the kill switch.",
-    ),
     18: (
         "Phase 6",
         "Pricing still has no rate card. Mitigation now: no agent has a tool that writes a price "
