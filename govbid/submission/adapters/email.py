@@ -1,0 +1,152 @@
+"""The email adapter: one message, over SMTP, to the one address the tender names.
+
+What it will not do: send unencrypted to any host but this machine, send to more than the destination
+(and the optional copy to the company's own mailbox), or guess. It distinguishes the two ways a send can
+go wrong, because they need opposite handling:
+
+  * NotSent    - the server refused before it accepted the message (cannot connect, will not
+                 authenticate, refused the sender or the recipient, or answered the end of the message
+                 with an error). Nothing was delivered. The attempt is recorded as failed.
+  * Uncertain  - the connection died or timed out while the message was being handed over. It may have
+                 arrived. It is never retried: a person checks the mailbox and says what happened.
+
+SMTP "accepted" means the sending server took responsibility for the message. It does not mean the buyer
+has it: the receipt says so (OPEN_QUESTIONS 62).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import smtplib
+import ssl
+from datetime import UTC, datetime
+from ipaddress import ip_address
+
+from govbid.config import Settings, get_settings
+from govbid.submission import EMAIL, LIVE
+from govbid.submission.adapters.base import (
+    Adapter,
+    Authorization,
+    NotSent,
+    OutboundMessage,
+    Receipt,
+    Unauthorized,
+    Uncertain,
+    valid_address,
+)
+
+_LOCAL = {"localhost"}
+
+
+def _is_local(host: str) -> bool:
+    if host.lower() in _LOCAL:
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class EmailAdapter(Adapter):
+    channel = EMAIL
+    mode = LIVE
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings or get_settings()
+
+    async def _deliver(self, auth: Authorization, message: OutboundMessage | None) -> Receipt:
+        if message is None:
+            raise NotSent("there is no message to send")
+        if auth.destination != message.to:
+            raise Unauthorized(
+                "the message is addressed to someone the authorisation does not name"
+            )
+        s = self.settings
+        if not s.SMTP_HOST or not valid_address(s.SUBMISSION_FROM):
+            raise NotSent("the email channel is not configured (SMTP_HOST and SUBMISSION_FROM)")
+        if s.SMTP_SECURITY == "none" and not _is_local(s.SMTP_HOST):
+            raise NotSent("a bid is never sent unencrypted to a host other than this machine")
+        if message.sender != s.SUBMISSION_FROM:
+            raise Unauthorized("the message is not from the configured sender")
+        recipients = [message.to] + ([message.copy_to] if message.copy_to else [])
+        return await asyncio.to_thread(self._send, s, message, recipients)
+
+    @staticmethod
+    def _send(s: Settings, message: OutboundMessage, recipients: list[str]) -> Receipt:
+        smtp: smtplib.SMTP
+        try:
+            if s.SMTP_SECURITY == "ssl":
+                smtp = smtplib.SMTP_SSL(
+                    s.SMTP_HOST,
+                    s.SMTP_PORT,
+                    timeout=s.SMTP_TIMEOUT_SECONDS,
+                    context=ssl.create_default_context(),
+                )
+            else:
+                smtp = smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=s.SMTP_TIMEOUT_SECONDS)
+        except (OSError, smtplib.SMTPException) as exc:
+            raise NotSent(f"could not connect to the mail server: {exc}") from None
+        try:
+            # Everything up to and including the recipients happens BEFORE any message data is handed
+            # over, so a failure here cannot have delivered anything.
+            try:
+                smtp.ehlo()
+                if s.SMTP_SECURITY == "starttls":
+                    smtp.starttls(context=ssl.create_default_context())
+                    smtp.ehlo()
+                if s.SMTP_USERNAME:
+                    smtp.login(s.SMTP_USERNAME, s.SMTP_PASSWORD)
+                code, reply = smtp.mail(message.sender)
+                if code != 250:
+                    raise NotSent(f"the mail server refused the sender: {code} {_text(reply)}")
+                for r in recipients:
+                    code, reply = smtp.rcpt(r)
+                    if code not in (250, 251):
+                        raise NotSent(f"the mail server refused {r}: {code} {_text(reply)}")
+            except NotSent:
+                raise
+            except (OSError, smtplib.SMTPException) as exc:
+                raise NotSent(f"the mail server refused the connection: {exc}") from None
+            try:
+                code, reply = smtp.data(message.raw)
+            except smtplib.SMTPDataError as exc:
+                # The server answered the end of the message with an error: it did not accept it.
+                raise NotSent(f"the mail server did not accept the message: {exc}") from None
+            except (OSError, smtplib.SMTPException) as exc:
+                raise Uncertain(
+                    f"the connection failed while the message was being handed over: {exc}"
+                ) from None
+            if code != 250:
+                raise NotSent(f"the mail server did not accept the message: {code} {_text(reply)}")
+            return Receipt(
+                "smtp",
+                {
+                    "smtp_response": f"{code} {_text(reply)}",
+                    "message_id": message.message_id,
+                    "to": message.to,
+                    "copy_to": message.copy_to,
+                    "subject": message.subject,
+                    "attachments": list(message.attachments),
+                    "message_bytes": len(message.raw),
+                    "message_sha256": hashlib.sha256(message.raw).hexdigest(),
+                    "accepted_at": datetime.now(UTC).isoformat(),
+                    "note": "accepted by the sending mail server; delivery to the buyer is not confirmed",
+                },
+            )
+        finally:
+            try:
+                smtp.quit()
+            except Exception:  # noqa: BLE001 - the message is already decided one way or the other
+                try:
+                    smtp.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def _text(reply: bytes | str) -> str:
+    return reply.decode("utf-8", "replace") if isinstance(reply, bytes) else str(reply)

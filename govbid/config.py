@@ -121,6 +121,30 @@ class Settings(BaseSettings):
     # relevant text than this is recorded as incompletely extracted, never silently truncated.
     REQUIREMENTS_MAX_WINDOWS: int = Field(default=15, ge=1, le=100)
 
+    # --- Assembly and submission (Phase 7) -----------------------------------------
+    # The size of the finished email (attachments are encoded, which makes them about a third larger)
+    # may not exceed this. A tender that states a smaller limit wins; the smaller of the two applies.
+    SUBMISSION_MAX_MESSAGE_MB: float = Field(default=10.0, gt=0, le=100)
+    # No single file may exceed this many MB.
+    SUBMISSION_MAX_FILE_MB: float = Field(default=8.0, gt=0, le=100)
+    # A bid is never sent in the last minutes before closing: it may not arrive in time.
+    SUBMISSION_MIN_MINUTES_BEFORE_CLOSE: int = Field(default=15, ge=1)
+    # The email channel. With no host configured it cannot send at all. Credentials are the owner's;
+    # nothing here has a default that works.
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = Field(default=587, ge=1, le=65535)
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    # "starttls" (port 587), "ssl" (port 465) or "none". "none" is refused for any host that is not this
+    # machine: a bid is never sent unencrypted.
+    SMTP_SECURITY: Literal["starttls", "ssl", "none"] = "starttls"
+    SMTP_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    # The envelope sender and From header of a submission (the company's own bid mailbox).
+    SUBMISSION_FROM: str = ""
+    # A copy of every sent bid goes here too (the company's own mailbox), so there is a record outside
+    # the system. Optional.
+    SUBMISSION_COPY_TO: str = ""
+
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.

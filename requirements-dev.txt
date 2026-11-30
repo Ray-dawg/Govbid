@@ -13,3 +13,4 @@ pgserver>=0.1.4
 
 # Draws the scanned pages the OCR tests read (also a dependency of the OCR engine)
 pillow>=10.0.0
+aiosmtpd>=1.4.6  # a local SMTP sink: the email adapter is tested against a real SMTP conversation on loopback
