@@ -1,7 +1,7 @@
 """The complete catalog of agent tools. Every tool here is narrow, typed and bound to the run.
 
 Reading the catalog is the audit: if a capability is not in this file, no agent has it.
-Notably absent, on purpose: any tool touching ``approval_queue``, ``bid_state``,
+Notably absent, on purpose: any tool that writes the knowledge base or the rate card, any tool that sets a price rate, and any tool touching ``approval_queue``, ``bid_state``,
 ``system_controls``, ``users``/``sessions``, ``audit_log``/``agent_logs``/``llm_usage``,
 ``company_profile`` or ``templates`` for WRITING, and any "run SQL" / "write to table X" tool.
 """
@@ -156,6 +156,34 @@ async def _get_company_profile(_: _NoInput) -> dict[str, Any]:
         {
             "company_profile": rows,
             "note": "Only facts on records with verified=true may be asserted in a bid.",
+        }
+    )
+
+
+async def _list_company_facts(_: _NoInput) -> dict[str, Any]:
+    rows = await get_db().fetch_all(
+        "SELECT id, kind, key, title, statement, source, expires_at FROM kb_usable_facts "
+        "ORDER BY kind, title"
+    )
+    return _jsonable(
+        {
+            "facts": rows,
+            "note": "These are the ONLY company facts you may assert, and only by citing one as "
+            "[[fact:<id>]]: the system then writes the fact's own statement. If a fact you need is not "
+            "here, write [NEEDS INPUT: what is missing]. Never paraphrase or invent a claim.",
+        }
+    )
+
+
+async def _list_rate_card(_: _NoInput) -> dict[str, Any]:
+    rows = await get_db().fetch_all(
+        "SELECT id, role, unit, rate, currency, source, expires_at FROM rate_card_usable ORDER BY role, unit"
+    )
+    return _jsonable(
+        {
+            "rate_card": rows,
+            "note": "The company's verified rates. Prices are built ONLY from these; you choose the "
+            "entry and the quantity, never the rate. If the card is empty, no price can be built.",
         }
     )
 
@@ -558,25 +586,90 @@ class SaveSectionsInput(StrictInput):
     sections: list[SectionIn] = Field(min_length=1, max_length=100)
 
 
+async def _tender_text_for(rid: Any) -> str:
+    """The words numbers may be restated from: the notice and the requirements read from it."""
+    db = get_db()
+    row = await db.fetch_one("SELECT title, description FROM rfps WHERE id = %s", (rid,))
+    reqs = await db.fetch_all(
+        "SELECT title, description, source_quote FROM requirements WHERE rfp_id = %s", (rid,)
+    )
+    parts = [(row or {}).get("title") or "", (row or {}).get("description") or ""]
+    for r in reqs:
+        parts += [r["title"] or "", r["description"] or "", r["source_quote"] or ""]
+    return "\n".join(parts)
+
+
 async def _save_proposal_sections(i: SaveSectionsInput) -> dict[str, Any]:
+    from govbid.drafting.claims import DraftError, render
+
     rid = bound_rfp_id()
     agent = current_run().agent_name
+    tender_text = await _tender_text_for(rid)
+    rendered = []
+    for s in i.sections:
+        try:
+            rendered.append(await render(get_db(), s.content, tender_text=tender_text))
+        except DraftError as exc:
+            # Nothing is stored: a draft that cites what it may not is refused whole.
+            raise ToolInputError(f"section {s.section_number}: {exc}") from None
+
+    import uuid as _uuid
+
+    from govbid.db import Jsonb
+
     async with get_db().transaction() as conn:
-        for s in i.sections:
-            words = len(s.content.split())
+        for s, r in zip(i.sections, rendered, strict=True):
+            words = len(r.text.split())
+            # A section with open issues is a draft, whatever status was asked for.
+            status = "draft" if r.blocking else s.status
+            args = (
+                s.title, r.text, status, agent, words,
+                [_uuid.UUID(f) for f in r.fact_ids], Jsonb(r.snapshots), Jsonb(r.issues), r.blocking,
+            )  # fmt: skip
             cur = await conn.execute(
-                "UPDATE proposal_sections SET title = %s, content = %s, status = %s, "
-                "agent_id = %s, word_count = %s, version = version + 1 "
-                "WHERE rfp_id = %s AND section_number = %s",
-                (s.title, s.content, s.status, agent, words, rid, s.section_number),
+                "UPDATE proposal_sections SET title = %s, content = %s, status = %s, agent_id = %s, "
+                "word_count = %s, fact_ids = %s, fact_snapshots = %s, issues = %s, blocking = %s, "
+                "version = version + 1 WHERE rfp_id = %s AND section_number = %s",
+                (*args, rid, s.section_number),
             )
             if cur.rowcount == 0:
                 await conn.execute(
-                    "INSERT INTO proposal_sections (rfp_id, section_number, title, content, "
-                    "status, agent_id, word_count) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (rid, s.section_number, s.title, s.content, s.status, agent, words),
+                    "INSERT INTO proposal_sections (rfp_id, section_number, title, content, status, "
+                    "agent_id, word_count, fact_ids, fact_snapshots, issues, blocking) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (rid, s.section_number, *args),
                 )
-    return {"saved": len(i.sections)}
+    return {
+        "saved": len(i.sections),
+        "open_issues": [
+            {"section": s.section_number, **issue}
+            for s, r in zip(i.sections, rendered, strict=True)
+            for issue in r.issues
+        ],
+    }
+
+
+class PriceLineIn(StrictInput):
+    rate_card_id: str = Field(
+        min_length=36, max_length=36, description="An id from list_rate_card."
+    )
+    quantity: float = Field(gt=0, le=1_000_000)
+    description: str = Field(min_length=1, max_length=300)
+
+
+class ProposePriceInput(StrictInput):
+    lines: list[PriceLineIn] = Field(min_length=1, max_length=100)
+
+
+async def _propose_price_lines(i: ProposePriceInput) -> dict[str, Any]:
+    from govbid.kb.pricing import propose
+
+    row = await propose(
+        bound_rfp_id(),
+        [line.model_dump() for line in i.lines],
+        created_by=current_run().agent_name,
+    )
+    return _jsonable({"status": row["status"], "total": row["total"], "issues": row["issues"]})
 
 
 class ComplianceItemIn(StrictInput):
@@ -691,6 +784,20 @@ CATALOG: dict[str, Tool] = {
             "Read the company profile with each fact's verified flag and source.",
             _NoInput,
             _get_company_profile,
+            "read",
+        ),
+        _t(
+            "list_company_facts",
+            "Read the company facts that are verified and unexpired: the only ones a draft may cite.",
+            _NoInput,
+            _list_company_facts,
+            "read",
+        ),
+        _t(
+            "list_rate_card",
+            "Read the company's verified rate-card entries (prices are built only from these).",
+            _NoInput,
+            _list_rate_card,
             "read",
         ),
         _t(
@@ -812,6 +919,13 @@ CATALOG: dict[str, Tool] = {
             "Store the requirements extracted from this bid's tender.",
             SaveRequirementsInput,
             _save_requirements,
+            "write",
+        ),
+        _t(
+            "propose_price_lines",
+            "Price this bid: pick rate-card entries and quantities; the system computes the amounts.",
+            ProposePriceInput,
+            _propose_price_lines,
             "write",
         ),
         _t(

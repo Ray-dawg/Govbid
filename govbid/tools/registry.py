@@ -55,14 +55,11 @@ AGENT_TOOLS: dict[str, tuple[str, ...]] = {
         "save_requirements",
         "save_compliance_items",
     ),
-    "pricing": (
+    "pricing": (  # no benchmarks, no markup: only the company's verified rate card
         "get_rfp",
         "list_requirements",
-        "get_company_profile",
-        "search_awards",
-        "pricing_benchmarks",
-        "adjust_inflation",
-        "compare_pricing",
+        "list_rate_card",
+        "propose_price_lines",
     ),
     "architecture": (
         "get_rfp",
@@ -77,7 +74,7 @@ AGENT_TOOLS: dict[str, tuple[str, ...]] = {
         "get_rfp_chunks",
         "list_requirements",
         "list_proposal_sections",
-        "get_company_profile",
+        "list_company_facts",
         "list_templates",
         "embed_search",
         "save_proposal_sections",

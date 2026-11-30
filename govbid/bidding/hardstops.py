@@ -61,24 +61,31 @@ class Reason:
 
 @dataclass(frozen=True)
 class CompanyFacts:
-    """What the company can truthfully claim today: only verified, unexpired records count."""
+    """What the company can truthfully claim today, from the knowledge base: only records a person
+    verified, with a source, that have not expired.
+
+    ``certifications`` holds only such positive records. ``verified`` means a person has also verified
+    that the list is COMPLETE (a ``certifications_complete`` status record), which is what lets an
+    absence count as "not held". Without that, an absence is just "not known".
+    """
 
     verified: bool = False
-    certifications: frozenset[str] = frozenset()  # lower-case names, e.g. "iso 9001", "indigenous"
+    certifications: frozenset[str] = frozenset()  # lower-case names, e.g. "iso 9001"
+    indigenous_status: bool | None = None  # a verified yes/no about the company, if one exists
 
     @property
     def indigenous(self) -> bool | None:
         """``True``/``False`` once the company's status is verified; ``None`` while it is not."""
-        if not self.verified:
-            return None
-        return any(
-            "indigenous" in c or "psib" in c or "aboriginal" in c for c in self.certifications
-        )
+        if any("indigenous" in c or "psib" in c or "aboriginal" in c for c in self.certifications):
+            return True
+        if self.indigenous_status is not None:
+            return self.indigenous_status
+        return False if self.verified else None
 
     def holds(self, name: str) -> bool | None:
-        if not self.verified:
-            return None
-        return any(name in c for c in self.certifications)
+        if any(name in c for c in self.certifications):
+            return True
+        return False if self.verified else None
 
 
 @dataclass

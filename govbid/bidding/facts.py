@@ -14,6 +14,7 @@ Kinds:
   insurance    value {"amount": float | None}
   form         value {"name": "Integrity Declaration Form"}
   validity     value {"days": int}
+  page_limit   value {"pages": int}
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ VALUE = "value"
 INSURANCE = "insurance"
 FORM = "form"
 VALIDITY = "validity"
+PAGE_LIMIT = "page_limit"
 
 
 @dataclass
@@ -119,6 +121,11 @@ _FORM = re.compile(
     r"submission|offer|bid|proposal|financial|pricing|sub-?contractor|conflict of interest)\s+"
     r"(?:\w+\s+){0,2}form)\b",
     re.I,
+)
+_PAGE_LIMIT = re.compile(
+    r"(?:maximum|max\.?|not (?:to )?exceed|no more than|limited to|limit of|up to|at most)\s+(?:of\s+)?"
+    r"(\d{1,3})\s+(?:single[- ]sided\s+|double[- ]sided\s+|letter[- ]size\s+)?pages?"
+    r"|(\d{1,3})[- ]pages?\s+(?:maximum|max|limit)"
 )
 _VALIDITY = re.compile(
     r"(?:bid|offer|proposal|tender)s?\s+(?:validity|(?:must|shall) (?:remain|be) (?:valid|open|irrevocable))"
@@ -219,6 +226,9 @@ def extract_facts(source: R.Source) -> list[Fact]:
         for fm in _FORM.finditer(text[a:b]):
             add(FORM, {"name": " ".join(fm.group(1).split()).title()}, a, b)
             break
+        pl = _PAGE_LIMIT.search(sent)
+        if pl:  # the pattern itself carries "not exceed": a negation check would undo it
+            add(PAGE_LIMIT, {"pages": int(next(g for g in pl.groups() if g))}, a, b)
         v = _VALIDITY.search(sent)
         if v:
             days = next(int(g) for g in v.groups() if g)

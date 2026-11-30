@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from govbid.bidding import NEEDS_INPUT, NO_BID, PROCEED
@@ -39,17 +39,25 @@ class Evaluation:
 
 
 async def company_facts(db: Database) -> H.CompanyFacts:
-    """The company's claims that are verified today. Nothing else may be relied on."""
-    row = await db.fetch_one("SELECT * FROM company_profile ORDER BY created_at LIMIT 1")
-    if row is None or not row["verified"]:
-        return H.CompanyFacts()
-    expires: date | None = row.get("expires_at")
-    if expires is not None and expires < datetime.now(UTC).date():
-        return H.CompanyFacts()
-    certs = frozenset(
-        str(c).strip().lower() for c in (row["certifications"] or []) if str(c).strip()
+    """The company's claims that are verified today (the knowledge base). Nothing else may be relied on."""
+    rows = await db.fetch_all(
+        "SELECT kind, key, title, data FROM kb_usable_facts "
+        "WHERE kind IN ('certification', 'registration', 'status')"
     )
-    return H.CompanyFacts(True, certs)
+    certs: set[str] = set()
+    complete = False
+    indigenous: bool | None = None
+    for r in rows:
+        name = (r["key"] or r["title"]).strip().lower()
+        if r["kind"] == "status":
+            value = (r["data"] or {}).get("value")
+            if name == "certifications_complete" and value is True:
+                complete = True
+            elif name == "indigenous_business" and isinstance(value, bool):
+                indigenous = value
+        else:
+            certs.add(name)
+    return H.CompanyFacts(complete, frozenset(certs), indigenous)
 
 
 async def gather_facts(
@@ -123,7 +131,9 @@ async def evaluate_bid(
     applied = {
         "unattended_value_cap": float(ctl.unattended_value_cap),
         "min_hours_to_close": settings.BID_MIN_HOURS_TO_CLOSE,
-        "company_facts_verified": company.verified,
+        "company_facts_verified": company.verified
+        or bool(company.certifications)
+        or company.indigenous_status is not None,
         "underway": underway,
     }
     digest = digest_of(docs)

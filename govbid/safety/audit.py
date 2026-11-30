@@ -35,6 +35,9 @@ EVENT_TYPES = frozenset(
         "ingestion",
         "document",
         "classification",
+        "knowledge",
+        "draft",
+        "pricing",
     }
 )
 

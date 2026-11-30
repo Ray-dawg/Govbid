@@ -36,6 +36,9 @@ NOT_AUTONOMOUS = "not_autonomous"  # DIRECT but not an ordinary RFP (notice type
 # Raised by the bid / no-bid hard stops (Phase 5).
 HARD_STOP = "hard_stop"  # a reason not to bid that more information will not change
 NEEDS_INPUT_ITEM = "needs_input"  # a fact a person must supply or a decision they must make
+# Raised when a draft or a price cannot be completed from what the company has verified (Phase 6).
+DRAFT_NEEDS_INPUT = "draft_needs_input"  # a section cites nothing it may claim, or lacks a fact
+PRICING_INPUT = "pricing_input"  # no verified rate card entry to price from
 PREPARATION_FAILED = "preparation_failed"  # downloading / parsing / classifying itself failed
 
 

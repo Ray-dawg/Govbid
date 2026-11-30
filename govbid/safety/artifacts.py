@@ -66,7 +66,8 @@ async def _drafts_snapshot(db: Queryable, rfp_id: Any) -> dict[str, Any]:
     )
     sections = await _all(
         db,
-        "SELECT section_number, status, version, content FROM proposal_sections "
+        "SELECT section_number, status, version, content, blocking, fact_snapshots "
+        "FROM proposal_sections "
         "WHERE rfp_id = %s ORDER BY section_number, id",
         (rfp_id,),
     )
@@ -97,7 +98,15 @@ async def _pricing_snapshot(db: Queryable, rfp_id: Any) -> dict[str, Any]:
         "WHERE rfp_id = %s ORDER BY labour_category, id",
         (rfp_id,),
     )
-    return {"pricing": [{**r, "notes": _digest(r["notes"])} for r in rows]}
+    proposal = await _one(
+        db,
+        "SELECT status, lines, total, issues FROM current_price_proposals WHERE rfp_id = %s",
+        (rfp_id,),
+    )
+    return {
+        "pricing": [{**r, "notes": _digest(r["notes"])} for r in rows],
+        "price_proposal": proposal,
+    }
 
 
 async def live_snapshot(
