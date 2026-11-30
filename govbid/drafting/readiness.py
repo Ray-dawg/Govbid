@@ -105,7 +105,40 @@ async def check(db: Database, rfp_id: Any) -> Readiness:
         issues.append(
             {"code": "no_price", "detail": "no price has been built from the company's rate card"}
         )
-    elif price["status"] != "ready":
+    elif price["status"] == "ready":
+        if price["content_hash"] != rfp["content_hash"]:
+            issues.append(
+                {
+                    "code": "price_stale",
+                    "detail": "the tender was amended after this price was built; price it again",
+                }
+            )
+        ids = [line["rate_card_id"] for line in price["lines"]]
+        usable = {
+            str(r["id"]): r
+            for r in await db.fetch_all(
+                "SELECT id, rate FROM rate_card_usable WHERE id::text = ANY(%s)", (ids,)
+            )
+        }
+        for line in price["lines"]:
+            row = usable.get(line["rate_card_id"])
+            if row is None:
+                issues.append(
+                    {
+                        "code": "rate_no_longer_usable",
+                        "detail": f"the rate for {line['role']} is no longer verified, or has expired or been retired",
+                    }
+                )
+            elif str(row["rate"]) != str(line["rate"]) and float(row["rate"]) != float(
+                line["rate"]
+            ):
+                issues.append(
+                    {
+                        "code": "rate_changed",
+                        "detail": f"the rate for {line['role']} changed after this price was built",
+                    }
+                )
+    else:
         issues.append(
             {
                 "code": "price_needs_input",

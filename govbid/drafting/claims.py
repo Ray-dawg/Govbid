@@ -120,9 +120,13 @@ async def render(db: Database, content: str, *, tender_text: str = "") -> Render
                     "sentence": NEEDS.sub("", sentence).strip()[:300],
                 }
             )
-        has_cite = bool(CITE.search(sentence))
-        if not has_cite and not gap:
-            problem = _unsupported(sentence, allowed_numbers)
+        # A citation exempts the cited statement, never the words around it: the sentence is checked
+        # with the citations taken out, and only what the cited facts themselves say counts as support.
+        support = " ".join(usable[m.group(1).lower()]["statement"] for m in CITE.finditer(sentence))
+        if not gap:
+            problem = _unsupported(
+                CITE.sub(" ", sentence), allowed_numbers | _numbers(support), support
+            )
             if problem:
                 issues.append(
                     {
@@ -148,13 +152,16 @@ def _rejoin(content: str, spans: list[tuple[int, int]], parts: list[str]) -> str
     return "".join(out)
 
 
-def _unsupported(sentence: str, allowed_numbers: set[str]) -> str | None:
+def _unsupported(sentence: str, allowed_numbers: set[str], support: str = "") -> str | None:
     """Why this uncited sentence reads as a claim about the company, or ``None``."""
     plain = _REF.sub(" ", sentence)
     if plain.lstrip().startswith("#") or len(plain.split()) < 4:
         return None  # a heading or a fragment
     has_ref = bool(_REF.search(sentence))
-    if _CREDENTIAL.search(plain) and not has_ref:
+    unbacked = [
+        m.group(0) for m in _CREDENTIAL.finditer(plain) if m.group(0).lower() not in support.lower()
+    ]
+    if unbacked and not has_ref:
         return "mentions a credential, registration or clearance without citing a verified fact"
     if _HISTORY.search(plain):
         return "states the company's experience or history without citing a verified fact"

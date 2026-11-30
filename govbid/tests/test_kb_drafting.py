@@ -862,3 +862,79 @@ async def test_a_draft_for_a_real_tender_restates_its_requirements_but_cannot_cl
     )
     assert bad["open_issues"][0]["code"] == "unsupported_claim"
     assert (await section(db, rfp["id"], "2"))["blocking"] is True
+
+
+# ================================================================================ review hardening
+
+
+async def test_a_citation_does_not_launder_the_words_around_it(db: Database):
+    fact = await new_fact(db, verified=True)
+    cite = f"[[fact:{fact['id']}]]"
+    for smuggled in (
+        f"We have delivered 40 federal projects, {cite}",
+        f"The company has over 20 years of experience and {cite}",
+        f"We hold a top secret clearance, as shown here: {cite}",
+    ):
+        r = await render(db, smuggled)
+        assert r.blocking and r.issues[0]["code"] == "unsupported_claim", smuggled
+    # a plain lead-in that only points at the cited fact is fine, and so is a credential the fact itself names
+    for fine in (
+        f"Our certification: {cite}",
+        f"ISO 9001 certification: {cite}",
+        f"Quality. {cite}",
+    ):
+        assert (await render(db, fine)).issues == [], fine
+    # numbers the cited fact states are supported by it
+    assert (await render(db, f"Since 2015, see: {cite}")).issues == []
+
+
+async def test_what_the_cited_facts_and_priced_rates_are_today_is_part_of_what_a_person_approves(
+    db: Database,
+):
+    bid = await make_bid(db)
+    built = await make_ready(db, bid)
+    before = artifacts.canonical(await artifacts.live_snapshot(bid["id"], "review", db=db))
+
+    await kb.unverify("fact", built["fact"]["id"], actor=PERSON, reason="lapsed", db=db)
+    after_fact = artifacts.canonical(await artifacts.live_snapshot(bid["id"], "review", db=db))
+    assert after_fact != before
+    await kb.verify("fact", built["fact"]["id"], actor=PERSON, source="Renewed certificate", db=db)
+    assert artifacts.canonical(await artifacts.live_snapshot(bid["id"], "review", db=db)) == before
+
+    # an expiry arriving by the calendar (the trigger is off only to simulate time passing)
+    async with db.transaction() as conn:
+        await conn.execute("ALTER TABLE rate_card DISABLE TRIGGER trg_rate_card_unverify")
+        await conn.execute(
+            "UPDATE rate_card SET expires_at = current_date - 1 WHERE id = %s",
+            (built["rate"]["id"],),
+        )
+        await conn.execute("ALTER TABLE rate_card ENABLE TRIGGER trg_rate_card_unverify")
+    assert artifacts.canonical(await artifacts.live_snapshot(bid["id"], "review", db=db)) != before
+
+
+async def test_a_price_is_ready_only_while_its_rates_are_usable_unchanged_and_the_tender_is_the_same(
+    db: Database,
+):
+    bid = await make_bid(db)
+    built = await make_ready(db, bid)
+    assert (await readiness.check(db, bid["id"])).ready
+
+    await kb.unverify("rate", built["rate"]["id"], actor=PERSON, reason="under review", db=db)
+    assert [i["code"] for i in (await readiness.check(db, bid["id"])).issues] == [
+        "rate_no_longer_usable"
+    ]
+
+    # edited and verified again at a different rate: usable, but not the rate the price was built from
+    await kb.edit("rate", built["rate"]["id"], actor=PERSON, changes={"rate": 1500}, db=db)
+    await kb.verify("rate", built["rate"]["id"], actor=PERSON, source="Revised sheet", db=db)
+    assert [i["code"] for i in (await readiness.check(db, bid["id"])).issues] == ["rate_changed"]
+
+    await pricing.propose(
+        bid["id"],
+        [{"rate_card_id": str(built["rate"]["id"]), "quantity": 3, "description": "Analyst"}],
+        created_by="x",
+        db=db,
+    )
+    assert (await readiness.check(db, bid["id"])).ready
+    await db.execute("UPDATE rfps SET content_hash = 'amended-version' WHERE id = %s", (bid["id"],))
+    assert [i["code"] for i in (await readiness.check(db, bid["id"])).issues] == ["price_stale"]

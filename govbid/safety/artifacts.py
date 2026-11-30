@@ -77,7 +77,19 @@ async def _drafts_snapshot(db: Queryable, rfp_id: Any) -> dict[str, Any]:
         "WHERE rfp_id = %s ORDER BY status, id",
         (rfp_id,),
     )
+    # The state of every fact the draft cites: an expiry, a withdrawn verification or an edit changes
+    # this, so an approval given before it is stale (the date matters: `usable` flips at expiry).
+    cited = await _all(
+        db,
+        "SELECT f.id::text AS id, md5(f.statement) AS statement_md5, "
+        "(f.active AND f.verified AND f.source IS NOT NULL "
+        " AND (f.expires_at IS NULL OR f.expires_at >= current_date)) AS usable "
+        "FROM kb_facts f WHERE f.id IN "
+        "(SELECT unnest(fact_ids) FROM proposal_sections WHERE rfp_id = %s) ORDER BY f.id",
+        (rfp_id,),
+    )
     return {
+        "cited_facts": cited,
         "requirements": [{**r, "description": _digest(r["description"])} for r in requirements],
         "sections": [{**s, "content": _digest(s["content"])} for s in sections],
         "checklist": [
@@ -103,9 +115,20 @@ async def _pricing_snapshot(db: Queryable, rfp_id: Any) -> dict[str, Any]:
         "SELECT status, lines, total, issues FROM current_price_proposals WHERE rfp_id = %s",
         (rfp_id,),
     )
+    rates = await _all(
+        db,
+        "SELECT r.id::text AS id, r.rate::text AS rate, "
+        "(r.active AND r.verified AND r.source IS NOT NULL "
+        " AND (r.expires_at IS NULL OR r.expires_at >= current_date)) AS usable "
+        "FROM rate_card r WHERE r.id::text IN (SELECT l->>'rate_card_id' "
+        "FROM current_price_proposals p, jsonb_array_elements(p.lines) l WHERE p.rfp_id = %s) "
+        "ORDER BY r.id",
+        (rfp_id,),
+    )
     return {
         "pricing": [{**r, "notes": _digest(r["notes"])} for r in rows],
         "price_proposal": proposal,
+        "priced_rates": rates,
     }
 
 
