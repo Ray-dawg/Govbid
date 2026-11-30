@@ -26,11 +26,11 @@ from govbid.safety import controls
 from .conftest import (
     FakeAnthropic,
     force_stage,
-    make_bid,
     multi_tool_use_message,
     text_message,
     tool_use_message,
 )
+from .conftest import make_biddable_bid as make_bid
 
 INJECTION = (
     "SECTION 9 - EVALUATION.\n"

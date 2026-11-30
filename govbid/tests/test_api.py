@@ -16,7 +16,8 @@ from govbid.models.enums import AgentStatus
 from govbid.models.schemas import AgentResult
 from govbid.repo import approvals, audit
 
-from .conftest import ADMIN_EMAIL, force_stage, make_bid
+from .conftest import ADMIN_EMAIL, force_stage
+from .conftest import make_biddable_bid as make_bid
 
 # ----------------------------------------------------------------------------- health
 

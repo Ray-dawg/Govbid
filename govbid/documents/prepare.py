@@ -11,6 +11,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from govbid.bidding.requirements import extract_requirements
+from govbid.bidding.service import evaluate_bid
 from govbid.classification.service import ACTOR, Outcome, classify, load_rfp
 from govbid.config import Settings, get_settings
 from govbid.db import Database, get_db
@@ -128,6 +130,11 @@ async def prepare_tender(
             await fetcher.aclose()
 
     cls = outcome.classification
+    # Requirements are read by rules for every prepared tender (free). The hard stops are evaluated for
+    # the ones that could be bid on unattended, the only ones a model might be asked about.
+    await extract_requirements(db, rid, use_model=False, requested_by=requested_by)
+    if cls["autonomous_eligible"]:
+        await evaluate_bid(db, rid)
     await db.execute(
         """
         UPDATE tender_preparations

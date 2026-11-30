@@ -221,6 +221,37 @@ async def force_stage(db: Database, rfp_id: Any, stage: str) -> None:
         await conn.execute("ALTER TABLE bid_state ENABLE TRIGGER trg_bid_state_guard_stage")
 
 
+async def make_biddable(db: Database, rfp_id: Any) -> None:
+    """Test SETUP: a bid that passes every hard stop (in scope, closing in 60 days, one document read).
+
+    The hard stops run before any model is asked, so tests of the stage machinery start from a bid
+    that clears them. Tests of the hard stops themselves build their own tenders instead.
+    """
+    await db.execute(
+        # A tender that came from the feed keeps its own scope and closing time.
+        "UPDATE rfps SET scope_status = CASE WHEN scope_status = 'unknown' THEN 'in_scope' "
+        "ELSE scope_status END, closing_date = COALESCE(closing_date, now() + interval '60 days') "
+        "WHERE id = %s",
+        (rfp_id,),
+    )
+    await db.execute(
+        """
+        INSERT INTO tender_documents (rfp_id, origin, source_url, name, status, sha256, storage_key,
+            detected_type, text, text_chars, parse_method, language)
+        VALUES (%s, 'upload', 'upload:test-setup', 'tender.txt', 'parsed', %s, %s, 'txt',
+                'A requirement to supply managed hosting services.', 50, 'text', 'en')
+        ON CONFLICT DO NOTHING
+        """,
+        (rfp_id, "0" * 64, "0" * 64),
+    )
+
+
+async def make_biddable_bid(db: Database, **overrides: Any) -> dict[str, Any]:
+    bid = await make_bid(db, **overrides)
+    await make_biddable(db, bid["id"])
+    return bid
+
+
 async def make_eligible(db: Database, rfp_id: Any) -> None:
     """Test SETUP: record that this bid's tender is classified DIRECT with every document read.
 
@@ -228,6 +259,7 @@ async def make_eligible(db: Database, rfp_id: Any) -> None:
     autonomous path is open for. Tests of classification itself never use this: they run the
     real classifier on real notices.
     """
+    await make_biddable(db, rfp_id)
     await db.execute(
         """
         INSERT INTO classifications (rfp_id, content_hash, docs_digest, label, method,

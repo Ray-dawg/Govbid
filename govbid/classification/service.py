@@ -66,6 +66,7 @@ async def load_rfp(db: Database, rfp_id: Any) -> dict[str, Any]:
     row = await db.fetch_one(
         "SELECT id, title, solicitation_number, reference_number, notice_type, notice_url, "
         "attachment_urls, feed, description, content_hash, scope_status, status, closing_date, "
+        "estimated_value, "
         "department, source FROM rfps WHERE id = %s",
         (as_uuid(rfp_id),),
     )

@@ -339,6 +339,67 @@ within a phase.
     raised, and only when the reason for them has gone; a person's items are never closed for them.
     A tender that stops being eligible has `autodrive` switched off.
 
+## Phase 5 (requirements and bid / no-bid)
+
+45. **The hard stops, as built.** These are code (`govbid/bidding/hardstops.py`), run before any model is
+    asked, and nothing a model says can undo them. NO_BID (a reason that more information will not change):
+    construction-only notices; a tender that is not open or whose closing time has passed; **any stated
+    security requirement (your decision: clearance-gated tenders are excluded, whatever the company holds)**;
+    a closing time less than **72 hours** away (`BID_MIN_HOURS_TO_CLOSE`, my number: say if it should differ);
+    a stated value above the unattended cap, **when a cap is set** (cap 0 means nothing is unattended, so
+    the final approval gate in Phase 7 decides and this stop does not apply); a set-aside the company is
+    *verified* not to qualify for; a required ISO or Controlled Goods registration the company is verified not
+    to hold. NEEDS_INPUT (a person must supply or settle something): scope undecided, no closing time,
+    a document that was not read, a value not stated while a cap is set, and any set-aside or certification
+    the company cannot *verifiably* claim. PROCEED only when none apply.
+    *Owner:* confirm the 72 hours and the exclusion list; tell me which certifications beyond ISO and
+    Controlled Goods should count.
+
+46. **No company fact is verified yet, so every tender that needs one is NEEDS_INPUT.** A company claim
+    counts only if it is verified and unexpired (your rule). Today there is one `company_profile` row, it
+    is unverified, and it holds only the legal name. The full per-fact knowledge base (verified / source /
+    expiry per certification, person and past project) is Phase 6; until then `company_profile.verified`
+    and its `certifications` list are the only interface, and a person can set them. A conditional
+    set-aside notice ("if two or more Indigenous businesses submit a bid, the procurement is set aside")
+    is also a question until the company's status is verified: it is a risk, not a bar, once it is.
+    *Owner:* state whether the company is an Indigenous business under PSIB and which certifications
+    it holds, so they can be verified and recorded.
+
+47. **What this does to the real feed.** I ran the hard stops over the 725 tenders open on 2026-11-30:
+    131 NO_BID (98 close within 72 hours, 38 state a security requirement), 594 NEEDS_INPUT, **0 PROCEED**.
+    Every one is at least NEEDS_INPUT because their documents are *not read* (downloads are blocked by
+    robots.txt, OPEN_QUESTIONS 36), so no tender reaches a model until you decide how documents are
+    obtained. Also 38 set-aside questions and 9 notices whose own text both says and denies a security
+    requirement (a person reads those).
+
+48. **Requirements: what is extracted and how.** By rules, free, for every prepared tender: numbered
+    mandatory (M) and rated (R) criteria with their points, plus clearances, certifications, forms,
+    insurance and bid validity, each stored with the document, page and verbatim words. The model stage
+    (`REQUIREMENTS_LLM_ENABLED`, off, never run against a real model) finds the unnumbered ones: no tools,
+    typed answer, every item must quote its window word for word, a run with any unverifiable item or a
+    failure is recorded INCOMPLETE. Not done: the deadline is read from the notice, not extracted as a
+    requirement; the stage machine's existing DecomposerAgent still writes its own rows (origin `agent`),
+    so a bid can have rows from both until Phase 6 makes drafting consume one set. Wiring the model stage
+    into the stage machine is left for Phase 6, where drafting needs it.
+
+49. **A person settles scope.** `POST /api/bids/{id}/scope` records in or out of scope with a reason.
+    It lasts until the notice is amended (the feed then re-derives scope and a person decides again).
+    Construction mixed with other categories, or a notice with no category, stays a question until then.
+
+50. **The value is a weak signal.** The feed has no estimated value; the system reads the highest dollar
+    amount in a sentence about value, estimate, budget or ceiling. That can be wrong in both directions
+    (a unit price is ignored below $1,000; a ceiling can be a different contract's). It matters only once
+    you set an unattended cap.
+
+51. **No override of a hard stop.** If a person disagrees with a NO_BID, today they bid outside the
+    system or change the facts it rests on (scope, the company's verified record, a controls value). I did
+    not build "override with a reason" because a stop that can be clicked away is not a stop. *Owner:* say if
+    you want one, and for which stops.
+
+52. **The qualification model's recommendation** (go / no-go and score) is now kept on the bid
+    (`go_no_go`, `qualification_score`) when it runs; the approval is still the person's, and a hard-stop
+    NO_BID sets `go_no_go` to false without any model.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

@@ -109,6 +109,7 @@ _ROUTER_MODULES = (
     "routes_jobs",
     "routes_ingestion",
     "routes_documents",
+    "routes_bidding",
     "routes_whatsapp",
 )
 

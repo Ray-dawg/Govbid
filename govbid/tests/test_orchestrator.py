@@ -15,7 +15,8 @@ from govbid.orchestrator.engine import BidOrchestrator
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import approvals, bids
 
-from .conftest import FakeAnthropic, force_stage, make_bid, tool_use_message
+from .conftest import FakeAnthropic, force_stage, tool_use_message
+from .conftest import make_biddable_bid as make_bid
 
 S = PipelineStage
 

@@ -16,12 +16,60 @@ verified in this environment.
 | 2 | Orchestrator (W15) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-2-orchestrator` |
 | 3 | Ingestion (W5) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-3-ingestion` |
 | 4 | Documents and classification (W6, W7) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-4-documents` |
-| 5 | Requirements and bid/no-bid (W8, W9) | Not started | |
+| 5 | Requirements and bid/no-bid (W8, W9) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-5-requirements` |
 | 6 | Knowledge base, drafting, pricing (W10-W12) | Not started | |
 | 7 | Assembly and submission adapters (W13, W14) | Not started | |
 | 8 | Deadlines, notifications, tracking (W18) | Not started | |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 5: Requirements and bid / no-bid (W8, W9)
+
+Branch `phase-5-requirements` (on top of `phase-4-documents`; nothing pushed or merged).
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| Deterministic hard stops before any model | Scope, tender not open, **any security requirement (owner: excluded)**, deadline under 72 h, value over the unattended cap, set-aside and certification the company is *verified* not to meet; NEEDS_INPUT for undecided scope, unread documents, missing value (when a cap is set) and any company fact that is not verified. PROCEED only when none apply. A pure function, tested row by row, and on real notices. | **[V]** `test_bid_hardstops.py` (38) |
+| The model is never consulted at a hard stop, and cannot undo one | The engine evaluates the stops at the discovered stage first; a stop returns `BLOCKED` (job finished, not retried, nothing drives on, no approval, queue item raised). The qualification model runs only after PROCEED and its recommendation is kept on the bid; the approval is still the person's. | **[V]** `test_no_model_is_asked_at_a_hard_stop_...`, `test_a_blocked_job_is_finished_...`, `test_the_model_runs_after_every_stop_has_passed_...` |
+| Decision persisted, auditable, traceable | Append-only `bid_decisions` with the stops, the quotation, every fact read, and the controls applied; the database refuses a PROCEED with a stop, a NO_BID with no reason, and any update. Re-evaluating costs nothing and writes only on change; a tender flips to NO_BID by itself as its deadline nears or the cap changes. | **[V]** `test_bid_decision.py` |
+| Requirement extraction with enforced structure and validation | By rules (free, every prepared tender): numbered M / R criteria with points, clearances, certifications, forms, insurance, bid validity, each stored with document, page and the verbatim words (the database refuses a rules or model row without its quotation). The model stage is typed (`submit_result`, no tools), every item must quote its window word for word, any unverifiable item, failure, injection flag or window overflow marks the extraction INCOMPLETE. | **[V]** with real documents and a scripted model; **[U]** real model |
+| Real feed | The hard stops evaluated over the 725 tenders open on 2026-11-30 in 5 s: 131 NO_BID (98 deadline, 38 clearance), 594 NEEDS_INPUT, 0 PROCEED (every one has unread documents because downloads are blocked, OPEN_QUESTIONS 36 and 47); 139 criteria and facts extracted by rules; audit chain intact. | **[V]** one-off script (not committed) |
+| The tests have teeth | Ten protections broken one at a time (clearance stop, unverified-facts handling, deadline minimum, unread-documents question, value cap, the model gate in the engine, `BLOCKED` job handling, autodrive switch-off, model quote verification, write-only-on-change); every one is caught. | **[V]** script not committed |
+| Full suite | **743 tests (673 before): 742 passed on the full run (407 s, real PostgreSQL) and 1 failed** (a test helper moved a feed tender's closing time, which an ingestion test then saw as a change). The helper was fixed to keep a feed tender's own values, and every module that uses it was rerun (228 passed); the whole suite was not rerun in one process after the fix. `ruff check .` and `ruff format --check .` clean. | **[V]** |
+
+### What changed
+
+* **Migration 015**: `requirements` gains category, origin (rules / model / agent / manual), criterion id, source document,
+  page and quotation, with a CHECK that rules and model rows carry their quotation; `requirement_extractions`;
+  append-only `bid_decisions` with CHECK constraints and a `current_bid_decisions` view.
+* **`govbid/bidding/`**: `facts.py` (what a tender says, with quotations: found generously for clearance, strictly
+  for set-asides), `criteria.py`, `hardstops.py` (the decision table), `service.py` (evaluate, persist, queue),
+  `extractor.py` + `govbid/prompts/extractor.md` (typed, verified model stage), `requirements.py`.
+* **Engine**: new `Outcome.BLOCKED`; the hard stops run before the qualification agent; the agent's go/no-go and
+  score are kept on `bid_state`. **API**: requirements, extraction, decision, evaluate, scope decision.
+  **Preparation** (Phase 4) now also extracts requirements and, for tenders that could be bid on unattended,
+  evaluates the stops.
+* Existing tests changed only to start from a bid that clears the hard stops (`make_biddable`, used by the
+  stage-machinery tests), plus the migration test's table list.
+
+### Deferred / not verified
+
+* **[U]** The model stages (requirement extraction, qualification) have only run against a scripted model.
+* **[R]** Fact extraction is regex over text: recall was checked by reading the real hits (and a false clearance
+  caused by a French heading and one by the word "reliability" were fixed), not measured against a labelled set
+  as classification was. A missed clearance still meets the approval gates later; a false one costs an opportunity.
+* **[R]** The estimated value is a weak signal (OPEN_QUESTIONS 50). No override of a hard stop (51).
+* Not built here: consolidating the DecomposerAgent's rows with the extracted ones, and feeding requirements to
+  drafting (Phase 6); the verified company knowledge base (Phase 6).
+
+### Owner actions for Phase 5
+
+1. Read OPEN_QUESTIONS 45-52. Confirm the 72-hour minimum and the exclusion list (45), and say if you want an override (51).
+2. Tell me whether the company is an Indigenous business under PSIB and which certifications it holds, so they can
+   be verified and recorded (46); until then every tender that needs one is a question.
+3. Decide how tender documents are to be obtained (Q36): nothing reaches PROCEED while documents are unread.
 
 ## Phase 4: Documents and classification (W6, W7)
 

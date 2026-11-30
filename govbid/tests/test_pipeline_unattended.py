@@ -24,7 +24,8 @@ from govbid.orchestrator import driver, queue
 from govbid.repo import approvals, bids, escalations
 from govbid.safety import audit, controls
 
-from .conftest import force_stage, make_bid, make_eligible
+from .conftest import force_stage, make_eligible
+from .conftest import make_biddable_bid as make_bid
 from .pipeline import (
     ProcessKilled,
     ScriptedPipeline,
