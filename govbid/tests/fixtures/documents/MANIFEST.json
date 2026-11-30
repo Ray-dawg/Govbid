@@ -1,0 +1,72 @@
+{
+  "retrieved": "2026-11-30T15:45:11.976024+00:00",
+  "note": "One-time fixture build; see scripts/build_document_fixtures.py for the robots.txt caveat.",
+  "documents": [
+    {
+      "tender_reference": "PW-21-00968074",
+      "url": "https://canadabuys.canada.ca/documents/pub/att/2021/09/13/55e7a3b26a823b3ab99d48021c90242d/to_be_completed_by_suppliers.docx",
+      "file": "ec02a4b8e32738f2.docx",
+      "bytes": 111454,
+      "sha256": "ec02a4b8e32738f2b26666a6fc134baf880f0bd74ad1c2974c703d67b3735af7",
+      "content_type": "application/octet-stream"
+    },
+    {
+      "tender_reference": "cb-796-1092669",
+      "url": "https://canadabuys.canada.ca/sites/default/files/webform/tender_notice/114207/npp-w0114-26-0047-en_0.pdf",
+      "file": "7cd234c53c30e6c8.pdf",
+      "bytes": 210492,
+      "sha256": "7cd234c53c30e6c8763e5d7fd8d051e8cb7833389af55a584dba91914ffc039d",
+      "content_type": "application/pdf"
+    },
+    {
+      "tender_reference": "cb-914-58398477",
+      "url": "https://canadabuys.canada.ca/sites/default/files/webform/tender_notice/114861/itq-stage-1---5p468-26-0331.pdf",
+      "file": "4099f10454096131.pdf",
+      "bytes": 166962,
+      "sha256": "4099f1045409613167e62d961688c3205dda12cbbd07f8bbf45abc199278b806",
+      "content_type": "application/pdf"
+    },
+    {
+      "tender_reference": "cb-724-73806409",
+      "url": "https://canadabuys.canada.ca/sites/default/files/webform/tender_notice/114871/cfi-1-en_1.pdf",
+      "file": "3cbfff37860c6104.pdf",
+      "bytes": 462750,
+      "sha256": "3cbfff37860c61042d0a7e7ed9497cd7eca342f8367f0773ad66aa2495f1b06b",
+      "content_type": "application/pdf"
+    },
+    {
+      "tender_reference": "cb-751-84109775",
+      "url": "https://canadabuys.canada.ca/sites/default/files/webform/tender_notice/113560/t2062-260013---rfp---english---final.pdf",
+      "file": "6bc02d0eea4dca32.pdf",
+      "bytes": 779679,
+      "sha256": "6bc02d0eea4dca32e983e4d2917e0f962b4d4496bf1c51291374aa6d5030067a",
+      "content_type": "application/pdf"
+    },
+    {
+      "tender_reference": "cb-990-11745680",
+      "url": "https://canadabuys.canada.ca/sites/default/files/webform/tender_notice/58338/annex_a_-_freight_forwarding_simple_services_application.zip",
+      "file": "31d825d8aa8eb7cd.zip",
+      "bytes": 23142,
+      "sha256": "31d825d8aa8eb7cd753573fd9998d41703ae7bcdb04e4bf970cea7847fdba607",
+      "content_type": "application/zip"
+    },
+    {
+      "tender_reference": "cb-181-76348100",
+      "url": "https://canadabuys.canada.ca/sites/default/files/webform/tender_notice/57265/annex-b---pricing-table-pricing-matrix---annexe-b---tableau-des-prix-matrice-tarifaire.xlsx",
+      "file": "f1e02c26960f0f72.xlsx",
+      "bytes": 25996,
+      "sha256": "f1e02c26960f0f722316dcd63a14cfbd50135d7c277228168e0baafaa2ef7a98",
+      "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    }
+  ],
+  "robots": {
+    "canadabuys": {
+      "url": "https://canadabuys.canada.ca/robots.txt",
+      "sha256": "dba29240a7a6da50bd78c176f861acad514f2db2ee8047c9e641bac5db53f544"
+    },
+    "sscp2pspc": {
+      "url": "https://sscp2pspc.ssc-spc.gc.ca/robots.txt",
+      "sha256": "133e4db054e73a10017a1f429c80c35cd5bfa9c3a1aba581b364ecc459c48a4b"
+    }
+  }
+}

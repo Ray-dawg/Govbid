@@ -1,0 +1,207 @@
+{
+  "about": "A blind holdout. 40 notices were drawn at random (seed 424242) from the real open-tender feed of 2026-11-28, excluding the development set and Ariba-address notices (trivially ARIBA), from those whose text mentions submission at all. Each was labelled by reading its notice text BEFORE the classifier was run on it, using the same rules for truth as classification_labels.json. The classifier's first, unmodified result on this set is recorded in PROGRESS.md; any later change to the rules is a change made after seeing this set.",
+  "labelled_by": "Claude (Phase 4), 2026-11-30, blind to the classifier's output",
+  "labels": [
+    {
+      "reference": "cb-287-69069884",
+      "truth": "UNKNOWN",
+      "basis": "no submission statement shown"
+    },
+    {
+      "reference": "cb-488-48678041",
+      "truth": "DIRECT",
+      "basis": "Bid submission by email is permitted. Please email two named addresses.",
+      "designed_miss": "two addresses: the system sends it to a person by design"
+    },
+    {
+      "reference": "cb-866-65312742",
+      "truth": "UNKNOWN",
+      "basis": "submissions no longer accepted; no method stated"
+    },
+    {
+      "reference": "cb-674-22796206",
+      "truth": "DIRECT",
+      "basis": "Offerors must submit offers by email to the DLP53 address"
+    },
+    {
+      "reference": "cb-848-48753531",
+      "truth": "UNKNOWN",
+      "basis": "documents are emailed to invited holders; the address is for enquiries"
+    },
+    {
+      "reference": "SSC-26-00035486:T",
+      "truth": "UNKNOWN",
+      "basis": "no submission statement in the notice text"
+    },
+    {
+      "reference": "cb-613-77108420",
+      "truth": "UNKNOWN",
+      "basis": "requirement description only"
+    },
+    {
+      "reference": "cb-812-35413255",
+      "truth": "UNKNOWN",
+      "basis": "Bidders must submit one bid for each of the 3 resources; no channel"
+    },
+    {
+      "reference": "cb-538-93302552",
+      "truth": "UNKNOWN",
+      "basis": "only 'documents may be submitted in either official language'"
+    },
+    {
+      "reference": "cb-656-8436967",
+      "truth": "UNKNOWN",
+      "basis": "only 'documents may be submitted in either official language'"
+    },
+    {
+      "reference": "cb-331-17030872",
+      "truth": "UNKNOWN",
+      "basis": "a challenge programme description; no channel"
+    },
+    {
+      "reference": "cb-336-68484575",
+      "truth": "UNKNOWN",
+      "basis": "email is the contracting authority's contact; RFP documents emailed to invited holders"
+    },
+    {
+      "reference": "MX-243100884220",
+      "truth": "OTHER",
+      "basis": "submit proposals through the MERX Electronic Bidding System"
+    },
+    {
+      "reference": "cb-127-90311596",
+      "truth": "UNKNOWN",
+      "basis": "inquiries only"
+    },
+    {
+      "reference": "WS6007254810-Doc6007269289",
+      "truth": "ARIBA",
+      "basis": "bid submissions with a link to Ariba support: an Ariba event"
+    },
+    {
+      "reference": "cb-8500-8733045",
+      "truth": "OTHER",
+      "basis": "Bidders must submit their bid through the CPSS e-Portal Supplier Module"
+    },
+    {
+      "reference": "cb-2-86700256",
+      "truth": "UNKNOWN",
+      "basis": "requirement description only"
+    },
+    {
+      "reference": "MX-443973887373",
+      "truth": "OTHER",
+      "basis": "Bidding and Documents are available on http://www.merx.com"
+    },
+    {
+      "reference": "cb-812-66414466",
+      "truth": "UNKNOWN",
+      "basis": "requirement description only (diplomatic courier is the service, not a channel)"
+    },
+    {
+      "reference": "cb-392-60393510",
+      "truth": "UNKNOWN",
+      "basis": "security clause only"
+    },
+    {
+      "reference": "MX-443978767209",
+      "truth": "OTHER",
+      "basis": "a MERX posting: Bidding and Documents are available on http://www.merx.com (it also points to an Ariba event for the requirement)"
+    },
+    {
+      "reference": "cb-869-30702733",
+      "truth": "UNKNOWN",
+      "basis": "email is the contracting authority's contact; RFP documents emailed to invited holders"
+    },
+    {
+      "reference": "cb-307-93918929",
+      "truth": "DIRECT",
+      "basis": "Offerors must submit offers by e-mail to the DLP53 address"
+    },
+    {
+      "reference": "cb-871-12705531",
+      "truth": "UNKNOWN",
+      "basis": "delivery details only"
+    },
+    {
+      "reference": "cb-158-39083818",
+      "truth": "UNKNOWN",
+      "basis": "an advance contract award notice; statements of capabilities, no channel"
+    },
+    {
+      "reference": "MX-243100702633",
+      "truth": "OTHER",
+      "basis": "Bidding and Documents are available on http://www.merx.com"
+    },
+    {
+      "reference": "cb-345-47503948",
+      "truth": "UNKNOWN",
+      "basis": "set-aside wording only"
+    },
+    {
+      "reference": "MX-243100733812",
+      "truth": "OTHER",
+      "basis": "submit through the MERX Electronic Bidding System"
+    },
+    {
+      "reference": "cb-947-33600596",
+      "truth": "UNKNOWN",
+      "basis": "inquiries only"
+    },
+    {
+      "reference": "PW-__HP-539-79947",
+      "truth": "CONNECT_BRU",
+      "basis": "bidders are highly encouraged to transmit their arrangement electronically using the epost Connect service"
+    },
+    {
+      "reference": "cb-407-70236951",
+      "truth": "UNKNOWN",
+      "basis": "eligibility wording only"
+    },
+    {
+      "reference": "MX-243100704495",
+      "truth": "OTHER",
+      "basis": "a MERX posting (notice web address)"
+    },
+    {
+      "reference": "cb-165-26098232",
+      "truth": "UNKNOWN",
+      "basis": "documents emailed to invited holders; the address is for enquiries"
+    },
+    {
+      "reference": "cb-116-27866",
+      "truth": "OTHER",
+      "basis": "all bids shall be submitted electronically through the Bonfire procurement portal"
+    },
+    {
+      "reference": "cb-607-66929219",
+      "truth": "UNKNOWN",
+      "basis": "inquiries only"
+    },
+    {
+      "reference": "WS5971382089-Doc5991951469",
+      "truth": "UNKNOWN",
+      "basis": "a French pointer to the solicitation; the notice text states no method"
+    },
+    {
+      "reference": "cb-958-3435184",
+      "truth": "UNKNOWN",
+      "basis": "delivery details only"
+    },
+    {
+      "reference": "cb-197-36066706",
+      "truth": "DIRECT",
+      "basis": "Tenders must be submitted to the NRC Bid Receiving Unit at: NRC.BidReceiving-ReceptiondesSoumissions.CNRC@nrc-cnrc.gc.ca"
+    },
+    {
+      "reference": "SSC-25-00031252:T",
+      "truth": "UNKNOWN",
+      "basis": "a French title only"
+    },
+    {
+      "reference": "cb-429-63192863",
+      "truth": "DIRECT",
+      "basis": "This requirement uses electronic receipts of bids by e-mail only; Bids must be submitted by e-mail only to the DLP53 address"
+    }
+  ]
+}

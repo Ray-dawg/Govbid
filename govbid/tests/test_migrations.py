@@ -96,6 +96,9 @@ async def test_every_expected_table_exists(db: Database):
         "feed_rejects",
         "tender_versions",
         "tender_events",
+        "tender_documents",
+        "tender_preparations",
+        "classifications",
     }
     have = {
         r["tablename"]

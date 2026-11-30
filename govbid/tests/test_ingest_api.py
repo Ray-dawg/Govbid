@@ -17,7 +17,7 @@ from govbid.orchestrator import driver, scheduler
 from govbid.orchestrator.engine import BidOrchestrator, Outcome
 from govbid.safety import audit, controls
 
-from .conftest import make_bid
+from .conftest import make_bid, make_eligible
 from .feeds import OPEN_URL, FeedHost, edited, load
 from .test_ingest_sync import HEADER, NOW, SNAPSHOT, host_for, ingest
 
@@ -256,6 +256,7 @@ async def test_an_operator_can_still_read_the_feed_manually_while_the_kill_switc
 
 async def drivable_bid(db: Database, **overrides: Any) -> Any:
     bid = await make_bid(db, **overrides)
+    await make_eligible(db, bid["id"])
     await db.execute("UPDATE bid_state SET autodrive = true WHERE rfp_id = %s", (bid["id"],))
     return bid["id"]
 

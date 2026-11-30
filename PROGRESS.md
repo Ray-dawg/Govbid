@@ -15,13 +15,74 @@ verified in this environment.
 | 1 | Safety core (W4, W16, W17) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-1-safety-core` |
 | 2 | Orchestrator (W15) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-2-orchestrator` |
 | 3 | Ingestion (W5) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-3-ingestion` |
-| 4 | Documents and classification (W6, W7) | Not started | |
+| 4 | Documents and classification (W6, W7) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-4-documents` |
 | 5 | Requirements and bid/no-bid (W8, W9) | Not started | |
 | 6 | Knowledge base, drafting, pricing (W10-W12) | Not started | |
 | 7 | Assembly and submission adapters (W13, W14) | Not started | |
 | 8 | Deadlines, notifications, tracking (W18) | Not started | |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 4: Documents and classification (W6, W7)
+
+Branch `phase-4-documents` (on top of `phase-3-ingestion`; nothing pushed or merged). Exit criterion from
+the brief: *at least 30 real fixture tenders across all classes, zero third-party or unknown classified
+DIRECT, with a precision/recall report.*
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| >= 30 real fixture tenders across all classes | **85 real notices** (rows byte for byte from the 2026-11-28 feed): a 45-notice development set covering DIRECT 8, ARIBA 6, CONNECT_BRU 6, OTHER 6, UNKNOWN 19, and a 40-notice **blind holdout** drawn at random and labelled before the classifier saw it. Labels are mine, from reading each notice (OPEN_QUESTIONS 42). | **[V]** `test_classification_report.py` |
+| Zero third-party / unknown classified DIRECT | **0 of 85** on both sets. The same property is enforced by the database: an eligible row that is not DIRECT, has an unread document, or has a blocker is refused by CHECK constraints, and `autodrive` is refused by a trigger unless the current classification is eligible. | **[V]** `test_no_tender_is_called_direct_that_a_person_did_not_call_direct`, `test_the_database_refuses_...` |
+| Precision / recall report | `govbid/docs/classification_report.md` (a test fails if it is stale). Development set: DIRECT precision 100% / recall 88%, every third-party class 100% / 100%. **Blind holdout, first run, before any change: 39 of 40 right; DIRECT 4 of 4 precise, recall 80%; the one miss is a notice naming two addresses, sent to a person by design.** The development figures are optimistic (rules were tuned on this feed); the holdout is the honest estimate, and it is small and mostly UNKNOWN. | **[V]** |
+| Documents: download, parse PDF / DOCX / XLSX / ZIP, OCR | Real recorded PDF (1 to 43 pages), DOCX, XLSX and ZIP are read; scanned pages go through OCR (RapidOCR installed and measured here; French accents are lost, so a DIRECT never rests on OCR); legacy `.doc` / `.xls`, encrypted, corrupt, oversize and zip-bomb files fail with a reason and keep the original. Originals are stored content-addressed and checksum-verified on read. | **[V]** `test_documents_robots_parse.py` (26), `test_prepare.py` |
+| Missing documents go to the human queue | A listed document that is blocked, fails, is unsupported, or is an unread archive member, or a notice with no documents at all, keeps the tender closed and leaves one queue item with the reason. A person can upload the document instead. | **[V]** `test_every_way_the_path_stays_closed_leaves_a_queue_item`, `test_an_upload_stands_in_...` |
+| Only DIRECT reaches the autonomous path | Eligible = DIRECT, every document read, not French-only, an ordinary RFP, in scope. Enforced in the repo, the driver predicate (re-checked every time), the API (409 with the reason) and a database trigger. An amendment makes the classification stale and stops the bid. | **[V]** `test_a_direct_tender_with_every_document_read_is_eligible_and_only_then`, `test_the_driver_re_checks_...`, `test_the_database_refuses_autodrive_...` |
+| Rules first, LLM second | The model runs only when the rules found no statement at all, is off by default, has no tools, can never answer DIRECT, and its quotation must appear verbatim in the tender. Not run against a real model. | **[V]** with a scripted model, `test_classification_llm.py` (17); **[U]** real model |
+| Real feed, end to end | All 925 notices applied to a real PostgreSQL (774 bids), then the 725 still open prepared offline in 10 s: 0 documents requested (robots.txt blocks them), 2 robots.txt requests, 383 UNKNOWN / 300 ARIBA / 35 OTHER / 7 CONNECT_BRU, **0 eligible**, 725 queue items, audit chain intact. | **[V]** one-off script (not committed) |
+| Full suite | **673 passed, 0 failed** in one process against real PostgreSQL (378 s), up from 516 (+157). `ruff check .` and `ruff format --check .` clean (168 files). | **[V]** |
+| The tests have teeth | Eleven protections broken one at a time (OCR deciding DIRECT, the negated-Ariba block, robots.txt, eligibility ignoring blockers, the driver's re-check, model-quote verification, store checksums, archive members, closing only the system's own queue items, longest-robots-rule, refusing autodrive). **One survived** (the negated-Ariba block was masked by other conflicts); a test isolating it was added and it is now caught. | **[V]** script not committed |
+
+### What changed
+
+* **Migration 014**: `tender_documents` (every attachment and archive member, with its status and why),
+  `tender_preparations`, append-only `classifications` (label, method, rationale, verbatim evidence,
+  conflicts, blockers, eligibility) with CHECK constraints, a `current_classifications` view, and the
+  autodrive trigger; `document` and `classification` audit event types.
+* **`govbid/documents/`**: `robots.py` (RFC 9309 matcher), `fetch.py` (two fixed hosts, robots honoured,
+  third parties never fetched), `storage.py`, `parse.py`, `ocr.py`, `language.py`, `service.py`,
+  `prepare.py`, CLI `python -m govbid.documents prepare|status`.
+* **`govbid/classification/`**: `rules.py` (evidence extraction and the decision table), `llm.py`,
+  `service.py` (decide, store, sync the human queue), `handoff.py`, `report.py`.
+* **API**: documents list/detail/download/upload, prepare, preparation status, classification (history and
+  a person's decision), hand-off package as JSON or Markdown; autodrive refused with the reason.
+* **Scheduler**: `prepare_tenders` (off unless `PREPARE_ENABLED`; stops on the kill switch).
+* STATUS_REPORT section 6 item 19 (whole PDF as base64 in a prompt) moves to fixed: the agent refuses a real
+  tender PDF and documents are read by the deterministic reader. Manual and WhatsApp uploads now keep
+  the original as a tender document and are classified too.
+* Existing tests changed only to start from an eligible bid where they test driving machinery
+  (`make_eligible`), and the migration test's table list.
+
+### Deferred / not verified
+
+* **[U] Real downloads.** Nothing is fetched automatically from either host because both robots.txt files
+  disallow it (OPEN_QUESTIONS 36). The fetch path is tested against recorded bytes through a stand-in for the
+  host; it has never downloaded a document inside the product.
+* **[U] Real model**, **[U]** GitHub Actions, Python 3.12, Docker (unchanged).
+* **[R]** Two-column bilingual PDF forms can interleave; the rules then say UNKNOWN (safe).
+* **[R]** Labels are one reader's; the holdout is small. Object storage, legacy Office formats, an owner
+  interest filter and the queue UI are not built (OPEN_QUESTIONS 38, 40, 41; Phases 5 and 9).
+
+### Owner actions for Phase 4
+
+1. **Read OPEN_QUESTIONS 36 (robots.txt)** and decide: legal review (W25), whether feed and document
+   downloads are acceptable, whether to ask CanadaBuys for a sanctioned route. Nothing downloads
+   until you set `DOCUMENT_FETCH_IGNORE_ROBOTS=true`.
+2. Confirm 37 (what DIRECT means; only ordinary RFPs eligible) and tell me which departments or
+   categories you want to see (38: hundreds of queue items otherwise).
+3. Spot-check a dozen labels (42) and send tenders whose real submission method you know.
+4. Pick object storage and residency (40) before production.
 
 ## Phase 3: Ingestion (W5)
 

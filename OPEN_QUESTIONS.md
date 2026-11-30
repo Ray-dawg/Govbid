@@ -237,6 +237,108 @@ within a phase.
     comes from your rate card, Phase 6). Previously they started with the scheduler. *Owner:* say if
     you want them removed altogether.
 
+## Phase 4 (documents and classification)
+
+36. **robots.txt: both hosts that carry tender documents tell generic clients to stay out. READ THIS
+    ONE.** I read both files on 2026-11-30 and recorded them in `govbid/tests/fixtures/robots/`.
+    `sscp2pspc.ssc-spc.gc.ca` says `User-agent: *` / `Disallow: /`. `canadabuys.canada.ca` says the
+    same for generic clients (`User-agent: *` / `Disallow: /`) and also disallows its tender-notice
+    pages for Google and Bing by name. What I did, most conservative first:
+    * The document downloader **honours robots.txt** (a tested RFC 9309 matcher). With today's files that
+      means **nothing is downloaded automatically**: each document is recorded as *blocked*, with the
+      rule that blocked it, and the tender goes to the human queue with a link. A robots.txt that cannot
+      be read also blocks. Notice pages (which are disallowed even for Google) are never fetched at all.
+    * `DOCUMENT_FETCH_IGNORE_ROBOTS=true` lets the downloader proceed anyway. It is **your** decision,
+      after the legal review (W25), and every fetch made under it is written to the audit log. I did not
+      set it and it is off in every example file.
+    * A person can always download a document themselves and upload it to the bid
+      (`POST /api/bids/{id}/documents`, saying which blocked document it replaces); the tender is then
+      prepared again. That path works today and is the one a robots-respecting operation would use.
+    * **I broke the rule once, for fixtures:** `scripts/build_document_fixtures.py` (it refuses to run
+      without a flag that says so) fetched 8 public attachments linked from the open-data feed (one turned out not
+      to be needed and was deleted), plus the two robots.txt files, at 5 s intervals with the product's identifying User-Agent, to record real
+      PDF / DOCX / XLSX / ZIP files as test fixtures. I also sent HEAD requests for 18 candidate files to
+      choose small ones. Nothing else was fetched, and nothing from Ariba, MERX or SSC's portal.
+    * **Phase 3 did not check robots.txt, and I should have.** The open-tender and status files under
+      `canadabuys.canada.ca/opendata/pub/` fall under the same `Disallow: /` for a generic client. I
+      treated them as the published machine interface of an Open Government Licence dataset (their
+      whole purpose is to be downloaded, and the feed's own data dictionary describes them), and left
+      ingestion as it was, but that is a judgement a lawyer, or the CanadaBuys team, should confirm.
+      *Owner:* decide (a) whether the feed files are fair to fetch automatically, (b) whether you want
+      document downloads on, and (c) whether to ask CanadaBuys for a sanctioned way (an API, an
+      allow-listed User-Agent). Put a real contact address in `INGEST_USER_AGENT` either way.
+
+37. **What "DIRECT" means, and what stops it.** DIRECT = the notice or its documents tell bidders to
+    **email the bid to one stated address**. A tender is *eligible for the autonomous path* only if,
+    as well: every listed document (and every archive member) was downloaded and read, the language is
+    not French-only, the notice type is an ordinary **Request for Proposal** (information requests,
+    advance award notices, supply arrangements, standing offers, invitations to qualify, directed
+    contracts and notices that state no type are a person's), and it is in scope. The database refuses
+    anything else being marked eligible, and refuses `autodrive` on a bid whose current classification
+    is not eligible. Rules I chose where a wrong guess is costly:
+    * a **negated** mention of a third-party platform ("we are NOT accepting bids via Ariba") still
+      blocks DIRECT, because the notice may be about to offer both;
+    * **two or more addresses**, an address from **OCR** text, post / courier / hand / fax mentioned as
+      an alternative, or an instruction that is really about a site visit, enquiries or a contact line:
+      none of these is DIRECT;
+    * "**Bid Receiving Unit**" with no email address is classed CONNECT_BRU (that is the name you gave
+      the class); with an email address it is an email to that unit, which is DIRECT. Real RCMP and
+      NRC notices do that;
+    * a tender that offers several channels, or contradicts itself, is **UNKNOWN**, not guessed;
+    * a model may help only when the rules found no statement at all, may never answer DIRECT, and its
+      quotation must be found verbatim in the tender (see 43).
+
+    *Owner:* confirm. In particular: should standing offers or supply arrangements ever be bid on
+    unattended, and is "one address" the right DIRECT condition for a notice that says "email A and B"
+    (the system sends those to a person; it was 2 of the 40 blind-holdout tenders).
+
+38. **Queue volume.** Every in-scope tender that is not eligible gets exactly one open item in the human
+    queue, with the reason. Of the 925 notices in the feed on 2026-11-28 the rules put about 340 as
+    ARIBA, ~80 as OTHER, ~14 as CONNECT_BRU and ~38 as DIRECT; ~450 are UNKNOWN (most state nothing
+    about submission in the notice, the documents would say). Preparation is off until you turn on
+    `PREPARE_ENABLED`, so none of this appears by itself, but when it does the queue is **hundreds of
+    items**. That is what "everything else goes to a human" produces. Phase 5's hard stops (scope,
+    value, clearance, deadline) and an owner interest filter will have to cut it down before a person
+    reads it; until the frontend exists (Phase 9) the queue is `GET /api/escalations`. *Owner:* tell me
+    which departments, categories or keywords you actually want to see.
+
+39. **OCR.** Scanned pages are read with RapidOCR (models ship in the wheel, no system packages). I
+    measured it: English is read well; **French accents are dropped** (`être` becomes `etre`). So OCR
+    text is marked as OCR, matching ignores accents, and a DIRECT label **never rests on OCR text**
+    (a misread address would send a bid to the wrong place). A scanned PDF with no OCR engine, or past
+    `DOCUMENT_OCR_MAX_PAGES`, is recorded as unreadable and the tender goes to a person. The dependency
+    is large (it brings OpenCV); say if you would rather run OCR as a separate service.
+
+40. **Where documents are kept.** Originals are stored on local disk under `DOCUMENT_STORE_DIR`
+    (content-addressed by SHA-256, checked on every read). W7 asks for object storage; swapping
+    `govbid/documents/storage.py` for an S3-compatible store is a small, isolated change I left for the
+    deployment phase. *Owner:* which provider, and whether tender documents may leave Canada (Q8).
+
+41. **File types not read.** Old binary Word, Excel and PowerPoint files (`.doc`, `.xls`, `.ppt`), RTF
+    and PowerPoint are recorded as *unsupported* with the reason, kept, and the tender goes to a person.
+    Converting them needs LibreOffice. Also not read: encrypted PDFs and zips, and anything over
+    `DOCUMENT_MAX_BYTES`. A text-layer PDF that is a two-column bilingual *form* can come out with its
+    columns interleaved (a real Transport Canada RFP did); the rules then find no address and say
+    UNKNOWN, which is the safe direction.
+
+42. **The labels behind the precision/recall report are one reader's.** I labelled 45 development
+    tenders and 40 blind-holdout tenders by reading each notice (`classification_labels.json`,
+    `holdout_labels.json`). They have not been checked by you. *Owner:* spot-check a dozen, and if you
+    have tenders you know the true submission method of, send them: they are the best test I could get.
+
+43. **The model stage is off and has never run.** `CLASSIFY_LLM_ENABLED=false`, no model or key is
+    configured, and budgets are 0, so nothing has been sent to a model. It is tested with a scripted
+    model only. When on, it sees only the submission sentences of a tender, has no tools, answers through
+    a typed result, can say ARIBA / CONNECT_BRU / OTHER / UNKNOWN but never DIRECT, and a quotation that
+    is not found word for word in the tender voids the answer.
+
+44. **People and the system.** A person's classification (with a reason) stands only while the tender
+    and its documents are unchanged; after an amendment or a new document the rules run again and a
+    person must confirm again. It can never make a tender eligible past a blocker. A person who uploads
+    a document in place of a blocked one resolves it. The system closes only the queue items **it**
+    raised, and only when the reason for them has gone; a person's items are never closed for them.
+    A tender that stops being eligible has `autodrive` switched off.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

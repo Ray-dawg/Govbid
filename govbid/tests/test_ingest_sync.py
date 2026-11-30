@@ -23,7 +23,7 @@ from govbid.ingestion.sync import RunSummary, run_feed
 from govbid.repo import escalations
 from govbid.safety import audit
 
-from .conftest import force_stage
+from .conftest import force_stage, make_eligible
 from .feeds import (
     NEW_URL,
     OPEN_URL,
@@ -98,6 +98,8 @@ async def make_in_flight(
 ) -> Any:
     rfp = await tender(db, reference)
     await force_stage(db, rfp["id"], stage)
+    if autodrive:
+        await make_eligible(db, rfp["id"])
     await db.execute(
         "UPDATE bid_state SET autodrive = %s WHERE rfp_id = %s", (autodrive, rfp["id"])
     )

@@ -23,6 +23,7 @@ import os
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -49,12 +50,14 @@ TEMPLATE_DB = "govbid_template"
 
 
 @pytest.fixture(autouse=True)
-def _isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Tests never see the developer's environment or .env file."""
     for name in Settings.model_fields:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("APP_ENV", "test")
+    # Documents a test stores go to a private directory, never into the working tree.
+    monkeypatch.setenv("DOCUMENT_STORE_DIR", str(tmp_path / "documents"))
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -216,6 +219,27 @@ async def force_stage(db: Database, rfp_id: Any, stage: str) -> None:
             "UPDATE bid_state SET current_stage = %s WHERE rfp_id = %s", (stage, rfp_id)
         )
         await conn.execute("ALTER TABLE bid_state ENABLE TRIGGER trg_bid_state_guard_stage")
+
+
+async def make_eligible(db: Database, rfp_id: Any) -> None:
+    """Test SETUP: record that this bid's tender is classified DIRECT with every document read.
+
+    Tests of the driving machinery are not about classification; they start from a bid the
+    autonomous path is open for. Tests of classification itself never use this: they run the
+    real classifier on real notices.
+    """
+    await db.execute(
+        """
+        INSERT INTO classifications (rfp_id, content_hash, docs_digest, label, method,
+            rules_version, rationale, evidence, documents_complete, language,
+            autonomous_eligible, decided_by)
+        SELECT id, content_hash, 'test-setup', 'DIRECT', 'rules', 'test-setup',
+               'test setup', '[{"label": "DIRECT", "rule": "test-setup"}]'::jsonb,
+               true, 'en', true, 'test-setup'
+          FROM rfps WHERE id = %s
+        """,
+        (rfp_id,),
+    )
 
 
 def conninfo_dbname(dsn: str) -> str:

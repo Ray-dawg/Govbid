@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from govbid.config import get_settings
+from govbid.documents.fetch import DocumentFetcher
 from govbid.ingestion import feed as F
 from govbid.ingestion import fetch as fetch_mod
 from govbid.ingestion.fetch import PoliteFetcher
@@ -144,3 +145,24 @@ class FeedHost:
         )
         sleep: Callable[[float], Awaitable[None]] = kwargs.pop("sleep", no_sleep)
         return PoliteFetcher(client=client, settings=get_settings(), sleep=sleep, **kwargs)
+
+    def serve_text(self, url: str, text: str, *, status: int = 200) -> None:
+        """A plain-text resource (a robots.txt) or an error status for ``url``."""
+        if status != 200:
+            # enough answers to outlast the fetcher's retries
+            self.before(url, *[lambda _r, code=status: httpx.Response(code)] * 8)
+            return
+        self.files[url] = text.encode("utf-8")
+
+    def document_fetcher(self, **kwargs: Any) -> Any:
+        """A ``DocumentFetcher`` whose HTTP boundary is this host (robots.txt included)."""
+        self.sleeps = []
+
+        async def no_sleep(seconds: float) -> None:
+            self.sleeps.append(seconds)
+
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(self._handle), follow_redirects=False
+        )
+        sleep: Callable[[float], Awaitable[None]] = kwargs.pop("sleep", no_sleep)
+        return DocumentFetcher(client=client, settings=get_settings(), sleep=sleep, **kwargs)

@@ -129,6 +129,12 @@ FIXED: dict[int, list[str]] = {
         "test_voyage_provider_requires_its_own_key_not_the_anthropic_key",
         "test_embedding_columns_are_1536_wide",
     ],
+    19: [  # ingestion agent embeds the whole PDF as base64 in the prompt (High)
+        "test_the_ingestion_agent_will_not_put_a_real_tender_pdf_in_a_prompt",
+        "test_real_pdfs_are_read_page_by_page",
+        "test_a_zip_is_opened_and_every_member_must_be_read_too",
+        "test_a_direct_tender_with_every_document_read_is_eligible_and_only_then",
+    ],
     21: [  # .env-only configuration breaks tools/agents (High)
         "test_application_code_reads_configuration_only_through_settings",
         "test_every_setting_is_documented_in_env_example",
@@ -141,11 +147,6 @@ DEFERRED: dict[int, tuple[str, str]] = {
         "Phase 6",
         "Pricing still has no rate card. Mitigation now: no agent has a tool that writes a price "
         "(build_pricing_model is not exposed), so a $0 line item cannot be produced or stored by an agent.",
-    ),
-    19: (
-        "Phase 4",
-        "The ingestion agent still receives base64 PDFs. Mitigation now: nothing starts it "
-        "automatically (the WhatsApp and upload paths create bids deterministically, without an LLM).",
     ),
 }
 

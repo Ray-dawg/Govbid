@@ -24,7 +24,7 @@ from govbid.orchestrator import driver, queue
 from govbid.repo import approvals, bids, escalations
 from govbid.safety import audit, controls
 
-from .conftest import force_stage, make_bid
+from .conftest import force_stage, make_bid, make_eligible
 from .pipeline import (
     ProcessKilled,
     ScriptedPipeline,
@@ -42,6 +42,7 @@ async def start(db: Database, bid: dict, *, stage: str | None = None, autodrive:
     if stage:
         await force_stage(db, bid["id"], stage)
     if autodrive:
+        await make_eligible(db, bid["id"])
         await bids.set_autodrive(bid["id"], True, db=db)
         await driver.continue_driving(bid["id"], requested_by="system:driver", db=db)
 
@@ -485,6 +486,7 @@ async def test_autodrive_endpoint_and_job_views(
     llm_env, db, client: httpx.AsyncClient, anon_client: httpx.AsyncClient
 ):
     bid = await make_bid(db)
+    await make_eligible(db, bid["id"])
     path = f"/api/bids/{bid['id']}/autodrive"
     assert (await client.put(path, json={"enabled": "yes"})).status_code == 422  # strict boolean
     assert (await client.put(path, json={})).status_code == 422
