@@ -63,6 +63,15 @@ async def _decide(approval_id: str, principal: Principal, **kwargs):
                 applied = outcome
     except Exception:
         logger.exception("could not apply approval %s yet; it will be retried", row["id"])
+    if row["checkpoint_type"] == "submission" and row["status"] == "approved":
+        # An approved submission is acted on by a job, not applied here. Queue it now so the operator
+        # does not wait for the next sweep; the worker's sweep would find it anyway.
+        try:
+            from govbid.submission import service as submission
+
+            await submission.enqueue_released()
+        except Exception:
+            logger.exception("could not queue the release of approval %s yet", row["id"])
     return {"id": str(row["id"]), "status": row["status"], "applied": applied}
 
 

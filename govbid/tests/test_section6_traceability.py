@@ -23,6 +23,10 @@ FIXED: dict[int, list[str]] = {
         "test_nothing_in_the_application_can_reach_submitted",
         "test_a_rejected_or_wrong_gate_or_wrong_binding_approval_never_unlocks_submission",
         "test_gated_transitions_need_an_approved_artifact_bound_approval",
+        # Phase 7: 'submitted' now also means a live submission was actually sent
+        "test_the_database_will_not_call_a_bid_submitted_without_a_sent_submission",
+        "test_a_live_approved_bid_is_sent_once_and_only_then_is_it_submitted",
+        "test_a_rehearsal_does_not_unlock_submitted_either",
     ],
     2: [  # HITL could not work against the schema (Critical)
         "test_approval_queue_accepts_every_real_gate",

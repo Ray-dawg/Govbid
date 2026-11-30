@@ -462,6 +462,93 @@ within a phase.
 60. **Expiry is checked, not announced.** An expired fact or rate stops being usable and blocks drafts that
     cite it; nothing yet warns you a week before. That arrives with notifications (Phase 8).
 
+## Phase 7 (assembly and submission)
+
+61. **Only email is ever automated. Nothing signs in anywhere.** There are three adapters and no more:
+    `email` (SMTP to the one address a DIRECT tender names), `manual` (the finished package is handed to a
+    person, who submits it themselves and then confirms with the reference they were given) and the
+    dry-run rehearsal. There is no adapter for SAP Ariba, Canada Post Connect/epost or any other portal, no
+    browser automation anywhere in the code (a test fails the build if one is imported), and a third-party
+    tender (ARIBA, CONNECT_BRU, OTHER, UNKNOWN), a tender with a missing document, a French-only tender and
+    one that names no or several addresses all take the manual route. The owner decision "autonomous
+    submission channels: none" is the default: no channel is listed in `autonomous_channels`.
+
+62. **"Sent" means the sending mail server accepted it.** It does not mean the buyer has it. The receipt says
+    so in words. A send whose outcome cannot be known (the connection died while the message was being handed
+    over) is recorded as `unknown`, a person is told, and it is **never retried by the system**: the bid keeps
+    its single live slot (a unique index) until a person checks the sending mailbox and either confirms it was
+    sent (with a reference) or cancels it. Buyers' automatic acknowledgements are not read yet (Phase 8).
+
+63. **Dry-run is a rehearsal, not a gate.** With dry-run on (the default), approving the final gate records
+    the exact email that would have gone (kept as evidence), sends nothing, leaves the bid at READY and spends
+    the approval. Turning dry-run off and reaching READY again asks for a NEW approval, because the mode, the
+    address and the package are part of what an approver signs; an approval given for a rehearsal can never
+    become a real send, even if dry-run is switched off a moment later. A rehearsal also switches unattended
+    driving off for that bid so it is not asked again forever.
+
+64. **What the package is.** A proposal PDF made from the FINAL sections (a person approving the review gate is
+    what makes clean sections final), a price PDF made from the price built from the verified rate card, and
+    whatever forms or supporting files a person uploads. The system **never fills in or signs a tender form**:
+    the attestations on them (integrity declaration, certifications) are the company's to make. A mandatory
+    form with no file and no reason it does not apply blocks the package. A compliance matrix is **not**
+    included: it would assert compliance on the strength of the model's checklist, which a person approved as
+    a check, not as a statement to the buyer; if a tender asks for one, supply it as a form. The old
+    `assembly_service` (Word and Excel, the placeholder company name, review-status sections) is no longer
+    used by the pipeline. *Owner:* say if you want it deleted.
+
+65. **The company's legal name** comes only from a verified knowledge-base fact of kind `corporate` with key
+    `legal_name` whose `data` is `{"value": "Ray's G-contracting Service Corp."}` (or the exact legal name).
+    Without one the package is blocked; the old seeded company profile is never read. *Owner:* enter and
+    verify it (53).
+
+66. **Limits.** A bid is checked against: a message of at most `SUBMISSION_MAX_MESSAGE_MB` (default 10, counted
+    after encoding), a file of at most `SUBMISSION_MAX_FILE_MB` (8), the tender's own stated size limit if the
+    parser finds one (the smaller wins, applied to the message and to every file), the tender's page limit
+    against the REAL page count of the proposal PDF, file names of letters, digits, dot, dash and underscore,
+    each file really being what its extension says, PDFs that open and are not encrypted, no macros, and a
+    format the tender insists on (Word, Excel) that the package lacks. The tender's size and format sentences
+    are read by regex, conservatively; what it cannot read, a person still sees in the approval. 10 MB is my
+    assumption about what a government mail gateway accepts, not a verified number.
+
+67. **Unattended release exists and is off.** How I read the brief: "an adapter may send only if its channel is
+    enabled AND the bid value is under the cap; otherwise it stops at a final approval gate" decides whether a bid
+    may go WITHOUT a person. At the final gate a person's approval releases an email send (still held back by
+    dry-run, which is on by default, by the kill switch and by every re-check at send time). If you meant that
+    even an approved bid must then be sent by hand, say so: setting `SMTP_HOST` empty already has that effect
+    (live mode refuses to ask for approval, and the manual channel and the package download remain). Unattended
+    release needs ALL of: the kill switch off, dry-run off, the channel in
+    `autonomous_channels`, `unattended_value_cap` above 0, the bid's value known and at or below it (the largest
+    of the price, the notice's estimated value and any amount the tender states), the bid opted in to
+    unattended driving, eligible for the autonomous path, with nothing open in the human queue, **and the
+    address on a Government of Canada domain (`.gc.ca` or `.canada.ca`)**: the address comes from the tender's
+    own words, so with no person at the gate it must at least be a federal one (any other address simply
+    waits for a person). The decision
+    is then recorded as an approval by the actor `policy:unattended-release`, and the **database refuses** such an
+    approval unless the owner's settings allow it at that moment; the worker re-checks everything again when it
+    sends, and the database re-checks the owner's limits again when the attempt is recorded. With your
+    defaults (no channel, cap 0) nothing can ever go without a person. I recommend leaving it
+    off until a real send to your own mailbox has been seen working. Note that with a cap set, a tender worth
+    more than the cap is already a hard stop (Phase 5, 45).
+
+68. **Timing.** A bid is not sent in the last `SUBMISSION_MIN_MINUTES_BEFORE_CLOSE` minutes (default 15) before
+    the earlier of the tender's two closing times, and a tender with no known closing time is never sent.
+    Closing times in the feed use a fixed UTC-05:00 (Phase 3), so a bid sent close to a closing hour in a
+    summer time zone may be an hour tighter than it looks.
+
+69. **The sender and the copy.** Mail goes From the address in `SUBMISSION_FROM` (the company's own bid
+    mailbox; setting up SPF/DKIM for it is yours), over STARTTLS or SSL, never unencrypted to any host but this
+    machine. `SUBMISSION_COPY_TO` (optional) receives a copy of every sent bid. The buyer is told to reply to
+    that mailbox. The destination is always the one address the classifier quoted from the tender, and the
+    approval is void if a new classification names another.
+
+70. **Uploads are untrusted but not scanned.** A person's files are accepted only if their bytes are a PDF, a
+    .docx or .xlsx without macros, a PNG or a JPEG; names are rewritten; size is capped. There is no malware
+    scan. For a single-operator system that uploads its own forms I judged that enough; say if not.
+
+71. **[U] No real send has ever been made.** The email adapter has only talked to a SMTP server this machine
+    started on 127.0.0.1. Real providers differ (authentication, size limits, DKIM alignment, rate limits).
+    The first live test should be addressed to your own mailbox, with dry-run off and one bid, watched.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

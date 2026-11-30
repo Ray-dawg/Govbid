@@ -31,9 +31,12 @@ GATES: dict[PipelineStage, Gate] = {
     PipelineStage.REVIEW: Gate(
         "review", PipelineStage.REVIEW, PipelineStage.READY, PipelineStage.DRAFTING
     ),
-    # PipelineStage.READY -> SUBMITTED ("submission", reject_to REVIEW) is added in Phase 7
-    # together with the submission adapters. Until then no code path can reach SUBMITTED, and
-    # the database refuses it regardless.
+    # The final gate: a person releases THIS package, to THIS address, for real or as a rehearsal.
+    # Approving it does not move the bid: the submission service does, only after a live
+    # submission was actually sent (the database refuses 'submitted' otherwise).
+    PipelineStage.READY: Gate(
+        "submission", PipelineStage.READY, PipelineStage.SUBMITTED, PipelineStage.REVIEW
+    ),
 }
 
 GATES_BY_CHECKPOINT: dict[str, Gate] = {g.checkpoint_type: g for g in GATES.values()}

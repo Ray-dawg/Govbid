@@ -143,6 +143,12 @@ async def live_snapshot(
     snap.update(await _drafts_snapshot(db, rfp_id))
     if checkpoint_type in ("review", "submission"):
         snap.update(await _pricing_snapshot(db, rfp_id))
+    if checkpoint_type == "submission":
+        # Which package, which channel, which address, real or rehearsal. Read on its own connection:
+        # it depends on committed state (the classification, the controls), never on this transaction.
+        from govbid.submission import service as submission
+
+        snap["submission"] = await submission.live_snapshot(get_db(), rfp_id)
     return snap
 
 

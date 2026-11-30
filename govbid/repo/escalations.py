@@ -39,6 +39,11 @@ NEEDS_INPUT_ITEM = "needs_input"  # a fact a person must supply or a decision th
 # Raised when a draft or a price cannot be completed from what the company has verified (Phase 6).
 DRAFT_NEEDS_INPUT = "draft_needs_input"  # a section cites nothing it may claim, or lacks a fact
 PRICING_INPUT = "pricing_input"  # no verified rate card entry to price from
+# Raised by assembly and submission (Phase 7).
+PACKAGE_INCOMPLETE = "package_incomplete"  # the bid cannot be assembled or checked clean
+SUBMISSION_FAILED = "submission_failed"  # an attempt to send failed, definitely nothing was sent
+SUBMISSION_UNCERTAIN = "submission_uncertain"  # an attempt may or may not have been delivered
+SUBMISSION_TOO_LATE = "submission_too_late"  # the closing time is too close or has passed
 PREPARATION_FAILED = "preparation_failed"  # downloading / parsing / classifying itself failed
 
 

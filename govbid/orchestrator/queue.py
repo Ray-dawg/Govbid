@@ -30,7 +30,8 @@ from govbid.safety import audit
 logger = logging.getLogger(__name__)
 
 ADVANCE = "advance"
-JOB_KINDS = (ADVANCE,)
+SUBMIT = "submit"  # act on an approved "submission" approval (Phase 7)
+JOB_KINDS = (ADVANCE, SUBMIT)
 
 Queryable = Database | AsyncConnection
 
@@ -60,8 +61,10 @@ class Job:
     @property
     def needs_autodrive(self) -> bool:
         """Jobs the SYSTEM queued (driver, sweep, approval hook) only run while ``autodrive`` is
-        on. A job a human asked for (``advance``) is one explicit run and does not need it."""
-        return self.requested_by.startswith("system:")
+        on. A job a human asked for (``advance``) is one explicit run and does not need it. A ``submit``
+        job acts on an approval a person (or the owner's policy, re-checked) already gave: the approval
+        is its authority, not ``autodrive``."""
+        return self.kind == ADVANCE and self.requested_by.startswith("system:")
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> Job:

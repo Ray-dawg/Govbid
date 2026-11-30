@@ -69,7 +69,7 @@ async def test_concurrent_enqueues_make_one_job(db: Database):
 async def test_unknown_kind_and_unknown_bid_are_refused(db: Database):
     bid = await make_bid(db)
     with pytest.raises(ValueError):
-        await queue.enqueue(bid["id"], "submit", requested_by="ray", db=db)
+        await queue.enqueue(bid["id"], "bogus", requested_by="ray", db=db)
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         await queue.enqueue("00000000-0000-0000-0000-000000000000", requested_by="ray", db=db)
 

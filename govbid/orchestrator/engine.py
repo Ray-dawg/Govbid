@@ -7,8 +7,10 @@ Rules enforced here (and by the database):
   * A stage change is a compare-and-set; it cannot skip a stage or act on a stale view.
   * Gated transitions never advance on their own: they enqueue ONE approval (idempotent per
     gate) and stop. Only an approval decision applied by ``HITLManager`` moves the stage.
-  * ``ready -> submitted`` has no transition at all until the submission adapters exist
-    (Phase 7). Reaching ``submitted`` is therefore impossible, not merely discouraged.
+  * ``ready -> submitted`` is a gate like the others, but approving it does not move the bid: at READY
+    the engine assembles and checks the package and asks for the "submission" approval; the
+    submission service (``govbid.submission.service``) sends it and only then moves the bid. The
+    database refuses 'submitted' unless a live submission was actually sent.
   * Fail closed: a missing agent, an agent error, or any non-success agent status stops the
     transition and is reported as a failure; it is never read as success.
   * The kill switch (and an exhausted budget) stops everything before any agent runs; an
@@ -90,6 +92,7 @@ _TRANSITIONS: dict[PipelineStage, Transition] = {
         PipelineStage.REVIEW, ("ComplianceAgent",), GATES[PipelineStage.DRAFTING]
     ),
     PipelineStage.REVIEW: Transition(PipelineStage.READY, (), GATES[PipelineStage.REVIEW]),
+    PipelineStage.READY: Transition(PipelineStage.SUBMITTED, (), GATES[PipelineStage.READY]),
 }
 
 _AGENT_MODULES: dict[str, str] = {
@@ -255,6 +258,25 @@ class BidOrchestrator:
                     reason=f"draft not ready: {ready.summary()}",
                 )
 
+        prepared = None
+        if stage is PipelineStage.READY:
+            # Assembly (Phase 7): build and check the package, and work out how it would go. Nothing is
+            # asked of a person until it is complete; anything missing is put in front of one.
+            from govbid.submission import service as submission
+
+            prepared = await submission.prepare(get_db(), rid)
+            if not prepared.ok:
+                return out(
+                    Outcome.BLOCKED,
+                    _error(
+                        rid,
+                        "assembly",
+                        "The bid cannot be assembled: " + "; ".join(prepared.blockers)[:1700],
+                    ),
+                    stage=stage,
+                    reason="package not ready: " + "; ".join(prepared.blockers)[:400],
+                )
+
         reused: list[str] = []
         if transition.agents:
             result, failure, reused = await self._run_agents(
@@ -268,6 +290,8 @@ class BidOrchestrator:
                 status=AgentStatus.SUCCESS,
                 summary=f"No agents required for {stage.value} -> {transition.next_stage.value}",
             )
+            if prepared is not None:
+                result.data = prepared.context
 
         if failure is not None or result.status not in _OK:
             if result.status not in (AgentStatus.ERROR, *_OK):
@@ -315,6 +339,14 @@ class BidOrchestrator:
             )
             result.status = AgentStatus.AWAITING_APPROVAL
             result.data["approval_id"] = approval_id
+            if prepared is not None and prepared.plan.unattended:
+                # The owner's settings let this channel and value go without a person: the policy
+                # decides the approval (the database re-checks the same conditions) and the release
+                # job sends it. Anything short of every condition leaves the approval pending.
+                from govbid.submission import service as submission
+
+                if await submission.policy_release(get_db(), rid, approval_id):
+                    result.data["released_by_policy"] = True
             result.summary = (
                 f"Awaiting approval {approval_id} ({gate.checkpoint_type}) to advance from "
                 f"{stage.value} to {transition.next_stage.value}"

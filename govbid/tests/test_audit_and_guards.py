@@ -251,10 +251,13 @@ async def test_a_bid_cannot_be_created_in_a_later_stage(db: Database):
         )
 
 
+# ("ready" -> "submitted" is not in this list since Phase 7: an approved "submission" gate is no longer
+# enough, the database also wants a live submission that was sent. It is pinned, more strictly, by
+# test_submitted_needs_the_approved_gate_and_a_sent_live_submission in test_submission_*.py.)
 @pytest.mark.parametrize(
     "stage,nxt,gate",
     [("discovered", "qualified", "qualification"), ("drafting", "review", "compliance"),
-     ("review", "ready", "review"), ("ready", "submitted", "submission")],
+     ("review", "ready", "review")],
 )  # fmt: skip
 async def test_gated_transitions_need_an_approved_artifact_bound_approval(
     db: Database, stage: str, nxt: str, gate: str

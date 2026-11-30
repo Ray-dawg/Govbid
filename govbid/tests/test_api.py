@@ -76,15 +76,25 @@ async def test_unknown_bid_is_404_never_500(client: httpx.AsyncClient, bad_id: s
     assert (await client.post(f"/api/bids/{bad_id}/advance")).status_code == 404
 
 
-async def test_advance_at_ready_is_refused(client: httpx.AsyncClient, db: Database):
-    """Nothing can run from `ready` until the Phase 7 submission gate exists: refused up front,
-    no job is queued, the bid does not move."""
+async def test_advance_at_ready_assembles_but_cannot_submit_an_unfinished_bid(
+    client: httpx.AsyncClient, db: Database
+):
+    """From `ready` the run is the assembly of the package (Phase 7). A bid with nothing drafted cannot
+    be assembled: the run is blocked, a person is told, no approval is asked for, the bid stays put."""
+    from govbid.orchestrator.worker import Worker
+
     bid = await make_bid(db)
     await force_stage(db, bid["id"], "ready")
     r = await client.post(f"/api/bids/{bid['id']}/advance")
-    assert r.status_code == 409 and "Nothing to run" in r.json()["detail"]
+    assert r.status_code == 202
+    report = await Worker(db=db).tick()
+    assert report is not None and report.outcome == "blocked"
     assert (await client.get(f"/api/bids/{bid['id']}")).json()["bid"]["stage"] == "ready"
-    assert await db.fetch_val("SELECT count(*) FROM jobs") == 0
+    assert await db.fetch_val("SELECT count(*) FROM approval_queue") == 0
+    assert (
+        await db.fetch_val("SELECT count(*) FROM escalations WHERE kind = 'package_incomplete'")
+        == 1
+    )
 
 
 async def test_advance_without_llm_configuration_fails_closed(

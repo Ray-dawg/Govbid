@@ -58,8 +58,11 @@ def test_transition_table_shape():
     assert o.get_valid_transitions(S.DECOMPOSITION) == [S.DRAFTING]
     assert o.get_valid_transitions(S.DRAFTING) == [S.REVIEW]
     assert o.get_valid_transitions(S.REVIEW) == [S.READY]
-    # no transition into 'submitted' exists until the submission adapters (Phase 7)
-    assert o.get_valid_transitions(S.READY) == []
+    # ready -> submitted exists since Phase 7 and is a gate: the engine asks for the "submission"
+    # approval and the submission service (not the approval) moves the bid after a real send
+    assert o.get_valid_transitions(S.READY) == [S.SUBMITTED]
+    assert o.gate_for(S.READY).checkpoint_type == "submission"
+    assert o.gate_for(S.READY).reject_to is S.REVIEW
     assert o.get_valid_transitions(S.SUBMITTED) == []
 
 

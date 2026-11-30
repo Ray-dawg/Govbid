@@ -38,6 +38,7 @@ EVENT_TYPES = frozenset(
         "knowledge",
         "draft",
         "pricing",
+        "submission",
     }
 )
 

@@ -100,6 +100,12 @@ class Worker:
             await controls.assert_running(db=self.db)
         except controls.ControlsError:
             return  # halted: do not queue new work
+        # Submissions (Phase 7): a send that was recorded but never finished is UNKNOWN, never retried;
+        # an approved "submission" nobody has acted on gets its job.
+        from govbid.submission import service as submission
+
+        await submission.recover_stuck(db=self.db)
+        await submission.enqueue_released(db=self.db)
         await driver.sweep(db=self.db)
 
     async def tick(self) -> JobReport | None:
@@ -119,6 +125,8 @@ class Worker:
                 await queue.complete(job, outcome="blocked_by_escalation", db=self.db)
                 return JobReport(job.id, job.rfp_id, "blocked_by_escalation")
             await lease.assert_held()  # a stopped bid does not even start
+            if job.kind == queue.SUBMIT:
+                return await self._release(job, lease)
             outcome = await self.orchestrator.run_stage(job.rfp_id, lease=lease)
             return await self._settle(job, outcome)
         except queue.StopRequested as exc:
@@ -141,6 +149,25 @@ class Worker:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await heartbeat
+
+    async def _release(self, job: queue.Job, lease: JobLease) -> JobReport:
+        """A ``submit`` job: act on the bid's approved submission. Never retried after a send began."""
+        from govbid.submission import service as submission
+
+        released = await submission.release(job.rfp_id, lease=lease, db=self.db)
+        s = get_settings()
+        if released.outcome == "halted":
+            ok = await queue.defer(
+                job,
+                reason=f"halted: {released.detail}",
+                delay_seconds=s.JOB_HALT_RECHECK_SECONDS,
+                db=self.db,
+            )
+            return JobReport(job.id, job.rfp_id, "halted" if ok else "lease_lost", released.detail)
+        summary = {"outcome": released.outcome, "detail": released.detail}
+        if not await queue.complete(job, outcome=released.outcome, result=summary, db=self.db):
+            return JobReport(job.id, job.rfp_id, "lease_lost")
+        return JobReport(job.id, job.rfp_id, released.outcome, released.detail)
 
     async def _settle(self, job: queue.Job, so: StageOutcome) -> JobReport:
         s = get_settings()

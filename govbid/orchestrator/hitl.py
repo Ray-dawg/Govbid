@@ -21,6 +21,14 @@ crash cannot lose it). A rejection that leaves the bid where it is (the qualific
 switches ``autodrive`` off instead: the human said no to this very work, so it is not re-run
 unattended.
 
+The "submission" gate is the one exception to "approval moves the bid": an approved submission is
+permission to SEND, and the bid becomes 'submitted' only when the send happened. It is therefore never
+applied here; the submission service acts on it (a ``submit`` job) and moves the bid itself. A
+REJECTED submission is applied like any other rejection (back to review, feedback attached).
+
+Approving the review gate also makes the draft's clean sections FINAL in the same transaction: a person
+approved them, and only final sections are ever assembled into a bid.
+
 If the transaction fails nothing is consumed and the next poll retries. A stale approval can
 never skip a stage. While the kill switch is engaged nothing is applied.
 """
@@ -106,6 +114,7 @@ class HITLManager:
                 """
                 SELECT * FROM approval_queue
                  WHERE status IN ('approved', 'rejected') AND applied_at IS NULL
+                   AND NOT (checkpoint_type = 'submission' AND status = 'approved')
                  ORDER BY decided_at, id
                  LIMIT 1
                  FOR UPDATE SKIP LOCKED
@@ -191,11 +200,27 @@ class HITLManager:
             (row["stage_to"], row["rfp_id"], row["stage_from"]),
         )
         if cur.rowcount == 1:
+            if row["checkpoint_type"] == "review":
+                await conn.execute(
+                    "UPDATE proposal_sections SET status = 'final' "
+                    "WHERE rfp_id = %s AND status IN ('draft', 'review') AND NOT blocking",
+                    (row["rfp_id"],),
+                )
             return "advanced", f"advanced {row['stage_from']} -> {row['stage_to']}"
         return "stale", f"stale: bid is not at '{row['stage_from']}'; nothing moved"
 
     @staticmethod
     async def _apply_rejection(conn: Any, row: dict[str, Any], reject_to: str) -> tuple[str, str]:
+        if row["checkpoint_type"] == "submission":
+            cur = await conn.execute(
+                "SELECT 1 FROM submissions WHERE rfp_id = %s AND mode = 'live' "
+                "AND status IN ('sending', 'awaiting_confirmation', 'unknown')",
+                (row["rfp_id"],),
+            )
+            if await cur.fetchone():
+                # a send is in flight or waiting for a person: sending the bid back to review now would
+                # strand it. The attempt is resolved first (confirm or cancel), then it can go back.
+                return "stale", "not applied: a submission is in progress for this bid"
         cur = await conn.execute(
             """
             UPDATE bid_state SET current_stage = %s, stage_entered_at = now(),

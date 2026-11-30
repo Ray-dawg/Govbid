@@ -18,10 +18,64 @@ verified in this environment.
 | 4 | Documents and classification (W6, W7) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-4-documents` |
 | 5 | Requirements and bid/no-bid (W8, W9) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-5-requirements` |
 | 6 | Knowledge base, drafting, pricing (W10-W12) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-6-knowledge-drafting` |
-| 7 | Assembly and submission adapters (W13, W14) | Not started | |
+| 7 | Assembly and submission adapters (W13, W14) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-7-submission` |
 | 8 | Deadlines, notifications, tracking (W18) | Not started | |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 7: Assembly and submission adapters (W13, W14)
+
+Branch `phase-7-submission` (on top of `phase-6-knowledge-drafting`; nothing pushed or merged). Nothing real was
+sent: the email adapter has only talked to a SMTP server this machine starts on 127.0.0.1.
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| Assembly from final, verified content only (W13) | The package is a proposal PDF from FINAL sections, a price PDF from the verified rate card, and files a person supplied (forms are never filled in or signed by the system). It is blocked, with the reason, by: a section that is not final or carries an open issue, an unusable or changed rate or fact, no verified legal name (never a placeholder), a mandatory form with no file and no reason it does not apply, a bad or lying file name or type, a PDF that will not open, macros, a file or an encoded message over the limit, the real page count over the tender's limit, a format the tender insists on. Versioned and append-only; the same inputs make one version. | **[V]** `test_submission_package.py` (39), `test_submission_api.py` (8) |
+| An adapter may send only if its channel is enabled and the value is within the cap; otherwise it stops at the final gate (W14) | Default (your settings): nothing goes without a person. Unattended release needs the kill switch off, dry-run off, the channel listed, a cap above 0, a known value at or below it (largest of price, estimated value and any stated amount), the bid opted in and eligible, and nothing open in the human queue; each missing condition is a test. The decision is recorded as the actor `policy:unattended-release` and the **database refuses** it unless the owner's settings allow it at that moment; the worker re-checks at send time. | **[V]** `test_submission_flow.py` (unattended section) |
+| A final approval gate that means something | READY -> SUBMITTED is a gate (`submission`, rejection returns to REVIEW with feedback). The approval is bound to the package hash, the channel, the address, the draft, the price and whether the run is real or a rehearsal. Approving does NOT move the bid: a `submit` job does, only after a live send, and the database refuses `submitted` without a sent live submission. | **[V]** |
+| Dry-run and a test harness for receipts | Dry-run approval = rehearsal: the exact email that would go is kept as evidence, nothing is sent (a test counts the messages a loopback server received: zero), the bid stays at READY, the approval is spent, and a real send needs a new approval. The email adapter is tested against real SMTP conversations: accepted, refused recipient, rejected message, a server that hangs after receiving the message, no server. | **[V]** `test_submission_adapters.py` (27) |
+| Never twice, never silently | One live attempt per bid (unique index) recorded BEFORE the send; a send of unknown outcome keeps its slot, raises a queue item, is never retried, and only a person can say it was sent (with a reference) or cancel it; a crash mid-send becomes `unknown`, not `failed`. Two workers racing send once. | **[V]** |
+| Never automate a portal | No adapter for Ariba, Connect or any portal; a test fails the build if a browser-automation library is imported anywhere; third-party, French-only, document-incomplete and no/many-address tenders take the `manual` channel: the finished package is handed to a person, who submits it and confirms with the reference they were given. | **[V]** |
+| The tests have teeth | Fourteen protections broken one at a time (dry-run ignored, artifact check, kill switch, uncertain-as-failed, unattended always allowed, the HITL exclusion, the `submitted` guard, the policy guard, unencrypted SMTP, adapter mode check, unfinished sections, missing legal name, closing-time margin, blocked package ignored): all fourteen caught (one first "caught" only because my mutated SQL was malformed; redone properly and caught). | **[V]** script not committed |
+| An independent review, and what it found | A reviewer who had not written the code read it against the owner's rules and found seven real gaps, all now closed and pinned: (1) the approval did not cover every INPUT of the package (a form withdrawn, a legal name un-verified or a limit changed after approval would still have gone out) - it now covers a digest of all of them; (2) the kill switch and dry-run were not looked at again between recording the attempt and sending - they are, at the last moment; (3) a slow send flagged "unknown", then cancelled by a person, then completing could be lost and sent a second time - now it is recorded loudly, blocks any release, and cannot be cancelled while its job runs; (4) a rejection could strand a bid whose send was in progress; (5) the database let a submission be recorded as already sent, for a superseded package, or under a policy that no longer applied, and its stage guard could pick the wrong approval; (6) the size estimate ignored MIME line breaks (a final size check was added too); (7) a supporting file satisfied a mandatory form. It also led to restricting unattended release to `.gc.ca`/`.canada.ca` addresses. | **[V]** `test_submission_review.py` (14); eleven more protections broken one at a time, all caught |
+| Full suite | **940 passed, 0 failed** in one process against real PostgreSQL (568 s), up from 792 (+149 new: 39 package, 27 adapter, 8 file-upload API, 61 flow, 14 review-fix; minus the one gate-matrix row that moved to a stricter test). `ruff check .` and `ruff format --check .` clean. | **[V]** |
+
+### What changed
+
+* **Migration 017**: `submission_packages` (append-only) and its view, `bid_attachments` (a person's files and
+  waivers, deactivate-only), `submissions` (one row per attempt, immutable authorisation, guarded transitions, one
+  live attempt per bid), the stricter `submitted` guard, the policy-approval guard, job kind `submit`, audit type
+  `submission`.
+* **`govbid/submission/`**: `checks` (pure), `render` (PDFs), `package`, `plan` (channel, destination, value,
+  mode, unattended), `service` (prepare, release, confirm, cancel, sweeps, policy release),
+  `adapters/` (`base` with the unforgeable `Authorization`, `email`, `manual`, `rehearsal`).
+* **Engine/worker/HITL**: READY runs assembly and asks for the gate; the worker acts on approved submissions
+  (`submit` jobs, a level-triggered sweep, recovery of interrupted sends); HITL never applies an approved
+  submission and makes the clean sections final when the review gate is approved.
+* **API**: package (build, read, download a file), attachments (upload, waive, deactivate), submission status,
+  confirm, cancel. **Config**: SMTP and limits (documented in `.env.example` and `docs/env.md`).
+* Existing tests changed only where they pinned "nothing can run from READY": the transition table, advance at
+  READY, the Phase 2 pipeline test (READY now assembles and, for a bid with no legal name, is blocked), an
+  unknown job kind (`submit` is now a real kind), the gate matrix (the READY row moved to a stricter dedicated test).
+
+### Deferred / not verified
+
+* **[U]** No real SMTP provider, no real tender address, no real send (OPEN_QUESTIONS 71). First live test: your
+  own mailbox, dry-run off, one bid, watched.
+* **[R]** The tender's size and format sentences are read by regex (66); the 10 MB default is an assumption.
+* Not built: reading buyers' acknowledgements, deadline reminders and notifications (Phase 8); a UI for any of it
+  (Phase 9); malware scanning of uploads (70).
+
+### Owner actions for Phase 7
+
+1. Read OPEN_QUESTIONS 61-71. Confirm that email-only automation and a manual hand-off for everything else is
+   what you want (61), and that the company's legal name should come from a verified fact (65): enter and verify it.
+2. Give the system a mailbox to send from and an SMTP account when you are ready (`SMTP_*`, `SUBMISSION_FROM`,
+   optionally `SUBMISSION_COPY_TO`); until then no bid can be sent and live mode refuses to ask for approval.
+3. Leave unattended release off (67) unless you want it; if you do, list `email` in `autonomous_channels` and set a cap.
+4. Say whether the old Word/Excel `assembly_service` should be deleted (64).
 
 ## Phase 6: Knowledge base, drafting, pricing (W10, W11, W12)
 

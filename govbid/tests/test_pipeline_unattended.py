@@ -96,11 +96,14 @@ async def test_a_bid_runs_every_stage_unattended_and_stops_only_at_human_gates(l
     assert await stage_of(db, bid) == "review"
     assert [a["checkpoint_type"] for a in await approvals.list_pending(db=db)] == ["review"]
 
-    # review approved -> ready. Nothing runs from `ready` until the Phase 7 submission gate.
+    # review approved -> ready. The run from `ready` is assembly (Phase 7); this bid has no verified
+    # corporate legal name, so it cannot be assembled: blocked, a person is told, nothing is asked.
     await human_decides(db, by=HUMAN)
-    assert await drain(worker) == []
+    assert [r.outcome for r in await drain(worker)] == ["blocked"]
     assert await stage_of(db, bid) == "ready"
     assert [j for j in await jobs_of(db, bid) if j["status"] in ("queued", "running")] == []
+    [open_item] = await db.fetch_all("SELECT * FROM escalations WHERE resolved_at IS NULL")
+    assert open_item["kind"] == "package_incomplete" and "legal_name" in open_item["reason"]
 
     # --- evidence -------------------------------------------------------------------------
     assert pipe.runs == {  # every agent ran exactly once
