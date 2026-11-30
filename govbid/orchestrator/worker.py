@@ -153,7 +153,13 @@ class Worker:
             "reused_steps": so.reused_steps,
         }
 
-        if o in (Outcome.ADVANCED, Outcome.AWAITING_APPROVAL, Outcome.IDLE, Outcome.STALE):
+        if o in (
+            Outcome.ADVANCED,
+            Outcome.AWAITING_APPROVAL,
+            Outcome.IDLE,
+            Outcome.STALE,
+            Outcome.BLOCKED,
+        ):
             if not await queue.complete(job, outcome=o.value, result=summary, db=self.db):
                 return JobReport(job.id, job.rfp_id, "lease_lost")
             if o in (Outcome.ADVANCED, Outcome.STALE):

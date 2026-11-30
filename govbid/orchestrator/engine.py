@@ -58,6 +58,7 @@ class Outcome(str, Enum):
     HALTED = "halted"  # kill switch / budget: nothing ran or nothing more may run
     RETRY = "retry"  # a step failed in a way another attempt may fix
     FAILED = "failed"  # a failure no retry can fix: escalate to a human
+    BLOCKED = "blocked"  # a hard stop or a missing fact: a person has been told, nothing ran
 
 
 @dataclass
@@ -224,6 +225,20 @@ class BidOrchestrator:
                     next_stage=transition.next_stage,
                 )
 
+        if stage is PipelineStage.DISCOVERED:
+            # The deterministic half of bid / no-bid runs BEFORE any model is asked for an opinion,
+            # and nothing a model says can undo a hard stop (Phase 5).
+            from govbid.bidding.service import may_ask_a_model
+
+            allowed, why = await may_ask_a_model(get_db(), rid)
+            if not allowed:
+                return out(
+                    Outcome.BLOCKED,
+                    _error(rid, "bid-rules", f"Not asking a model: {why}"),
+                    stage=stage,
+                    reason=f"hard stop or missing fact: {why}",
+                )
+
         reused: list[str] = []
         if transition.agents:
             result, failure, reused = await self._run_agents(
@@ -254,6 +269,20 @@ class BidOrchestrator:
                 "UPDATE bid_feedback SET consumed_at = now() "
                 "WHERE rfp_id = %s AND consumed_at IS NULL",
                 (bids_repo.as_uuid(rid),),
+            )
+
+        qualification = (
+            result.data.get("QualificationAgent") if isinstance(result.data, dict) else None
+        )
+        if (
+            stage is PipelineStage.DISCOVERED
+            and isinstance(qualification, dict)
+            and "score" in qualification
+            and "go_decision" in qualification
+        ):
+            # The recommendation is kept on the bid; the approval below is still the person's.
+            await bids_repo.record_recommendation(
+                rid, bool(qualification["go_decision"]), float(qualification["score"])
             )
 
         if transition.gate is not None:

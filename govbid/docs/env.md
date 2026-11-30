@@ -43,6 +43,8 @@ defaults are the restrictive ones: dry-run on, cap 0, no channels, budgets 0 (no
 | `DOCUMENT_OCR_ENABLED`, `DOCUMENT_OCR_MAX_PAGES` | OCR for scanned pages (default on, 80 pages). It also needs an engine installed (`pip install rapidocr-onnxruntime`); with none, a scanned document is recorded as unreadable and the tender goes to a human. |
 | `PREPARE_ENABLED`, `PREPARE_INTERVAL_MINUTES`, `PREPARE_BATCH_SIZE` | Default off. Scheduled preparation (download, parse, classify) of in-scope tenders that have not been prepared for their current version, a few at a time. `python -m govbid.documents prepare` and `POST /api/bids/{id}/prepare` always work. |
 | `CLASSIFY_LLM_ENABLED` | Default `false`. The classifier's language-model second stage, used only when the rules find no evidence. Needs `LLM_MODEL`, `ANTHROPIC_API_KEY` and a non-zero budget; without any of them the tender stays UNKNOWN for a human. |
+| `BID_MIN_HOURS_TO_CLOSE` | Default `72`. A tender closing sooner than this many hours from now is a hard stop (no bid): a real bid cannot be prepared and approved in time. Closing times in the feed use a fixed UTC-05:00, so keep a margin. |
+| `REQUIREMENTS_LLM_ENABLED`, `REQUIREMENTS_MAX_WINDOWS` | Default `false` / `15`. The model stage of requirement extraction; rules always run. Every model item must quote the document word for word or it is rejected. A tender with more relevant text than `REQUIREMENTS_MAX_WINDOWS` windows is recorded as incompletely extracted. Needs `LLM_MODEL`, `ANTHROPIC_API_KEY` and a non-zero budget. |
 | `COST_MULTIPLIER` | Interim pricing assumption, removed in Phase 6. |
 
 Database tooling:

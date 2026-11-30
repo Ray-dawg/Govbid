@@ -90,6 +90,7 @@ AGENT_TOOLS: dict[str, tuple[str, ...]] = {
         "embed_search",
         "save_compliance_items",
     ),
+    "extractor": (),  # NO tools: it reads a passage it is handed and answers through submit_result
     "classifier": (),  # NO tools: it reads passages it is handed and answers through submit_result
     "copilot": (  # READ-ONLY. Enforced in code: every tool below has access == "read".
         "list_bids",

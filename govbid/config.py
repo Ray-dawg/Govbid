@@ -110,6 +110,17 @@ class Settings(BaseSettings):
     # tender simply stays UNKNOWN for a human.
     CLASSIFY_LLM_ENABLED: bool = False
 
+    # --- Bid / no-bid hard stops and requirement extraction (Phase 5) ---------------
+    # A tender closing sooner than this many hours from now is not bid on (preparing a real bid takes
+    # longer). The feed's closing times are in a fixed UTC-05:00, so keep a margin.
+    BID_MIN_HOURS_TO_CLOSE: int = Field(default=72, ge=1)
+    # The model stage of requirement extraction (typed, every item quote-verified). Off by default; it
+    # also needs LLM_MODEL / ANTHROPIC_API_KEY and a non-zero budget.
+    REQUIREMENTS_LLM_ENABLED: bool = False
+    # Most document windows (about 14 000 characters each) one extraction will send. A tender with more
+    # relevant text than this is recorded as incompletely extracted, never silently truncated.
+    REQUIREMENTS_MAX_WINDOWS: int = Field(default=15, ge=1, le=100)
+
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.

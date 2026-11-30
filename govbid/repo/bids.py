@@ -229,6 +229,18 @@ async def autonomy_blocker(rfp_id: Any, *, db: Database | None = None) -> str | 
     return None
 
 
+async def record_recommendation(
+    rfp_id: Any, go: bool, score: float, *, db: Database | None = None
+) -> None:
+    """Keep the qualification agent's recommendation on the bid (a person still decides)."""
+    n = await (db or get_db()).execute(
+        "UPDATE bid_state SET go_no_go = %s, qualification_score = %s WHERE rfp_id = %s",
+        (go, score, as_uuid(rfp_id)),
+    )
+    if n != 1:
+        raise NotFound(f"bid {rfp_id} not found")
+
+
 async def set_autodrive(rfp_id: Any, enabled: bool, *, db: Database | None = None) -> None:
     """The operator's opt-in/out for unattended stage driving. Raises ``NotFound``, and
     ``Conflict`` when turning it on for a bid that is not eligible for the autonomous path."""

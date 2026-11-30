@@ -33,6 +33,9 @@ CLASSIFICATION_UNKNOWN = "classification_unknown"  # the submission method could
 DOCUMENTS_INCOMPLETE = "documents_incomplete"  # a document is missing, blocked, unreadable
 FRENCH_ONLY = "french_only"  # a French-only tender: English is the only language drafted
 NOT_AUTONOMOUS = "not_autonomous"  # DIRECT but not an ordinary RFP (notice type, scope)
+# Raised by the bid / no-bid hard stops (Phase 5).
+HARD_STOP = "hard_stop"  # a reason not to bid that more information will not change
+NEEDS_INPUT_ITEM = "needs_input"  # a fact a person must supply or a decision they must make
 PREPARATION_FAILED = "preparation_failed"  # downloading / parsing / classifying itself failed
 
 
