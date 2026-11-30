@@ -15,7 +15,7 @@ from govbid.orchestrator.engine import BidOrchestrator
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import approvals, bids
 
-from .conftest import FakeAnthropic, force_stage, tool_use_message
+from .conftest import FakeAnthropic, force_stage, make_draftable, tool_use_message
 from .conftest import make_biddable_bid as make_bid
 
 S = PipelineStage
@@ -173,6 +173,7 @@ async def test_every_gated_stage_requests_its_own_gate(db: Database):
     ]
     for stage, agent_name, gate, nxt in cases:
         bid = await make_bid(db)
+        await make_draftable(db, bid["id"])  # a draft and a price: the later gates ask for both
         await set_stage(db, bid, stage.value)
         agents = {agent_name: stub_agent()} if agent_name else {}
         result = await orchestrator_with(**agents).advance_bid(bid["id"])

@@ -128,6 +128,7 @@ def test_the_module_that_defines_tools_does_not_expose_a_generic_executor():
 WRITERS = {
     "ingestion": {"update_rfp_fields", "save_rfp_chunks"},
     "decomposer": {"save_requirements", "save_compliance_items"},
+    "pricing": {"propose_price_lines"},  # picks rate-card entries and quantities; never a rate
     "architecture": {"save_proposal_sections"},
     "writer": {"save_proposal_sections"},
     "compliance": {"save_compliance_items"},
@@ -139,7 +140,7 @@ def test_policy_table_is_exactly_the_reviewed_one():
         write = {t.name for t in tools_for(agent) if t.access == "write"}
         assert write == WRITERS.get(agent, set()), f"{agent} write tools: {write}"
         assert len(names) == len(set(names))
-    read_only = {"award_intel", "qualification", "pricing", "copilot"}
+    read_only = {"award_intel", "qualification", "copilot"}
     assert read_only.isdisjoint(WRITERS) and read_only <= set(AGENT_TOOLS)
 
 

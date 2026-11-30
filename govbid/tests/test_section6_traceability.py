@@ -129,6 +129,13 @@ FIXED: dict[int, list[str]] = {
         "test_voyage_provider_requires_its_own_key_not_the_anthropic_key",
         "test_embedding_columns_are_1536_wide",
     ],
+    18: [  # pricing produces $0 line items and a constant margin (High)
+        "test_with_no_rate_card_there_is_no_price_and_a_person_is_asked",
+        "test_a_price_is_the_verified_rate_times_the_quantity_to_the_cent_and_nothing_else",
+        "test_every_way_a_line_cannot_be_priced_leaves_no_price",
+        "test_the_database_refuses_a_price_that_contradicts_its_status",
+        "test_the_agents_see_only_usable_facts_and_rates_and_cannot_write_either",
+    ],
     19: [  # ingestion agent embeds the whole PDF as base64 in the prompt (High)
         "test_the_ingestion_agent_will_not_put_a_real_tender_pdf_in_a_prompt",
         "test_real_pdfs_are_read_page_by_page",
@@ -142,13 +149,7 @@ FIXED: dict[int, list[str]] = {
 }
 
 # (phase, what already mitigates it). These are NOT claimed as fixed.
-DEFERRED: dict[int, tuple[str, str]] = {
-    18: (
-        "Phase 6",
-        "Pricing still has no rate card. Mitigation now: no agent has a tool that writes a price "
-        "(build_pricing_model is not exposed), so a $0 line item cannot be produced or stored by an agent.",
-    ),
-}
+DEFERRED: dict[int, tuple[str, str]] = {}
 
 
 def _defined_tests() -> set[str]:

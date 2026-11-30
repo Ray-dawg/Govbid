@@ -252,6 +252,37 @@ async def make_biddable_bid(db: Database, **overrides: Any) -> dict[str, Any]:
     return bid
 
 
+async def make_priced(db: Database, rfp_id: Any) -> None:
+    """Test SETUP: the bid has a price built from a verified rate-card entry.
+
+    The drafting gate wants a price before a person is asked to review. Tests of the stage machinery
+    start from a bid that has one; tests of pricing itself never use this.
+    """
+    from govbid.kb import pricing
+    from govbid.kb import service as kb
+
+    rate = await kb.create_rate(
+        role="Test analyst", unit="day", rate=1000, created_by="test-setup", db=db
+    )
+    await kb.verify("rate", rate["id"], actor="test-setup", source="test setup", db=db)
+    await pricing.propose(
+        rfp_id,
+        [{"rate_card_id": str(rate["id"]), "quantity": 2, "description": "Analyst effort"}],
+        created_by="test-setup",
+        db=db,
+    )
+
+
+async def make_draftable(db: Database, rfp_id: Any) -> None:
+    """Test SETUP: ``make_priced`` plus one clean drafted section."""
+    await make_priced(db, rfp_id)
+    await db.execute(
+        "INSERT INTO proposal_sections (rfp_id, section_number, title, content, status, word_count) "
+        "VALUES (%s, '1', 'Approach', 'We will provide the services described.', 'draft', 6)",
+        (rfp_id,),
+    )
+
+
 async def make_eligible(db: Database, rfp_id: Any) -> None:
     """Test SETUP: record that this bid's tender is classified DIRECT with every document read.
 

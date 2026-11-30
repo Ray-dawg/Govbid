@@ -17,11 +17,57 @@ verified in this environment.
 | 3 | Ingestion (W5) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-3-ingestion` |
 | 4 | Documents and classification (W6, W7) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-4-documents` |
 | 5 | Requirements and bid/no-bid (W8, W9) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-5-requirements` |
-| 6 | Knowledge base, drafting, pricing (W10-W12) | Not started | |
+| 6 | Knowledge base, drafting, pricing (W10-W12) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-6-knowledge-drafting` |
 | 7 | Assembly and submission adapters (W13, W14) | Not started | |
 | 8 | Deadlines, notifications, tracking (W18) | Not started | |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 6: Knowledge base, drafting, pricing (W10, W11, W12)
+
+Branch `phase-6-knowledge-drafting` (on top of `phase-5-requirements`; nothing pushed or merged). Exit
+criterion from the brief: *a test proves an unverified fact cannot appear in a draft.*
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| An unverified fact cannot appear in a draft | `test_an_unverified_fact_cannot_appear_in_a_draft`: citing an unverified fact is refused and nothing is stored; a verified fact is rendered as its own words, with a hash of what it said; the same claim written as prose, or paraphrased, becomes a blocking `unsupported_claim`; withdrawing or editing a fact removes it from every later draft and from readiness; and no stored non-blocking section contains an unverified statement. | **[V]** `test_kb_drafting.py` |
+| Verified, sourced, expiring facts (W10) | `kb_facts` and `rate_card`: created unverified, verified only by a person with a source (database CHECK), editing what a verified record says un-verifies it **in the database** (trigger, so a raw UPDATE cannot skip it), expiry and retirement make it unusable, append-only history, audit events. Admin API for facts and rates. No agent has any tool that writes either. | **[V]** |
+| Drafting: citations, NEEDS INPUT, page limit (W11) | Facts only by `[[fact:id]]`; uncited claims and `[NEEDS INPUT]` block; a section with issues is a draft (database CHECK); before review and again before the final gate the draft must have no blockers, every cited fact still verified and unchanged, the tender's page limit respected, and a price; otherwise BLOCKED with one self-closing queue item. The review approval now covers the price and the cited-fact hashes. | **[V]** |
+| Pricing from the rate card only (W12) | Price = verified rate x quantity, to the cent, computed by the system; the agent/person chooses entry and quantity, never a rate; no usable entry means no price and a queue item; database refuses a "ready" price with no lines/total or a `needs_input` one with a total. STATUS section 6 item 18 moves from deferred to fixed. | **[V]** |
+| The tests have teeth | Ten protections broken one at a time (citing an unusable fact, the prose check, rendering the model's raw text, noticing a changed fact, noticing a withdrawn fact, pricing from an unverified rate, the engine's draft gate, verifying without a source, the page limit, malformed citations): all ten caught. | **[V]** script not committed |
+| Full suite | **789 passed, 0 failed** in one process against real PostgreSQL (583 s), up from 746 (+43). `ruff check .` and `ruff format --check .` clean. | **[V]** |
+
+### What changed
+
+* **Migration 016**: `kb_facts`, `rate_card`, `kb_events`, `price_proposals`, the un-verify-on-edit trigger, the
+  `kb_usable_facts` / `rate_card_usable` / `current_price_proposals` views; `proposal_sections` gains cited fact
+  ids and hashes, issues and a blocking flag (with CHECKs).
+* **`govbid/kb/`** (service, pricing), **`govbid/drafting/`** (claims, readiness), **API** `/kb/facts`, `/kb/rates`,
+  `/bids/{id}/sections`, `/readiness`, `/price`.
+* **Agent policy** (reviewed, pinned in `test_tools.py`): the writer reads `list_company_facts` instead of the
+  unverified profile; the pricing agent loses the benchmark tools and gets `list_rate_card` and
+  `propose_price_lines`; `save_proposal_sections` now renders and verifies.
+* **Hard stops** (Phase 5) now read company facts from the knowledge base, not the old profile row.
+* **Engine**: the drafting and review stages are gated on readiness.
+* Existing tests changed only to start a bid with a price (and a draft where it starts at drafting or review),
+  the pinned tool policy, and the Phase 5 company-fact tests, which now create and verify knowledge-base records.
+
+### Deferred / not verified
+
+* **[U]** The writer and pricing agents have only run against a scripted model (OPEN_QUESTIONS 58).
+* **[R]** The prose check is regex: it blocks the obvious ways to slip in a claim and can miss a cleverly
+  worded one; it is a backstop to the verified-facts rule and the review gate (OPEN_QUESTIONS 54).
+* The knowledge base and rate card are EMPTY (53): nothing can be drafted with a company claim or priced until
+  you enter and verify records. No UI until Phase 9; no expiry warnings until Phase 8; one admin can verify what
+  they entered (59).
+
+### Owner actions for Phase 6
+
+1. Read OPEN_QUESTIONS 53-60. Enter and verify the company's facts and rates through the API (53), including the
+   Indigenous-business status and whether the certification list is complete, which also settles Phase 5's questions.
+2. Say whether you want a second verifier (59) and whether the old benchmark library should be deleted (56).
 
 ## Phase 5: Requirements and bid / no-bid (W8, W9)
 

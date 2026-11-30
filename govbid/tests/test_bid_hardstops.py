@@ -301,25 +301,40 @@ def test_the_unattended_cap_only_applies_when_there_is_one():
 
 
 def test_a_company_fact_only_counts_when_it_is_verified():
+    """``CompanyFacts`` is built from verified knowledge-base records only: what it lists is verified,
+    and an absence counts as "not held" only when a person also verified that the list is complete."""
     reserved = fact(F.SET_ASIDE, reserved_for="indigenous", conditional=False)
     conditional = fact(F.SET_ASIDE, reserved_for="indigenous", conditional=True)
     cert = fact(F.CERTIFICATION, name="iso 9001")
-    unverified = H.CompanyFacts(
-        False, frozenset({"indigenous", "iso 9001"})
-    )  # claimed, not verified
-    assert unverified.indigenous is None and unverified.holds("iso 9001") is None
+    nothing_verified = H.CompanyFacts()
+    assert nothing_verified.indigenous is None and nothing_verified.holds("iso 9001") is None
     for f, expected in (
         (reserved, H.SET_ASIDE_UNKNOWN),
         (conditional, H.SET_ASIDE_UNKNOWN),
         (cert, H.CERT_UNKNOWN),
     ):
-        v = decide(facts=[f], company=unverified)
+        v = decide(facts=[f], company=nothing_verified)
         assert v.verdict == NEEDS_INPUT and codes(v)[1] == [expected]
 
-    verified_no = H.CompanyFacts(True, frozenset())
-    assert codes(decide(facts=[reserved], company=verified_no))[0] == [H.SET_ASIDE]
-    assert decide(facts=[conditional], company=verified_no).verdict == PROCEED  # a risk, not a bar
-    assert codes(decide(facts=[cert], company=verified_no))[0] == [H.CERT_MISSING]
+    complete_and_empty = H.CompanyFacts(True, frozenset())  # "the list is complete" and it is empty
+    assert codes(decide(facts=[reserved], company=complete_and_empty))[0] == [H.SET_ASIDE]
+    assert (
+        decide(facts=[conditional], company=complete_and_empty).verdict == PROCEED
+    )  # a risk, not a bar
+    assert codes(decide(facts=[cert], company=complete_and_empty))[0] == [H.CERT_MISSING]
+
+    # a verified positive record counts without any completeness claim; an absence is still unknown
+    holds_iso = H.CompanyFacts(False, frozenset({"iso 9001"}))
+    assert decide(facts=[cert], company=holds_iso).verdict == PROCEED
+    assert decide(facts=[reserved], company=holds_iso).verdict == NEEDS_INPUT
+    # a verified yes/no about Indigenous status settles a set-aside either way
+    assert codes(decide(facts=[reserved], company=H.CompanyFacts(False, frozenset(), False)))[
+        0
+    ] == [H.SET_ASIDE]
+    assert (
+        decide(facts=[reserved], company=H.CompanyFacts(False, frozenset(), True)).verdict
+        == PROCEED
+    )
 
     verified_yes = H.CompanyFacts(True, frozenset({"indigenous business", "iso 9001:2015"}))
     assert decide(facts=[reserved, cert], company=verified_yes).verdict == PROCEED

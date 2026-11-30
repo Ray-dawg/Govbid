@@ -400,6 +400,68 @@ within a phase.
     (`go_no_go`, `qualification_score`) when it runs; the approval is still the person's, and a hard-stop
     NO_BID sets `go_no_go` to false without any model.
 
+## Phase 6 (knowledge base, drafting, pricing)
+
+53. **The knowledge base is empty, on purpose, and only you can fill it.** Every company claim a draft may
+    make lives in `kb_facts` (certification, registration, status, personnel, past performance,
+    capability, insurance, corporate) and every price in `rate_card`. A record is created unverified; **a
+    person verifies it, naming a source** (a certificate number, a registry extract), and the record is
+    then usable until its expiry date. Editing what a verified record says un-verifies it (a database
+    trigger); a retired record is not usable and is not re-verified by restoring it. The old
+    `company_profile`, `templates` and past-performance seed rows (the "Myra AI Inc." data) are NOT read by
+    drafts and were not migrated: I could not tell which were true. *Owner, to get a first draft out of
+    the system:* through `POST /api/kb/facts` and `/api/kb/rates` (the web screen is Phase 9) enter and verify
+    at least: the legal name and business number; each certification and registration the company
+    really holds; whether the company is an Indigenous business under PSIB (a `status` record keyed
+    `indigenous_business` with `{"value": true|false}`); a `certifications_complete` status record when the
+    list is complete (that is what lets "not held" count, OPEN_QUESTIONS 46); key personnel; past projects
+    you can evidence; and every rate you will price from.
+
+54. **How a draft may state a company fact.** Only by citing it, `[[fact:<id>]]`, and the system writes the
+    fact's own statement in its place (a writer cannot reword a claim). Citing a fact that is not verified,
+    sourced and unexpired refuses the whole save. What a writer writes *around* citations is prose, and a
+    prose sentence that claims something about the company without a citation (a number the tender does
+    not state, a credential, years or past projects, "our team of ...") is recorded as a blocking
+    `unsupported_claim`; `[NEEDS INPUT: ...]` is an explicit blocking gap. **The prose check is a
+    backstop, not a proof**: a claim worded to avoid every pattern ("Our firm is based in Ottawa") is not
+    caught. The guarantee is that facts reach a draft only through verified records; the review gate is where
+    a person reads the rest. It also flags legitimate prose that restates figures the tender does not
+    contain; the writer's prompt says so.
+
+55. **A draft with a gap stops before review.** A section with open issues stays a draft (the database
+    refuses `review` or `final` on a blocking section). Before a person is asked to approve a draft, and again
+    before the final review gate, the system checks: at least one section; nothing blocking; every cited fact
+    still verified, unexpired and **unchanged since it was cited**; the tender's page limit (about 400 words a
+    page; the smallest limit the tender states, over the whole draft, not per section); and a price. If not,
+    the bid is BLOCKED and one queue item (`draft_needs_input`) lists what is missing; it closes itself when
+    the draft is complete. A person completes a draft by verifying facts or editing a section
+    (`PUT /api/bids/{id}/sections/{n}`, under the same rules as an agent).
+
+56. **Prices.** Built only from verified, unexpired rate-card entries. The pricing agent (or a person) picks
+    the entry and the quantity; **the rate is copied from the card and the extended amount is computed to the
+    cent, never typed** (the tool and the API have no rate field). No usable entry means no price, a stored
+    `needs_input` result, and a `pricing_input` queue item. There is no benchmark, markup, margin,
+    contingency or tax on this path: GST/HST is not added and currency is CAD only. The old benchmark
+    library (`pricing_service`, `COST_MULTIPLIER`, three read-only analysis tools) is no longer reachable by
+    the pricing agent; the award-intelligence agent and the copilot can still read benchmarks. *Owner:* say if
+    you want that library deleted. The price is part of what the review approval covers, so changing it makes
+    an earlier approval stale.
+
+57. **Language.** Drafts are written in English. A French-only tender is already sent to a person
+    (OPEN_QUESTIONS 34, 37); for a bilingual tender I assume an English response is acceptable because the
+    notices say documents may be submitted in either official language.
+
+58. **Not run against a real model.** The writer and pricing agents have only run against a scripted model.
+    Whether a real model follows the citation and NEEDS INPUT discipline, and how often the prose check blocks
+    harmless sentences, is unknown until you run one under a budget.
+
+59. **One person verifies what they created.** There is a single admin, so nothing stops the person who
+    entered a fact from verifying it. Say if you want a second person for certifications, or for anything
+    above a value.
+
+60. **Expiry is checked, not announced.** An expired fact or rate stops being usable and blocks drafts that
+    cite it; nothing yet warns you a week before. That arrives with notifications (Phase 8).
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

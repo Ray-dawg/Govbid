@@ -241,6 +241,20 @@ class BidOrchestrator:
                 reason=f"hard stop or missing fact: {why}",
             )
 
+        if stage in (PipelineStage.DRAFTING, PipelineStage.REVIEW):
+            # A draft goes to a person only when it is finished honestly (Phase 6): nothing blocking,
+            # every cited fact still verified, a price from the verified rate card.
+            from govbid.drafting.readiness import check_and_queue
+
+            ready = await check_and_queue(get_db(), rid)
+            if not ready.ready:
+                return out(
+                    Outcome.BLOCKED,
+                    _error(rid, "drafting", f"The draft is not ready: {ready.summary()}"),
+                    stage=stage,
+                    reason=f"draft not ready: {ready.summary()}",
+                )
+
         reused: list[str] = []
         if transition.agents:
             result, failure, reused = await self._run_agents(

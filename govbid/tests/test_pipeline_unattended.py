@@ -24,7 +24,7 @@ from govbid.orchestrator import driver, queue
 from govbid.repo import approvals, bids, escalations
 from govbid.safety import audit, controls
 
-from .conftest import force_stage, make_eligible
+from .conftest import force_stage, make_draftable, make_eligible, make_priced
 from .conftest import make_biddable_bid as make_bid
 from .pipeline import (
     ProcessKilled,
@@ -42,6 +42,12 @@ async def start(db: Database, bid: dict, *, stage: str | None = None, autodrive:
     """Put a bid where the test needs it and (optionally) switch unattended driving on."""
     if stage:
         await force_stage(db, bid["id"], stage)
+    # the drafting gate wants a price from the verified rate card, and a bid that starts at the drafting
+    # or review stage has the draft the earlier stages would have written
+    if stage in ("drafting", "review"):
+        await make_draftable(db, bid["id"])
+    else:
+        await make_priced(db, bid["id"])
     if autodrive:
         await make_eligible(db, bid["id"])
         await bids.set_autodrive(bid["id"], True, db=db)

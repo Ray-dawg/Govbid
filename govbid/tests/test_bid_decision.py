@@ -159,6 +159,8 @@ async def test_the_unattended_cap_is_read_from_the_controls_each_time(db: Databa
 
 
 async def test_only_verified_company_facts_are_used_and_a_person_can_verify_them(db: Database):
+    from govbid.kb import service as kb
+
     reserved = nrc_direct(
         NPP["url"], DOCX["url"], amendment="1",
         description="This procurement is set aside under the federal government's PSIB.\nOffers to NRC.",
@@ -170,24 +172,37 @@ async def test_only_verified_company_facts_are_used_and_a_person_can_verify_them
     assert unknown.verdict.verdict == NEEDS_INPUT
     assert "set_aside_status_unknown" in [r["code"] for r in unknown.decision["needs_input"]]
 
-    await db.execute(
-        "UPDATE company_profile SET verified = true, certifications = ARRAY['iso 9001']"
+    # a record nobody has verified counts for nothing
+    fact = await kb.create_fact(
+        kind="status", key="indigenous_business", title="Indigenous business status",
+        statement="The company is not an Indigenous business under PSIB.",
+        data={"value": False}, created_by="ray@example.test",
+    )  # fmt: skip
+    assert (await evaluate_bid(db, rfp["id"])).verdict.verdict == NEEDS_INPUT
+
+    await kb.verify(
+        "fact", fact["id"], actor="ray@example.test", source="Business registry extract, 2026-11"
     )
     no = await evaluate_bid(db, rfp["id"])
     assert (
         no.verdict.verdict == NO_BID and no.decision["stops"][0]["code"] == "set_aside_not_eligible"
     )
+    assert no.decision["controls"]["company_facts_verified"] is True
 
-    await db.execute(
-        "UPDATE company_profile SET certifications = ARRAY['Indigenous Business (PSIB)']"
-    )
+    # editing what it says un-verifies it, so the old answer cannot linger
+    await kb.edit("fact", fact["id"], actor="ray@example.test", changes={"data": {"value": True}})
+    assert (await evaluate_bid(db, rfp["id"])).verdict.verdict == NEEDS_INPUT
+    await kb.verify("fact", fact["id"], actor="ray@example.test", source="Certificate PSIB-123")
     assert (await evaluate_bid(db, rfp["id"])).verdict.verdict == PROCEED
 
-    await db.execute(
-        "UPDATE company_profile SET expires_at = current_date - 1"
-    )  # an expired record counts for nothing
-    expired = await evaluate_bid(db, rfp["id"])
-    assert expired.verdict.verdict == NEEDS_INPUT
+    # an expired record counts for nothing (the trigger is switched off only to simulate the calendar)
+    async with db.transaction() as conn:
+        await conn.execute("ALTER TABLE kb_facts DISABLE TRIGGER trg_kb_facts_unverify")
+        await conn.execute(
+            "UPDATE kb_facts SET expires_at = current_date - 1 WHERE id = %s", (fact["id"],)
+        )
+        await conn.execute("ALTER TABLE kb_facts ENABLE TRIGGER trg_kb_facts_unverify")
+    assert (await evaluate_bid(db, rfp["id"])).verdict.verdict == NEEDS_INPUT
 
 
 async def test_the_queue_item_follows_the_decision_and_only_the_systems_own_is_closed(db: Database):
