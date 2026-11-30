@@ -8,7 +8,7 @@ document.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -699,3 +699,73 @@ async def test_preparing_a_tender_also_extracts_its_requirements_and_decides_whe
         await db.fetch_val("SELECT count(*) FROM bid_decisions WHERE rfp_id = %s", (ariba["id"],))
         == 0
     )
+
+
+# ================================================================================ review hardening
+
+
+async def test_the_cap_is_compared_with_the_largest_value_anything_states(db: Database):
+    rfp = await prepared_nrc(db)
+    await controls.update_controls({"unattended_value_cap": 500000.0}, updated_by="ray", db=db)
+    # a small figure in the column must not hide a large one in the notice's own text
+    await db.execute("UPDATE rfps SET estimated_value = 10 WHERE id = %s", (rfp["id"],))
+    row = await db.fetch_one("SELECT description FROM rfps WHERE id = %s", (rfp["id"],))
+    amended = nrc_direct(
+        NPP["url"], DOCX["url"], amendment="1",
+        description=row["description"] + "\nThe estimated value of the contract is $2,000,000.",
+    )  # fmt: skip
+    await ingest(db, [amended])
+    await db.execute("UPDATE rfps SET estimated_value = 10 WHERE id = %s", (rfp["id"],))
+    ev = await evaluate_bid(db, rfp["id"])
+    assert ev.verdict.verdict == NO_BID and ev.decision["stops"][0]["code"] == "value_over_cap"
+    assert "2,000,000" in ev.decision["stops"][0]["detail"]
+
+
+async def test_the_closing_time_is_the_earlier_of_the_column_and_the_feeds_own_record(db: Database):
+    rfp = await prepared_nrc(db, closing="2026-12-02T14:00:00")  # about two days out
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    assert (await evaluate_bid(db, rfp["id"], now=now)).verdict.verdict == NO_BID
+    # someone (or a tool) moves the column a year out; the feed's record still says two days
+    await db.execute(
+        "UPDATE rfps SET closing_date = now() + interval '400 days' WHERE id = %s", (rfp["id"],)
+    )
+    again = await evaluate_bid(db, rfp["id"], now=now)
+    assert (
+        again.verdict.verdict == NO_BID
+        and again.decision["stops"][0]["code"] == "deadline_too_close"
+    )
+
+
+async def test_the_stops_are_checked_again_at_every_stage_but_the_minimum_applies_only_to_starting(
+    db: Database, llm_env
+):
+    from govbid.agents.qualification import QualificationAgent  # noqa: F401  (any stage agent would do)
+
+    calls: list[str] = []
+
+    class Agent:
+        async def run(self, rfp_id: str, context: dict[str, Any]) -> AgentResult:
+            calls.append(rfp_id)
+            return AgentResult(
+                agent_name="d", rfp_id=rfp_id, status=AgentStatus.SUCCESS, summary="ok"
+            )
+
+    bid = await make_bid(db)
+    await make_biddable(db, bid["id"])
+    from .conftest import force_stage
+
+    await force_stage(db, bid["id"], "qualified")  # the next stage runs the decomposer
+    o = BidOrchestrator()
+    o._agent_cache["DecomposerAgent"] = lambda: Agent()
+
+    # 40 hours left: too late to START a bid, not a reason to stop one that is under way
+    await db.execute(
+        "UPDATE rfps SET closing_date = now() + interval '40 hours' WHERE id = %s", (bid["id"],)
+    )
+    assert (await o.run_stage(str(bid["id"]))).outcome is Outcome.ADVANCED and len(calls) == 1
+
+    # ...but a clearance appearing now stops it before any agent runs
+    await force_stage(db, bid["id"], "qualified")
+    await db.execute("UPDATE rfps SET scope_status = 'out_of_scope' WHERE id = %s", (bid["id"],))
+    blocked = await o.run_stage(str(bid["id"]))
+    assert blocked.outcome is Outcome.BLOCKED and len(calls) == 1

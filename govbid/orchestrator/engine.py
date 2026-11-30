@@ -225,19 +225,21 @@ class BidOrchestrator:
                     next_stage=transition.next_stage,
                 )
 
-        if stage is PipelineStage.DISCOVERED:
-            # The deterministic half of bid / no-bid runs BEFORE any model is asked for an opinion,
-            # and nothing a model says can undo a hard stop (Phase 5).
-            from govbid.bidding.service import may_ask_a_model
+        # The deterministic half of bid / no-bid runs BEFORE any model is asked for an opinion,
+        # at EVERY stage that would ask one, and nothing a model says can undo a hard stop
+        # (Phase 5). A tender amended into a clearance, or a cap lowered, stops a bid half-way.
+        from govbid.bidding.service import may_ask_a_model
 
-            allowed, why = await may_ask_a_model(get_db(), rid)
-            if not allowed:
-                return out(
-                    Outcome.BLOCKED,
-                    _error(rid, "bid-rules", f"Not asking a model: {why}"),
-                    stage=stage,
-                    reason=f"hard stop or missing fact: {why}",
-                )
+        allowed, why = await may_ask_a_model(
+            get_db(), rid, underway=stage is not PipelineStage.DISCOVERED
+        )
+        if not allowed:
+            return out(
+                Outcome.BLOCKED,
+                _error(rid, "bid-rules", f"Not asking a model: {why}"),
+                stage=stage,
+                reason=f"hard stop or missing fact: {why}",
+            )
 
         reused: list[str] = []
         if transition.agents:

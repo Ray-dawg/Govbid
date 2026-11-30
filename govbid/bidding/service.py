@@ -83,6 +83,7 @@ async def evaluate_bid(
     now: datetime | None = None,
     settings: Settings | None = None,
     decided_by: str = ACTOR,
+    underway: bool = False,
 ) -> Evaluation:
     settings = settings or get_settings()
     now = now or datetime.now(UTC)
@@ -91,11 +92,23 @@ async def evaluate_bid(
     ctl = await controls.get_controls(db=db)
     company = await company_facts(db)
 
+    # The closing time is the EARLIER of the column and the feed's own record of it (a column can be
+    # written by a tool; the feed's version history cannot).
+    version = await db.fetch_one(
+        "SELECT record->>'closing_at' AS closing_at FROM tender_versions WHERE rfp_id = %s "
+        "ORDER BY id DESC LIMIT 1",
+        (rfp["id"],),
+    )
+    closings = [rfp["closing_date"]]
+    if version and version["closing_at"]:
+        closings.append(datetime.fromisoformat(version["closing_at"]))
+    closing = min((c for c in closings if c is not None), default=None)
+
     verdict = H.evaluate(
         H.Tender(
             rfp["scope_status"],
             rfp["status"],
-            rfp["closing_date"],
+            closing,
             float(rfp["estimated_value"]) if rfp["estimated_value"] is not None else None,
             done.complete,
             done.note,
@@ -105,11 +118,13 @@ async def evaluate_bid(
         now=now,
         min_hours_to_close=settings.BID_MIN_HOURS_TO_CLOSE,
         value_cap=float(ctl.unattended_value_cap),
+        underway=underway,
     )
     applied = {
         "unattended_value_cap": float(ctl.unattended_value_cap),
         "min_hours_to_close": settings.BID_MIN_HOURS_TO_CLOSE,
         "company_facts_verified": company.verified,
+        "underway": underway,
     }
     digest = digest_of(docs)
     previous = await db.fetch_one(
@@ -230,8 +245,8 @@ async def _apply(
 
 
 # The model's opinion may only be asked for once every hard stop has passed.
-async def may_ask_a_model(db: Database, rfp_id: Any) -> tuple[bool, str]:
-    ev = await evaluate_bid(db, rfp_id)
+async def may_ask_a_model(db: Database, rfp_id: Any, *, underway: bool = False) -> tuple[bool, str]:
+    ev = await evaluate_bid(db, rfp_id, underway=underway)
     if ev.verdict.verdict == PROCEED:
         return True, ""
     reasons = ev.verdict.stops or ev.verdict.needs_input

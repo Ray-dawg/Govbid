@@ -119,7 +119,10 @@ def evaluate(
     now: datetime,
     min_hours_to_close: int,
     value_cap: float,
+    underway: bool = False,
 ) -> Verdict:
+    """``underway``: the bid is already past the discovered stage. The 72-hour minimum is about
+    whether to START a bid, so it is not applied to one already being prepared; everything else is."""
     stops: list[Reason] = []
     needs: list[Reason] = []
 
@@ -149,7 +152,7 @@ def evaluate(
         hours = (tender.closing_at - now).total_seconds() / 3600
         if hours <= 0:
             stops.append(_reason(NOT_OPEN, "the closing time has passed"))
-        elif hours < min_hours_to_close:
+        elif not underway and hours < min_hours_to_close:
             stops.append(
                 _reason(
                     DEADLINE,
@@ -251,10 +254,13 @@ def evaluate(
     # ---- value against the unattended cap (0 = nothing is unattended: the final approval gate decides)
     if value_cap > 0:
         stated = [f for f in facts if f.kind == F.VALUE]
-        value = tender.estimated_value
         top = max(stated, key=lambda f: f.value["amount"], default=None)
-        if value is None and top is not None:
-            value = float(top.value["amount"])
+        # The column can be written by a tool and the text by the notice: compare against the
+        # LARGEST of everything that states a value, never the smaller of two.
+        candidates = [v for v in (tender.estimated_value,) if v is not None]
+        if top is not None:
+            candidates.append(float(top.value["amount"]))
+        value = max(candidates) if candidates else None
         if value is None:
             needs.append(
                 _reason(
@@ -267,7 +273,7 @@ def evaluate(
                 _reason(
                     VALUE_OVER_CAP,
                     f"the stated value ${value:,.0f} is over the unattended cap ${value_cap:,.0f}",
-                    top if tender.estimated_value is None else None,
+                    top if top is not None and float(top.value["amount"]) >= value else None,
                 )
             )
 
