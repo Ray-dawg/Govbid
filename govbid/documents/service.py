@@ -47,6 +47,21 @@ class Completeness:
 # ------------------------------------------------------------------------------ recording
 
 
+@dataclass
+class _TreeBudget:
+    """What is left for a whole tree of archives: how many members and how many unpacked bytes."""
+
+    members: int
+    bytes: int
+
+    def take(self, size: int) -> bool:
+        if self.members < 1 or size > self.bytes:
+            return False
+        self.members -= 1
+        self.bytes -= size
+        return True
+
+
 async def _set(db: Database, doc_id: Any, **values: Any) -> None:
     cols = ", ".join(f"{k} = %s" for k in values)
     await db.execute(
@@ -68,8 +83,16 @@ async def _store_and_parse(
     settings: Settings,
     *,
     depth: int,
+    budget: _TreeBudget | None = None,
 ) -> None:
-    """Keep the original, parse it, and record the outcome (recursing into archives)."""
+    """Keep the original, parse it, and record the outcome (recursing into archives).
+
+    ``budget`` is shared by every level of one archive tree, so nesting cannot multiply the member
+    and unpacked-size limits (each archive is also limited on its own in ``parse``).
+    """
+    budget = budget or _TreeBudget(
+        settings.DOCUMENT_MAX_ARCHIVE_MEMBERS, settings.DOCUMENT_MAX_UNPACKED_BYTES
+    )
     key = await asyncio.to_thread(storage.put, data)
     base: dict[str, Any] = {
         "sha256": key,
@@ -124,7 +147,8 @@ async def _store_and_parse(
         "SELECT source_url, host FROM tender_documents WHERE id = %s", (doc_id,)
     )
     assert parent is not None
-    for member in parsed.members:
+    while parsed.members:
+        member = parsed.members.pop(0)  # released as soon as it has been handled
         member_id = await db.fetch_val(
             """
             INSERT INTO tender_documents (rfp_id, parent_id, origin, source_url, name, host)
@@ -135,6 +159,16 @@ async def _store_and_parse(
             """,
             (as_uuid(rfp_id), doc_id, parent["source_url"], member.name, parent["host"]),
         )
+        if not budget.take(len(member.data)):
+            await _set(
+                db,
+                member_id,
+                status="failed",
+                reason="the archive tree is over the member or unpacked-size limit",
+                sha256=storage.sha256_of(member.data),
+                size_bytes=len(member.data),
+            )
+            continue
         if depth >= settings.DOCUMENT_MAX_ARCHIVE_DEPTH and parse.detect_type(
             member.data, member.name
         ) in ("zip",):
@@ -149,7 +183,14 @@ async def _store_and_parse(
             )
             continue
         await _store_and_parse(
-            db, rfp_id, member_id, member.data, member.name, settings, depth=depth + 1
+            db,
+            rfp_id,
+            member_id,
+            member.data,
+            member.name,
+            settings,
+            depth=depth + 1,
+            budget=budget,
         )
     for name_skipped, why in parsed.skipped_members:
         member_id = await db.fetch_val(

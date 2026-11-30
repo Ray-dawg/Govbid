@@ -383,9 +383,12 @@ def _parse_zip(data: bytes, settings: Settings) -> Parsed:
         result = Parsed("zip", "", None, "zip")
         seen: set[str] = set()
         budget = settings.DOCUMENT_MAX_UNPACKED_BYTES
-        for info in infos:
+        for index, info in enumerate(infos):
             name = _safe_member_name(info.filename)
             if name is None:
+                # A file with nothing usable for a name is still a file: record it as not read, so
+                # the archive is incomplete instead of quietly shorter.
+                result.skipped_members.append((f"member-{index}", "the file has no usable name"))
                 continue
             if name in seen:
                 result.skipped_members.append((name, "a second file with the same name"))

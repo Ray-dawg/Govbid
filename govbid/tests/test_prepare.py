@@ -707,3 +707,34 @@ async def test_a_tender_outside_scope_is_not_prepared(db: Database):
     r = await prepare(db, rfp["id"], host_with(NPP))
     assert r.status == "skipped" and "scope" in r.note
     assert await db.fetch_val("SELECT count(*) FROM classifications") == 0
+
+
+async def test_nested_archives_share_one_member_budget(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    import io
+    import zipfile
+
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as z:
+        z.writestr("a.txt", "first file in the inner archive, plain text " * 3)
+        z.writestr("b.txt", "second file in the inner archive, plain text " * 3)
+    outer = io.BytesIO()
+    with zipfile.ZipFile(outer, "w") as z:
+        z.writestr("inner.zip", inner.getvalue())
+    # each archive on its own is within the limit of 2 files; the tree (inner.zip + a + b) is not
+    monkeypatch.setenv("DOCUMENT_MAX_ARCHIVE_MEMBERS", "2")
+    get_settings.cache_clear()
+    bid = await make_bid(db)
+    await add_upload(db, bid["id"], outer.getvalue(), "outer.zip", uploaded_by="ray@example.test")
+
+    rows = await db.fetch_all(
+        "SELECT name, status, reason FROM tender_documents WHERE rfp_id = %s", (bid["id"],)
+    )
+    by_name = {r["name"]: r for r in rows}
+    assert by_name["a.txt"]["status"] == "parsed"
+    assert (
+        by_name["b.txt"]["status"] == "failed" and "over the member" in by_name["b.txt"]["reason"]
+    )
+    done = await completeness(db, await cls_service.load_rfp(db, bid["id"]))
+    assert not done.complete

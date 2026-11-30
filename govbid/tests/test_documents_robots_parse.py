@@ -336,3 +336,13 @@ def test_the_ingestion_agent_will_not_put_a_real_tender_pdf_in_a_prompt(llm_env:
         agent._build_input("r", {"pdf_base64": big})
     # a small snippet for the PDF tools is still allowed; the whole document goes through the reader
     assert "pdf_base64: QUJD" in agent._build_input("r", {"pdf_base64": "QUJD"})
+
+
+def test_a_file_whose_name_cleans_to_nothing_is_recorded_not_dropped():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("..", "no usable name")
+        z.writestr("ok.txt", "fine")
+    result = parse.parse(buf.getvalue(), "z.zip")
+    assert [m.name for m in result.members] == ["ok.txt"]
+    assert result.skipped_members == [("member-0", "the file has no usable name")]
