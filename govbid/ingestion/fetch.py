@@ -64,10 +64,12 @@ class FetchError(Exception):
     """The file could not be obtained or did not verify. Nothing was applied."""
 
 
-def _check_url(url: str) -> None:
+def _check_url(url: str, hosts: frozenset[str] = frozenset({ALLOWED_HOST})) -> None:
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname != ALLOWED_HOST or parts.port not in (None, 443):
-        raise FetchError(f"refusing to fetch {url!r}: only https://{ALLOWED_HOST} is allowed")
+    if parts.scheme != "https" or parts.hostname not in hosts or parts.port not in (None, 443):
+        raise FetchError(
+            f"refusing to fetch {url!r}: only https://{', '.join(sorted(hosts))} is allowed"
+        )
 
 
 @dataclass
@@ -89,7 +91,14 @@ class PoliteFetcher:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         retries: int = 3,
+        allowed_hosts: frozenset[str] | None = None,
+        max_bytes: int | None = None,
+        accept: str = "text/csv, application/octet-stream;q=0.9",
     ) -> None:
+        self._hosts = allowed_hosts or frozenset({ALLOWED_HOST})
+        self._max_bytes = max_bytes
+        self._accept = accept
+        self._allow_empty = False
         self._settings = settings or get_settings()
         self._client = client
         self._owns_client = client is None
@@ -124,7 +133,7 @@ class PoliteFetcher:
     def _headers(self, etag: str | None, last_modified: str | None) -> dict[str, str]:
         headers = {
             "User-Agent": self._settings.INGEST_USER_AGENT,
-            "Accept": "text/csv, application/octet-stream;q=0.9",
+            "Accept": self._accept,
             # No transfer compression: the byte count and MD5 the server reports are then exactly
             # the bytes we hash.
             "Accept-Encoding": "identity",
@@ -137,10 +146,16 @@ class PoliteFetcher:
 
     @asynccontextmanager
     async def download(
-        self, url: str, *, etag: str | None = None, last_modified: str | None = None
+        self,
+        url: str,
+        *,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        allow_empty: bool = False,
     ) -> AsyncIterator[Download]:
         """Fetch ``url`` into a private temporary file that is deleted on exit."""
-        _check_url(url)
+        _check_url(url, self._hosts)
+        self._allow_empty = allow_empty
         with tempfile.TemporaryDirectory(prefix="govbid-feed-") as tmp:
             result = await self._download(url, Path(tmp), etag, last_modified)
             yield result
@@ -171,7 +186,7 @@ class PoliteFetcher:
     ) -> Download:
         current = url
         for _hop in range(_MAX_REDIRECTS + 1):
-            _check_url(current)
+            _check_url(current, self._hosts)
             await self._pace()
             self.requests_made += 1
             request = self._http().build_request(
@@ -197,7 +212,7 @@ class PoliteFetcher:
         raise FetchError(f"{url}: too many redirects")
 
     async def _save(self, response: httpx.Response, url: str, workdir: Path) -> Download:
-        cap = self._settings.INGEST_MAX_BYTES
+        cap = self._max_bytes or self._settings.INGEST_MAX_BYTES
         declared = response.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
             raise FetchError(f"{url}: the file is {declared} bytes, over the {cap}-byte limit")
@@ -227,7 +242,7 @@ class PoliteFetcher:
             got_md5 = base64.b64encode(md5.digest()).decode("ascii")
             if got_md5 != want_md5.strip():
                 raise _Retry(f"{url}: the download does not match the server's Content-MD5", 0)
-        if size == 0:
+        if size == 0 and not self._allow_empty:
             raise FetchError(f"{url}: the server sent an empty file")
 
         meta = _http_meta(response)
@@ -250,7 +265,14 @@ def _retry_after(response: httpx.Response) -> float:
 
 
 def _http_meta(response: httpx.Response) -> dict[str, Any]:
-    keep = ("etag", "last-modified", "content-md5", "content-length", "content-type")
+    keep = (
+        "etag",
+        "last-modified",
+        "content-md5",
+        "content-length",
+        "content-type",
+        "content-disposition",
+    )
     meta: dict[str, Any] = {k.replace("-", "_"): response.headers.get(k) for k in keep}
     meta["status_code"] = response.status_code
     return meta

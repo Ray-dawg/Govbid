@@ -6,9 +6,12 @@ file, an unreadable PDF or a PDF with no extractable text creates nothing.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from govbid.repo import bids as bids_repo
+
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
@@ -42,4 +45,18 @@ async def ingest_pdf_bytes(data: bytes, filename: str | None, *, source: str) ->
         )
     title = (extracted.metadata.title or "").strip() or (filename or "Uploaded tender")
     bid = await bids_repo.create_bid(title=title[:300], source=source, raw_text=text)
+
+    # Keep the original as a tender document, so it is read, classified and handed over like any
+    # other tender (Phase 4). The upload itself has already succeeded; classifying is best effort.
+    from govbid.db import get_db
+    from govbid.documents.prepare import prepare_tender
+    from govbid.documents.service import add_upload
+
+    await add_upload(
+        get_db(), bid["id"], data, filename or "upload.pdf", uploaded_by=f"system:{source}"
+    )
+    try:
+        await prepare_tender(bid["id"], requested_by=f"system:{source}")
+    except Exception:
+        logger.exception("[ingest] could not classify the uploaded tender %s", bid["id"])
     return {"bid": bid, "pages": extracted.metadata.page_count}

@@ -25,6 +25,15 @@ TENDER_AMENDED = "tender_amended"
 TENDER_CANCELLED = "tender_cancelled"
 TENDER_CLOSED = "tender_closed"
 TENDER_MISSING = "tender_missing"
+# Raised by tender preparation (Phase 4): the system will not bid on these by itself.
+THIRD_PARTY_SUBMISSION = (
+    "third_party_submission"  # Ariba / Connect / another portal: a human submits
+)
+CLASSIFICATION_UNKNOWN = "classification_unknown"  # the submission method could not be established
+DOCUMENTS_INCOMPLETE = "documents_incomplete"  # a document is missing, blocked, unreadable
+FRENCH_ONLY = "french_only"  # a French-only tender: English is the only language drafted
+NOT_AUTONOMOUS = "not_autonomous"  # DIRECT but not an ordinary RFP (notice type, scope)
+PREPARATION_FAILED = "preparation_failed"  # downloading / parsing / classifying itself failed
 
 
 async def raise_escalation(

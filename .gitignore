@@ -30,3 +30,4 @@ Thumbs.db
 
 # Stray empty nested repo (no commits, not a real submodule)
 /govbid2/
+var/

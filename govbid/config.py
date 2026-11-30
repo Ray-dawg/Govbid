@@ -79,6 +79,37 @@ class Settings(BaseSettings):
     # feed price benchmarks that the bidding flow no longer uses. Off unless an operator wants them.
     AWARDS_SCRAPE_ENABLED: bool = False
 
+    # --- Tender documents and classification (Phase 4) -----------------------------
+    # Which hosts documents may be fetched from is fixed in code (``govbid.documents.fetch``), like the
+    # feed host. On top of that every host's robots.txt is honoured: a URL it disallows for this client
+    # is recorded as "blocked" and goes to the human queue with a link. Both hosts that carry tender
+    # attachments publish ``Disallow: /`` for generic clients at the time of writing (OPEN_QUESTIONS 36),
+    # so out of the box nothing is downloaded automatically. Setting this true is the OWNER's decision,
+    # after the legal review (W25); every fetch made under it is audited.
+    DOCUMENT_FETCH_IGNORE_ROBOTS: bool = False
+    # Where original documents are kept (content-addressed, local disk). Object storage is a swap of
+    # ``govbid.documents.storage`` and is not wired here.
+    DOCUMENT_STORE_DIR: str = "var/documents"
+    DOCUMENT_MAX_BYTES: int = Field(default=60 * 1024 * 1024, ge=1024)
+    # Archive (zip) limits, against zip bombs: members, total unpacked bytes, nesting depth.
+    DOCUMENT_MAX_ARCHIVE_MEMBERS: int = Field(default=200, ge=1)
+    DOCUMENT_MAX_UNPACKED_BYTES: int = Field(default=300 * 1024 * 1024, ge=1024)
+    DOCUMENT_MAX_ARCHIVE_DEPTH: int = Field(default=2, ge=0, le=5)
+    DOCUMENT_MAX_PAGES: int = Field(default=1500, ge=1)
+    # OCR for scanned pages. An engine must also be installed (``rapidocr-onnxruntime``); with none,
+    # a scanned document is recorded as unreadable and the tender goes to the human queue.
+    DOCUMENT_OCR_ENABLED: bool = True
+    DOCUMENT_OCR_MAX_PAGES: int = Field(default=80, ge=1)
+    # Scheduled preparation (download, parse, classify) of tenders that need it; off until turned on.
+    # ``python -m govbid.documents prepare`` and POST /api/bids/{id}/prepare always work.
+    PREPARE_ENABLED: bool = False
+    PREPARE_INTERVAL_MINUTES: int = Field(default=30, ge=5)
+    PREPARE_BATCH_SIZE: int = Field(default=10, ge=1, le=100)
+    # The language-model second stage of the classifier. Rules always run first. Off by default; it
+    # also needs LLM_MODEL / ANTHROPIC_API_KEY and a non-zero budget, and with any of those missing the
+    # tender simply stays UNKNOWN for a human.
+    CLASSIFY_LLM_ENABLED: bool = False
+
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.

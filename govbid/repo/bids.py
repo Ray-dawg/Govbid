@@ -7,7 +7,7 @@ from typing import Any
 
 from govbid.db import Database, get_db
 from govbid.models.enums import PipelineStage
-from govbid.repo.errors import NotFound
+from govbid.repo.errors import Conflict, NotFound
 
 _BID_COLUMNS = """
     r.id, r.title, r.solicitation_number, r.department, r.description, r.naics_code,
@@ -201,8 +201,41 @@ async def open_for_bidding(rfp_id: Any, *, db: Database | None = None) -> str | 
     return None
 
 
+async def autonomy_blocker(rfp_id: Any, *, db: Database | None = None) -> str | None:
+    """``None`` when this bid may be driven unattended, else why not.
+
+    Only a tender whose CURRENT classification is DIRECT, with every document read, no blocker, and
+    decided on the tender's present version, is the system's to work on without a person.
+    """
+    row = await (db or get_db()).fetch_one(
+        """
+        SELECT r.content_hash AS current_hash, c.id AS cid, c.label, c.autonomous_eligible,
+               c.content_hash AS decided_hash, c.blockers
+          FROM rfps r
+          LEFT JOIN current_classifications c ON c.rfp_id = r.id
+         WHERE r.id = %s
+        """,
+        (as_uuid(rfp_id),),
+    )
+    if row is None:
+        raise NotFound(f"bid {rfp_id} not found")
+    if row["cid"] is None:
+        return "the tender has not been prepared and classified yet"
+    if row["decided_hash"] != row["current_hash"]:
+        return "the tender changed since it was classified; it must be prepared again"
+    if not row["autonomous_eligible"]:
+        why = "; ".join(row["blockers"]) or f"its submission method is {row['label']}"
+        return f"not open to the autonomous path: {why}"
+    return None
+
+
 async def set_autodrive(rfp_id: Any, enabled: bool, *, db: Database | None = None) -> None:
-    """The operator's opt-in/out for unattended stage driving. Raises ``NotFound``."""
+    """The operator's opt-in/out for unattended stage driving. Raises ``NotFound``, and
+    ``Conflict`` when turning it on for a bid that is not eligible for the autonomous path."""
+    if enabled:
+        blocker = await autonomy_blocker(rfp_id, db=db)
+        if blocker is not None:
+            raise Conflict(blocker)
     n = await (db or get_db()).execute(
         "UPDATE bid_state SET autodrive = %s WHERE rfp_id = %s", (enabled, as_uuid(rfp_id))
     )

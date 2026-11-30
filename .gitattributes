@@ -7,3 +7,7 @@
 # Recorded feed files must stay byte-for-byte what the publisher sent (no newline conversion).
 govbid/tests/fixtures/canadabuys/*.csv -text
 govbid/tests/fixtures/canadabuys/*.json -text
+
+# Recorded real documents and robots.txt files: bytes must never be rewritten
+govbid/tests/fixtures/documents/* -text
+govbid/tests/fixtures/robots/*.txt -text

@@ -16,6 +16,12 @@ from govbid.tools.registry import build_toolset
 
 logger = logging.getLogger(__name__)
 
+# A tender PDF is never pasted into a prompt: real ones run to hundreds of kilobytes (the one the tests
+# record is 780 KB) and would exceed the context window or cost a fortune. Tender documents are
+# downloaded, stored and read by ``govbid.documents`` (no model involved). This ceiling only leaves
+# room for a short snippet handed to the PDF tools.
+MAX_INLINE_PDF_CHARS = 30_000
+
 
 class IngestionAgent(BaseAgent):
     """Ingests RFP documents by extracting, embedding, and storing content."""
@@ -34,6 +40,11 @@ class IngestionAgent(BaseAgent):
         parts = [f"RFP ID: {rfp_id}"]
 
         if "pdf_base64" in context:
+            if len(str(context["pdf_base64"])) > MAX_INLINE_PDF_CHARS:
+                raise ValueError(
+                    "this PDF is too large to put in a prompt; add it as a tender document "
+                    "(govbid.documents) and let the document reader extract its text"
+                )
             parts.append(
                 "A PDF document has been provided as base64-encoded data. "
                 "Use the pdf_extract tool to process it."
