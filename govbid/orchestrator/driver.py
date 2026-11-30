@@ -5,7 +5,9 @@ A bid is drivable only if ALL of these hold:
   * it has no open escalation (a human must look at it first);
   * it is not waiting on a human gate (an approval pending, or decided but not yet applied);
   * its stage has a transition (``ready`` waits for the Phase 7 submission gate);
-  * its tender is still open for bids: not cancelled, not closed, closing time not passed.
+  * its tender is still open for bids: not cancelled, not closed, closing time not passed;
+  * its tender is classified DIRECT (a bid is emailed to a stated address) with every document
+    read, decided on the tender's present version (Phase 4): anything else is a person's to submit.
 
 Two callers use it: ``continue_driving`` (right after a stage change, in the same transaction as
 the change, so a crash cannot lose the continuation) and ``sweep`` (a level-triggered safety net
@@ -34,6 +36,9 @@ SELECT b.rfp_id, b.current_stage
  WHERE b.autodrive
    AND r.status = 'active'
    AND (r.closing_date IS NULL OR r.closing_date > now())
+   AND EXISTS (SELECT 1 FROM current_classifications c
+                WHERE c.rfp_id = b.rfp_id AND c.autonomous_eligible
+                  AND c.content_hash IS NOT DISTINCT FROM r.content_hash)
    AND NOT EXISTS (SELECT 1 FROM escalations e
                     WHERE e.rfp_id = b.rfp_id AND e.resolved_at IS NULL)
    AND NOT EXISTS (SELECT 1 FROM approval_queue a

@@ -50,6 +50,26 @@ async def ingest_open_tenders() -> None:
         logger.exception("[scheduler] ingest_open_tenders failed")
 
 
+async def prepare_tenders() -> None:
+    """Download, read and classify a few tenders that need it. Skipped while the kill switch is on."""
+    if await _halted():
+        return
+    try:
+        from govbid.config import get_settings
+        from govbid.documents.fetch import DocumentFetcher
+        from govbid.documents.prepare import prepare_due
+
+        fetcher = DocumentFetcher()
+        try:
+            results = await prepare_due(limit=get_settings().PREPARE_BATCH_SIZE, fetcher=fetcher)
+        finally:
+            await fetcher.aclose()
+        for r in results:
+            logger.info("[scheduler] prepared %s: %s %s", r.rfp_id, r.status, r.label or r.note)
+    except Exception:
+        logger.exception("[scheduler] prepare_tenders failed")
+
+
 async def ingest_awards_recent() -> None:
     """Scrape recent contract AWARDS (historical intelligence), not open tenders."""
     if await _halted():
@@ -98,6 +118,17 @@ def setup_scheduler() -> AsyncIOScheduler:
     from govbid.config import get_settings
 
     scheduler = AsyncIOScheduler()
+    if get_settings().PREPARE_ENABLED:
+        scheduler.add_job(
+            prepare_tenders,
+            "interval",
+            minutes=get_settings().PREPARE_INTERVAL_MINUTES,
+            id="prepare_tenders",
+            name="Prepare tenders: documents and classification",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
     if get_settings().INGEST_ENABLED:
         scheduler.add_job(
             ingest_open_tenders,

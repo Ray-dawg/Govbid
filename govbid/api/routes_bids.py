@@ -15,7 +15,7 @@ from govbid.orchestrator import driver, queue
 from govbid.orchestrator.engine import BidOrchestrator
 from govbid.repo import bids as bids_repo
 from govbid.repo import escalations
-from govbid.repo.errors import NotFound
+from govbid.repo.errors import Conflict, NotFound
 from govbid.safety import audit, controls
 from govbid.services import ingest_service
 from govbid.services.ingest_service import IngestError, ingest_pdf_bytes
@@ -125,6 +125,8 @@ async def set_autodrive(
         await bids_repo.set_autodrive(bid_id, body.enabled)
     except NotFound:
         raise HTTPException(status_code=404, detail="Bid not found") from None
+    except Conflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     await audit.record(
         "decision",
         principal.email,
