@@ -4,6 +4,10 @@ Decisions that were not covered by the owner record and where a wrong guess woul
 each: what I did (the most conservative option) and what the owner should confirm. Newest first
 within a phase.
 
+> **Filed for deployment.** At the owner's instruction, every open question and owner action below is filed in
+> `DEFERRED_TO_DEPLOYMENT.md` as a checklist, with the conservative default that applies until it is settled.
+> Nothing here blocks development.
+
 ## Phase 0
 
 1. **Bidding entity details.** The owner record gives the legal name only ("Ray's G-contracting

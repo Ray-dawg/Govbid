@@ -4,6 +4,9 @@ Working rules: read `STATUS_REPORT.md`, this file, and `OPEN_QUESTIONS.md` at th
 session; do the next incomplete phase only; branch `phase-N-<name>`; stop when the phase's exit
 criteria pass. `STATUS_REPORT.md` is the audit of the starting point and is not edited.
 
+**Owner actions and open questions from every phase are filed in `DEFERRED_TO_DEPLOYMENT.md`** (to be settled at
+deployment / "full testing"; each has a conservative default until then).
+
 Evidence tags: **[V]** verified by running it here, **[R]** by reading code only, **[U]** could not be
 verified in this environment.
 
