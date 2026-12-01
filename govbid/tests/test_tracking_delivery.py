@@ -19,6 +19,7 @@ from email import policy
 
 import psycopg
 import pytest
+from aiosmtpd.controller import Controller
 
 from govbid.config import get_settings
 from govbid.db import Database
@@ -34,6 +35,7 @@ from .tracking_helpers import (
     alert_whatsapp,
     deliveries,
     draft,
+    free_port,
     go_live,
     kill,
     notifications,
@@ -163,10 +165,11 @@ async def test_dry_run_keeps_what_would_have_gone_and_sends_nothing(
     assert "NOT sent" in d["receipt"]["note"]
     evidence = await db.fetch_all("SELECT detail FROM audit_log WHERE event_type = 'outbound'")
     assert any(e["detail"].get("would_send") is True for e in evidence)
-    # and a rehearsal is not retried when the owner goes live later
+    # and when the owner goes live, a rehearsed alert that is still fresh is not silently lost
     await go_live(db)
-    assert (await deliver.deliver_due(db=db)).total() == 0
-    assert smtp_sink.messages == []
+    assert (await deliver.deliver_due(db=db)).sent == 1
+    assert len(alerts(smtp_sink)) == 1
+    assert (await deliver.deliver_due(db=db)).total() == 0  # and only once
 
 
 async def test_a_dry_run_whatsapp_never_touches_the_network(
@@ -362,6 +365,7 @@ async def test_a_send_of_unknown_outcome_is_never_retried(
 
 async def test_a_worker_that_died_mid_send_leaves_it_unknown_not_pending(db: Database, monkeypatch):
     alert_email(monkeypatch)
+    await go_live(db)  # the database refuses to start a send otherwise
     await notify.publish([draft("died", "urgent")], db=db)
     await db.execute("UPDATE notification_deliveries SET status = 'sending', attempts = 1")
     now = datetime.now(UTC)
@@ -374,14 +378,31 @@ async def test_a_worker_that_died_mid_send_leaves_it_unknown_not_pending(db: Dat
 # ------------------------------------------------------------------ problems with the setup
 
 
-async def test_an_unconfigured_channel_suppresses_with_the_reason(db: Database, monkeypatch):
+async def test_an_unconfigured_channel_waits_with_the_reason_and_is_sent_once_fixed(
+    db: Database, monkeypatch
+):
     monkeypatch.setenv("NOTIFY_EMAIL_TO", OPERATOR_EMAIL)  # but no SMTP host
     get_settings.cache_clear()
     await go_live(db)
     await notify.publish([draft("nohost", "urgent")], db=db)
-    assert (await deliver.deliver_due(db=db)).suppressed == 1
+    now = datetime.now(UTC)
+    assert (await deliver.deliver_due(db=db, now=now)).retry_later == 1
     [d] = await deliveries(db)
-    assert d["status"] == "suppressed" and "SMTP_HOST" in d["error"]
+    assert d["status"] == "pending" and d["attempts"] == 0 and "SMTP_HOST" in d["error"]
+    assert (await deliver.deliver_due(db=db, now=now + timedelta(seconds=30))).total() == 0
+    # the owner fixes the setup; the alert (still fresh) goes out
+    port = free_port()
+    controller = Controller(SinkHandler(), hostname="127.0.0.1", port=port)
+    controller.start()
+    try:
+        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+        monkeypatch.setenv("SMTP_PORT", str(port))
+        monkeypatch.setenv("SMTP_SECURITY", "none")
+        monkeypatch.setenv("NOTIFY_FROM", "alerts@company.example")
+        get_settings.cache_clear()
+        assert (await deliver.deliver_due(db=db, now=now + timedelta(minutes=6))).sent == 1
+    finally:
+        controller.stop()
 
 
 async def test_alerts_are_never_sent_unencrypted_to_another_host(db: Database, monkeypatch):
@@ -392,11 +413,12 @@ async def test_alerts_are_never_sent_unencrypted_to_another_host(db: Database, m
     get_settings.cache_clear()
     await go_live(db)
     await notify.publish([draft("plain", "urgent")], db=db)
-    assert (await deliver.deliver_due(db=db)).suppressed == 1
-    assert "unencrypted" in (await deliveries(db))[0]["error"]
+    assert (await deliver.deliver_due(db=db)).retry_later == 1
+    [d] = await deliveries(db)
+    assert d["status"] == "pending" and "unencrypted" in d["error"]
 
 
-async def test_an_invalid_recipient_or_sender_is_suppressed(
+async def test_an_invalid_recipient_or_sender_waits_and_sends_nothing(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
     alert_email(monkeypatch)
@@ -404,8 +426,9 @@ async def test_an_invalid_recipient_or_sender_is_suppressed(
     get_settings.cache_clear()
     await go_live(db)
     await notify.publish([draft("bad", "urgent")], db=db)
-    assert (await deliver.deliver_due(db=db)).suppressed == 1
+    assert (await deliver.deliver_due(db=db)).retry_later == 1
     assert smtp_sink.messages == []
+    assert (await deliveries(db))[0]["status"] == "pending"
 
 
 # ======================================================================== the daily cap
@@ -462,9 +485,10 @@ async def test_a_number_not_on_the_allowlist_is_never_messaged(
     alert_whatsapp(monkeypatch, to="15559998888")  # not in WHATSAPP_ALLOWED_SENDERS
     await go_live(db)
     await notify.publish([draft("stranger", "urgent")], db=db)
-    assert (await deliver.deliver_due(db=db)).suppressed == 1
+    assert (await deliver.deliver_due(db=db)).retry_later == 1
     assert whatsapp_sink.requests == []
-    assert "allowlist" in (await deliveries(db))[0]["error"]
+    [d] = await deliveries(db)
+    assert d["status"] == "pending" and "allowlist" in d["error"]
 
 
 async def test_whatsapp_refusing_the_message_is_a_failure_not_a_success(
@@ -562,6 +586,7 @@ async def test_a_delivery_cannot_skip_its_attempt_or_go_back_from_final(
 
 async def test_a_sent_delivery_must_carry_a_receipt(db: Database, monkeypatch):
     alert_email(monkeypatch)
+    await go_live(db)
     await notify.publish([draft("rc", "urgent")], db=db)
     await db.execute("UPDATE notification_deliveries SET status = 'sending', attempts = 1")
     with pytest.raises(psycopg.errors.CheckViolation):

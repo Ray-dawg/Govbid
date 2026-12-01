@@ -49,7 +49,15 @@ async def run(
             return None
 
     # 1. facts about bids that were submitted
-    report.new_facts = await step("outcome facts", outcomes.detect(db=db)) or 0
+    failed_facts: list[str] = []
+    report.new_facts = (
+        await step("outcome facts", outcomes.detect(db=db, failures=failed_facts)) or 0
+    )
+    if failed_facts:
+        report.errors.append(
+            f"outcome facts: {len(failed_facts)} could not be recorded: "
+            + ", ".join(failed_facts[:5])
+        )
 
     # 2. what a person should be told
     drafts: list[notify.Draft] = []
@@ -59,8 +67,17 @@ async def run(
         found = await step(name, coro)
         if found:
             drafts.extend(found)
-    created = await step("publish", notify.publish(drafts, db=db, settings=settings))
+    failed_writes: list[str] = []
+    created = await step(
+        "publish", notify.publish(drafts, db=db, settings=settings, failures=failed_writes)
+    )
     report.notifications = len(created or [])
+    if failed_writes:
+        # A notification that could not be written is not "nothing to report": say so.
+        report.errors.append(
+            f"publish: {len(failed_writes)} notification(s) could not be written: "
+            + ", ".join(failed_writes[:5])
+        )
 
     # 3. send what is due (nothing leaves while dry-run or the kill switch is on)
     report.recovered = (

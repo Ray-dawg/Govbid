@@ -549,6 +549,77 @@ within a phase.
     started on 127.0.0.1. Real providers differ (authentication, size limits, DKIM alignment, rate limits).
     The first live test should be addressed to your own mailbox, with dry-run off and one bid, watched.
 
+## Phase 8 (deadlines, notifications, tracking)
+
+72. **What leaves the system, and when.** Every alert is written to an in-app inbox first and always. It ALSO
+    goes out by email and/or WhatsApp only if ALL of these hold: a recipient is set (`NOTIFY_EMAIL_TO`,
+    `NOTIFY_WHATSAPP_TO`; the number must also be on `WHATSAPP_ALLOWED_SENDERS`), dry-run is off, the kill switch
+    is off, and the alert is at least `NOTIFY_EXTERNAL_MIN_SEVERITY` (default `attention`; levels are info <
+    attention < urgent). With dry-run on (your default) the message that WOULD have gone is kept and nothing is
+    sent. Recipients come from settings only, never from a tender or a model. At most
+    `NOTIFY_MAX_EXTERNAL_PER_DAY` (20) ordinary alerts per channel per 24 hours go out; urgent ones are exempt
+    because there is one per event and you must not miss them. Say if you want a different split.
+
+73. **WhatsApp only works inside Meta's 24-hour window.** Meta delivers free-form text to a number only within
+    24 hours of the recipient's last message to the business number; outside that window it refuses, and a
+    proactive alert needs a pre-approved message TEMPLATE. I did not build templates: registering one is yours
+    to do in the Meta console, and I will not guess its parameters. So a WhatsApp alert outside the window is
+    refused by Meta, recorded as such (with Meta's own words), tried again twice more, and then marked failed;
+    the inbox and email still have it. **Decision for you:** register a template (then I wire it) or rely on
+    email for alerts. [U] Nothing has ever been sent through the real WhatsApp API.
+
+74. **A lost alert versus a repeated one.** If the connection dies WHILE an alert is being handed over I mark it
+    `unknown` and never send it again (the same rule as a bid). For an alert a duplicate would be harmless and a
+    lost one could matter, so I judged the alternative; I kept "never twice" for consistency and because every
+    urgent alert goes to every configured channel and to the inbox. A refusal BEFORE the message was accepted is
+    retried (after 1, 5 and 30 minutes) up to 3 attempts.
+
+75. **The reminder ladder is my numbers.** A bid in progress (one you said yes to, not yet submitted) raises one
+    reminder when its closing time first falls inside each of 168, 72, 24, 4 and 1 hours (`DEADLINE_REMINDER_HOURS`).
+    Only the tightest threshold already passed fires. Severity is by time (24 h or less urgent, 72 h or less
+    attention, otherwise info), one step higher if the bid is waiting on a decision only you can make. I did not
+    estimate how long a stage "should" take: that would be an invented number. A moved closing time starts the
+    ladder again. Note Phase 5's hard stop already refuses tenders closing within 72 hours.
+
+76. **Times are shown in UTC.** The feed's closing times use a fixed UTC-05:00 all year (28), and I do not know
+    your time zone, so alerts say "closes in 3 h 10 min (2026-12-02 17:00 UTC)". Say if you want another zone.
+
+77. **After submission I record facts and never verdicts.** Only a person can record acknowledged, shortlisted,
+    won, lost, withdrawn, or a note (the database refuses any other source), and a win or a loss needs a
+    reference or a note saying what they saw. The system records only two facts, once each: the feed reports the
+    tender cancelled, and a published award notice names this solicitation. An award notice is matched by
+    solicitation number ignoring case, spaces and punctuation, and compared with your verified legal name by
+    spelling only (case, punctuation and "Inc./Corp./Ltd." ignored). "The vendor's name differs" does NOT mean
+    you lost (spelling, joint ventures). Award notices only exist if `AWARDS_SCRAPE_ENABLED` is on, they lag
+    publication by weeks, and the award scrapers have never been checked against the live site [U].
+
+78. **I do not read the buyer's replies.** Reading acknowledgements means a mailbox login (IMAP) and parsing
+    mail from third parties, which is untrusted input. Instead: a bid sent by email with no response recorded after
+    `ACK_EXPECTED_HOURS` (24) is raised (urgently while the tender is still open, so there is time to send it
+    again by hand), and a submitted bid with no outcome `OUTCOME_FOLLOWUP_DAYS` (30) after closing is raised once.
+    You record what you find. If you want reading automated, give me a dedicated mailbox and decide how much to
+    trust it; I would only ever let it SUGGEST an acknowledgement for you to confirm.
+
+79. **The AwardIntelAgent is advisory and on demand.** It runs only when you ask (`POST /api/bids/{id}/intel`)
+    for a bid that has been submitted, as a queued job, through the normal agent loop (kill switch and budgets
+    checked before every model call, every call audited). It is read-only, is given the title, department, NAICS
+    code and solicitation number but never tender text, and can only finish by submitting a validated package
+    (dated, with low-sample benchmarks flagged); anything else stores nothing. Nothing in drafting, pricing,
+    bid / no-bid, assembly or submission reads it (a test searches the code for that). It needs `LLM_MODEL`,
+    `ANTHROPIC_API_KEY` and a non-zero budget. [U] No real model has ever run it, and its figures are only as good
+    as the awards table.
+
+80. **First sweep after an upgrade announces what is already open.** Every currently open item in the human
+    queue and every pending approval is announced once. In the inbox that is a burst; externally the daily cap
+    contains it. Alerts are never deleted or archived by the system.
+
+81. **The sweep runs in the worker.** Alerts and deliveries happen only where a worker runs (a separate
+    `python -m govbid.orchestrator.worker`, or the API with `WORKER_ENABLED`). With no worker nothing is watched.
+
+82. **[U] Nothing has ever reached a real inbox or phone.** Alert email has only gone to the loopback SMTP server
+    and WhatsApp only to a local HTTP stand-in for Meta. The first live test should be `POST /api/notifications/test`
+    to your own address with dry-run off.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

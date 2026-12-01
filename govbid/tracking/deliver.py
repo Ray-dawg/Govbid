@@ -40,6 +40,9 @@ from govbid.tracking import notify
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
+# Urgent alerts are exempt from the ordinary daily cap, but not from every cap: a source that keeps
+# producing "urgent" events (a notice republished over and over) is bounded at this multiple of it.
+URGENT_CEILING_FACTOR = 5
 BACKOFF_SECONDS = (60, 300, 1800)
 ACTOR = "system:notifications"
 
@@ -127,9 +130,9 @@ def _problem(settings: Settings, row: dict[str, Any]) -> str | None:
 
 _CLAIM = """
 SELECT d.id AS delivery_id, d.notification_id, d.channel, d.attempts,
-       n.kind, n.severity, n.title, n.body, n.rfp_id, n.dedupe_key
+       n.kind, n.severity, n.title, n.body, n.rfp_id, n.dedupe_key, n.detail, n.created_at
   FROM notification_deliveries d JOIN notifications n ON n.id = d.notification_id
- WHERE d.status = 'pending' AND d.not_before <= %s
+ WHERE d.status = 'pending' AND d.not_before <= COALESCE(%s::timestamptz, now())
  ORDER BY (n.severity = 'urgent') DESC, d.created_at, d.id
  LIMIT 1
    FOR UPDATE OF d SKIP LOCKED
@@ -146,14 +149,19 @@ async def deliver_due(
     """Make every delivery that is due (up to ``limit``). Safe to run from any number of workers."""
     db = db or get_db()
     settings = settings or get_settings()
-    now = now or datetime.now(UTC)
+    # When the caller does not pin the time (a test time-travelling does), "due" is judged by the database's
+    # own clock, the one that stamped the rows, so a row written a moment ago is never "not yet due".
+    pinned = now
+    now = pinned or datetime.now(UTC)
     report = DeliveryReport()
-    for _ in range(limit):
+    for turn in range(limit):
         c = await controls.get_controls(db=db)
         if c.kill_switch:
             report.held = True
             break
-        step = await _one(db, settings, now)
+        if turn == 0 and not c.dry_run:
+            await rearm(db=db, settings=settings, now=now)
+        step = await _one(db, settings, now, pinned)
         if step is None:
             break
         _count(report, step)
@@ -175,11 +183,13 @@ def _count(report: DeliveryReport, step: str) -> None:
         report.unknown += 1
 
 
-async def _one(db: Database, settings: Settings, now: datetime) -> str | None:
+async def _one(
+    db: Database, settings: Settings, now: datetime, pinned: datetime | None = None
+) -> str | None:
     """Claim and make ONE delivery. Returns what became of it, or ``None`` when nothing was due."""
     # ---- transaction 1: decide, and record the attempt before making it ----------------------
     async with db.transaction() as conn:
-        cur = await conn.execute(_CLAIM, (now,))
+        cur = await conn.execute(_CLAIM, (pinned,))
         row = await cur.fetchone()
         if row is None:
             return None
@@ -189,6 +199,15 @@ async def _one(db: Database, settings: Settings, now: datetime) -> str | None:
         c = await _controls_on(conn)
         if c.kill_switch:  # it came on since the loop looked: leave the row exactly as it is
             return None
+
+        stale = await _stale_reason(conn, row, settings, now)
+        if stale is not None:
+            await conn.execute(
+                "UPDATE notification_deliveries SET status = 'suppressed', error = %s, "
+                "finished_at = %s WHERE id = %s",
+                ("not sent: " + stale, now, did),
+            )
+            return "suppressed"
 
         problem = _problem(settings, row)
         message: Any = None
@@ -200,12 +219,13 @@ async def _one(db: Database, settings: Settings, now: datetime) -> str | None:
             except NotSent as exc:
                 problem = str(exc)
         if problem is not None:
+            # A setup problem is the owner's to fix, and fixing it must not lose the alert: it waits (and
+            # is dropped as stale if the fix takes longer than ``NOTIFY_MAX_AGE_HOURS``).
             await conn.execute(
-                "UPDATE notification_deliveries SET status = 'suppressed', error = %s, "
-                "finished_at = %s WHERE id = %s",
-                (problem[:500], now, did),
+                "UPDATE notification_deliveries SET error = %s, not_before = %s WHERE id = %s",
+                (problem[:500], now + timedelta(minutes=5), did),
             )
-            return "suppressed"
+            return "retry_later"
 
         if c.dry_run:
             await conn.execute(
@@ -240,13 +260,17 @@ async def _one(db: Database, settings: Settings, now: datetime) -> str | None:
             )
             return "would_send"
 
-        if row["severity"] != "urgent" and await _over_cap(conn, channel, settings, now):
+        urgent = row["severity"] == "urgent"
+        if await _over_cap(conn, channel, settings, now, urgent=urgent):
+            limit_now = settings.NOTIFY_MAX_EXTERNAL_PER_DAY * (
+                URGENT_CEILING_FACTOR if urgent else 1
+            )
             await conn.execute(
                 "UPDATE notification_deliveries SET status = 'suppressed', error = %s, "
                 "finished_at = %s WHERE id = %s",
                 (
-                    f"not sent: {settings.NOTIFY_MAX_EXTERNAL_PER_DAY} alerts per 24 hours "
-                    f"already left by {channel}; it is in the inbox",
+                    f"not sent: {limit_now} alerts per 24 hours already left by {channel}; "
+                    "it is in the inbox",
                     now,
                     did,
                 ),
@@ -341,7 +365,9 @@ async def _controls_on(conn: Any) -> _Gate:
     return _Gate(bool(row["kill_switch"]), bool(row["dry_run"]))
 
 
-async def _over_cap(conn: Any, channel: str, settings: Settings, now: datetime) -> bool:
+async def _over_cap(
+    conn: Any, channel: str, settings: Settings, now: datetime, *, urgent: bool = False
+) -> bool:
     cur = await conn.execute(
         """
         SELECT count(*) AS n FROM notification_deliveries
@@ -349,7 +375,87 @@ async def _over_cap(conn: Any, channel: str, settings: Settings, now: datetime) 
         """,
         (channel, now - timedelta(hours=24)),
     )
-    return int((await cur.fetchone())["n"]) >= settings.NOTIFY_MAX_EXTERNAL_PER_DAY
+    limit = settings.NOTIFY_MAX_EXTERNAL_PER_DAY * (URGENT_CEILING_FACTOR if urgent else 1)
+    return int((await cur.fetchone())["n"]) >= limit
+
+
+async def _stale_reason(
+    conn: Any, row: dict[str, Any], settings: Settings, now: datetime
+) -> str | None:
+    """Why this alert is no longer worth sending, or ``None``. An alert held back (kill switch, setup
+    problem, a refusal) must not be flushed out later as if it were news: "closes in 3 h" for a bid that
+    closed yesterday, or an item someone already resolved."""
+    if now - row["created_at"] > timedelta(hours=settings.NOTIFY_MAX_AGE_HOURS):
+        return f"it is over {settings.NOTIFY_MAX_AGE_HOURS} hours old; it is in the inbox"
+    detail = row["detail"] or {}
+    kind = row["kind"]
+    if kind == "deadline" and not detail.get("missed") and detail.get("closing_at"):
+        try:
+            closing = datetime.fromisoformat(str(detail["closing_at"]))
+        except ValueError:
+            return None
+        if closing <= now:
+            return "the closing time it warned about has passed"
+    if kind == "escalation" and detail.get("escalation_id"):
+        cur = await conn.execute(
+            "SELECT resolved_at IS NOT NULL AS done FROM escalations WHERE id = %s",
+            (detail["escalation_id"],),
+        )
+        found = await cur.fetchone()
+        if found is not None and found["done"]:
+            return "the item it was about has been resolved"
+    if kind == "approval" and detail.get("approval_id"):
+        cur = await conn.execute(
+            "SELECT status FROM approval_queue WHERE id = %s", (detail["approval_id"],)
+        )
+        found = await cur.fetchone()
+        if found is not None and found["status"] != "pending":
+            return "the approval it asked for has been decided"
+    return None
+
+
+async def rearm(*, db: Database, settings: Settings, now: datetime) -> int:
+    """Called when delivery is live. Alerts still fresh enough to matter that never left (rehearsed in
+    dry-run, or raised before a recipient was configured) are queued, so going live does not silently drop
+    what is still open. Older ones stay in the inbox only. Returns how many were queued."""
+    cutoff = now - timedelta(hours=settings.NOTIFY_MAX_AGE_HOURS)
+    minimum = notify.severity_rank(settings.NOTIFY_EXTERNAL_MIN_SEVERITY)
+    severities = [s for s in notify.SEVERITIES if notify.severity_rank(s) >= minimum]
+    queued = 0
+    async with db.transaction() as conn:
+        cur = await conn.execute(
+            """
+            UPDATE notification_deliveries d
+               SET status = 'pending', finished_at = NULL, not_before = %s,
+                   error = 'queued again: dry-run was switched off'
+              FROM notifications n
+             WHERE n.id = d.notification_id AND d.status = 'would_send' AND n.created_at > %s
+            """,
+            (now, cutoff),
+        )
+        queued += cur.rowcount
+        for channel in notify.CHANNELS:
+            if not notify.destination_for(settings, channel):
+                continue
+            cur = await conn.execute(
+                """
+                INSERT INTO notification_deliveries (notification_id, channel, destination, not_before)
+                SELECT n.id, %s, %s, %s FROM notifications n
+                 WHERE n.created_at > %s AND n.severity = ANY(%s)
+                   AND NOT EXISTS (SELECT 1 FROM notification_deliveries x
+                                    WHERE x.notification_id = n.id AND x.channel = %s)
+                """,
+                (
+                    channel,
+                    notify.masked_destination(settings, channel),
+                    now,
+                    cutoff,
+                    severities,
+                    channel,
+                ),
+            )
+            queued += cur.rowcount
+    return queued
 
 
 async def _finish(

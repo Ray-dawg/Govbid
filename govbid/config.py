@@ -158,6 +158,9 @@ class Settings(BaseSettings):
     NOTIFY_EXTERNAL_MIN_SEVERITY: Literal["info", "attention", "urgent"] = "attention"
     # At most this many alerts per channel in 24 hours leave the system; the rest stay in the inbox.
     NOTIFY_MAX_EXTERNAL_PER_DAY: int = Field(default=20, ge=1)
+    # An alert older than this is never sent outside (it stays in the inbox): when a kill switch, a setup
+    # problem or a refusal holds one back, it must not go out later as if it were news.
+    NOTIFY_MAX_AGE_HOURS: int = Field(default=24, ge=1)
     # How far back the sweep looks for tender changes it has not yet told you about.
     NOTIFY_EVENT_LOOKBACK_HOURS: int = Field(default=48, ge=1)
     # Hours before the closing time at which a bid still in progress raises a reminder.

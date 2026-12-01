@@ -186,22 +186,41 @@ async def _insert(conn: AsyncConnection, draft: Draft, settings: Settings) -> st
 
 
 async def publish(
-    drafts: list[Draft], *, db: Database | None = None, settings: Settings | None = None
+    drafts: list[Draft],
+    *,
+    db: Database | None = None,
+    settings: Settings | None = None,
+    failures: list[str] | None = None,
 ) -> list[str]:
     """Write each notification that does not exist yet. Returns the ids of the new ones.
 
-    Each draft is its own transaction, so one bad draft cannot lose the others, and running this twice
-    on the same drafts writes nothing the second time.
+    One query finds which drafts already exist (so a sweep that sees a thousand old items costs one query,
+    not a thousand transactions). Each new draft is its own transaction, so one bad draft cannot lose the
+    others; a draft that could not be written is logged AND its key is appended to ``failures`` if the caller
+    passed a list, so the caller can say so instead of reporting a clean run.
     """
     db = db or get_db()
     settings = settings or get_settings()
     created: list[str] = []
+    if not drafts:
+        return created
+    known = {
+        r["dedupe_key"]
+        for r in await db.fetch_all(
+            "SELECT dedupe_key FROM notifications WHERE dedupe_key = ANY(%s)",
+            ([d.dedupe_key for d in drafts],),
+        )
+    }
     for draft in drafts:
+        if draft.dedupe_key in known:
+            continue
         try:
             async with db.transaction() as conn:
                 new_id = await _insert(conn, draft, settings)
         except Exception:  # noqa: BLE001 - one bad draft must not stop the rest being written
             logger.exception("could not write notification %s", draft.dedupe_key)
+            if failures is not None:
+                failures.append(draft.dedupe_key)
             continue
         if new_id:
             created.append(new_id)

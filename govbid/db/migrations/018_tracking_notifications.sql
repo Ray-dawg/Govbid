@@ -114,10 +114,15 @@ BEGIN
        IS DISTINCT FROM (OLD.notification_id, OLD.channel, OLD.created_at) THEN
         RAISE EXCEPTION 'a delivery is never re-pointed' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF OLD.status IN ('sent', 'would_send', 'unknown', 'suppressed')
+    IF OLD.status IN ('sent', 'unknown', 'suppressed')
        AND NEW.status IS DISTINCT FROM OLD.status THEN
         RAISE EXCEPTION 'a delivery that reached % is final', OLD.status
             USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- A rehearsal (dry-run) is the only "final" state that can be re-armed: when the owner goes live, an
+    -- alert still fresh enough to matter is queued again. Nothing else ever comes back.
+    IF OLD.status = 'would_send' AND NEW.status NOT IN ('would_send', 'pending') THEN
+        RAISE EXCEPTION 'a rehearsed delivery can only be queued again' USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF OLD.status = 'failed' AND NEW.status NOT IN ('failed', 'pending') THEN
         RAISE EXCEPTION 'a failed delivery can only be tried again' USING ERRCODE = 'insufficient_privilege';
@@ -135,6 +140,15 @@ BEGIN
     -- an attempt is recorded before it is made: 'sending' always counts one more attempt
     IF NEW.status = 'sending' AND OLD.status <> 'sending' AND NEW.attempts <> OLD.attempts + 1 THEN
         RAISE EXCEPTION 'an attempt is counted when it starts' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- The owner's controls are enforced here too, not only in the worker: nothing starts sending while the
+    -- kill switch is on or dry-run is on.
+    IF NEW.status = 'sending' AND OLD.status <> 'sending' THEN
+        IF EXISTS (SELECT 1 FROM system_controls WHERE singleton AND (kill_switch OR dry_run))
+           OR NOT EXISTS (SELECT 1 FROM system_controls WHERE singleton) THEN
+            RAISE EXCEPTION 'nothing is sent while the kill switch or dry-run is on'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
     END IF;
     NEW.updated_at := now();
     RETURN NEW;
@@ -203,7 +217,7 @@ CREATE TRIGGER trg_bid_outcomes_guard
 
 DROP TRIGGER IF EXISTS trg_bid_outcomes_immutable ON bid_outcomes;
 CREATE TRIGGER trg_bid_outcomes_immutable
-    BEFORE UPDATE ON bid_outcomes
+    BEFORE UPDATE OR DELETE ON bid_outcomes
     FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
 -- ---------------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ It runs as a ``intel`` job on the durable queue so a long model run never holds 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class IntelRun:
-    outcome: str  # stored | halted | not_configured | not_submitted | failed
+    outcome: str  # stored | halted | not_configured | not_submitted | failed | lease_lost
     detail: str = ""
 
 
@@ -66,9 +67,17 @@ async def request(
 
 
 async def run(
-    rfp_id: Any, *, requested_by: str = "system:intel", db: Database | None = None
+    rfp_id: Any,
+    *,
+    requested_by: str = "system:intel",
+    db: Database | None = None,
+    still_mine: Callable[[], Awaitable[bool]] | None = None,
 ) -> IntelRun:
-    """Run the agent once and store its package if, and only if, it is valid."""
+    """Run the agent once and store its package if, and only if, it is valid.
+
+    ``still_mine`` says whether the job running this still holds its lease; it is asked just before the
+    package is stored, so a worker that lost its lease during the (slow) model run stores nothing and the
+    worker that took over is not duplicated."""
     db = db or get_db()
     try:
         await controls.assert_running(db=db)
@@ -107,6 +116,8 @@ async def run(
     if package.bid_id != str(rfp_id):
         return IntelRun("failed", "the package is for a different bid; it was discarded")
 
+    if still_mine is not None and not await still_mine():
+        return IntelRun("lease_lost", "the job's lease was lost during the run; nothing was stored")
     async with db.transaction() as conn:
         cur = await conn.execute(
             """

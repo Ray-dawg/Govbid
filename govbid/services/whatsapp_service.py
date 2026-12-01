@@ -191,6 +191,9 @@ async def send_text_checked(
         payload = json.loads(raw) if raw else {}
     except ValueError:
         payload = {}
+    if status >= 500:
+        # A server error does not say whether Meta accepted the message before failing: it may have.
+        raise Uncertain(f"WhatsApp answered with a server error ({status}); it may have been sent")
     if status >= 400:
         message = ""
         if isinstance(payload, dict) and isinstance(payload.get("error"), dict):

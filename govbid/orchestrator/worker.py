@@ -185,8 +185,13 @@ class Worker:
         from govbid.tracking import intel
 
         run = await intel.run(
-            job.rfp_id, requested_by=job.requested_by or "system:intel", db=self.db
+            job.rfp_id,
+            requested_by=job.requested_by or "system:intel",
+            db=self.db,
+            still_mine=lambda: queue.holds_lease(job, db=self.db),
         )
+        if run.outcome == "lease_lost":
+            return JobReport(job.id, job.rfp_id, "lease_lost", run.detail)
         s = get_settings()
         if run.outcome == "halted":
             ok = await queue.defer(
@@ -276,6 +281,19 @@ class Worker:
         return JobReport(job.id, job.rfp_id, "failed" if ok else "lease_lost", so.reason)
 
     async def _retry_or_fail(self, job: queue.Job, error: str) -> JobReport:
+        if job.attempts >= job.max_attempts and job.kind == queue.INTEL:
+            # Advice that would not run is not work a submitted bid is waiting on: finish the job, say it
+            # failed, and do not put the bid in the human queue.
+            ok = await queue.complete(
+                job,
+                outcome="failed",
+                result={
+                    "outcome": "failed",
+                    "detail": f"gave up after {job.attempts} attempts: {error}",
+                },
+                db=self.db,
+            )
+            return JobReport(job.id, job.rfp_id, "failed" if ok else "lease_lost", error)
         if job.attempts >= job.max_attempts:
             ok = await queue.fail(
                 job,
