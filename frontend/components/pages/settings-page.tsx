@@ -66,6 +66,9 @@ function NumberField({
 
 function KillSwitch({ c, save, busy, error, clear }: { c: Controls; save: Save; busy: boolean; error: ApiError | null; clear: () => void }) {
   const [confirming, setConfirming] = useState(false)
+  // The direction the person chose when they opened the dialog. A poll that shows someone else already changed
+  // the switch must not flip what this dialog does under their finger.
+  const [target, setTarget] = useState(false)
   const on = c.kill_switch
   return (
     <Panel tone={on ? "warn" : undefined} title="Kill switch">
@@ -85,6 +88,7 @@ function KillSwitch({ c, save, busy, error, clear }: { c: Controls; save: Save; 
           className={cn("min-w-52 font-semibold", !on && "bg-warn text-white hover:bg-warn/90")}
           onClick={() => {
             clear()
+            setTarget(!on)
             setConfirming(true)
           }}
         >
@@ -95,10 +99,13 @@ function KillSwitch({ c, save, busy, error, clear }: { c: Controls; save: Save; 
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={on ? "Turn the kill switch off?" : "Turn the kill switch on?"}
-        danger={!on}
+        title={target ? "Turn the kill switch on?" : "Turn the kill switch off?"}
+        danger={target}
+        confirmDisabled={on === target}
         description={
-          on ? (
+          on === target ? (
+            <p>The kill switch is already {on ? "on" : "off"}: someone else changed it while this was open. Close this and check the current state.</p>
+          ) : !target ? (
             <>
               <p className="font-medium text-ink90">This is what will resume:</p>
               <ul className="list-disc pl-5">
@@ -112,13 +119,13 @@ function KillSwitch({ c, save, busy, error, clear }: { c: Controls; save: Save; 
             <p>Everything stops at once: no agent runs, no ingestion, and nothing is sent. You can turn it off again here.</p>
           )
         }
-        confirmLabel={on ? "Turn it off and resume" : "Turn it on and stop everything"}
+        confirmLabel={target ? "Turn it on and stop everything" : "Turn it off and resume"}
         busyLabel="Saving…"
         busy={busy}
         error={error}
         onConfirm={() =>
           void (async () => {
-            const r = await save({ kill_switch: !on })
+            const r = await save({ kill_switch: target })
             if (r) {
               setConfirming(false)
               toast.success(r.kill_switch ? "Kill switch is ON: everything is halted." : "Kill switch is off.")
@@ -135,6 +142,7 @@ function KillSwitch({ c, save, busy, error, clear }: { c: Controls; save: Save; 
 function DryRun({ c, save, busy, error, clear }: { c: Controls; save: Save; busy: boolean; error: ApiError | null; clear: () => void }) {
   const [confirming, setConfirming] = useState(false)
   const [understood, setUnderstood] = useState(false)
+  const [target, setTarget] = useState(false) // the direction chosen when the dialog was opened
   const on = c.dry_run
   return (
     <Panel title="Dry-run" aside={<Pill tone={on ? "ok" : "warn"}>{on ? "ON: rehearsal only" : "OFF: real sends possible"}</Pill>}>
@@ -149,6 +157,7 @@ function DryRun({ c, save, busy, error, clear }: { c: Controls; save: Save; busy
           onClick={() => {
             clear()
             setUnderstood(false)
+            setTarget(!on)
             setConfirming(true)
           }}
         >
@@ -159,10 +168,12 @@ function DryRun({ c, save, busy, error, clear }: { c: Controls; save: Save; busy
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={on ? "Turn dry-run off?" : "Turn dry-run on?"}
-        danger={on}
+        title={target ? "Turn dry-run on?" : "Turn dry-run off?"}
+        danger={!target}
         description={
-          on ? (
+          on === target ? (
+            <p>Dry-run is already {on ? "on" : "off"}: someone else changed it while this was open. Close this and check the current state.</p>
+          ) : !target ? (
             <>
               <p className="font-medium text-warn">With dry-run off, approved bids and alerts can really be sent.</p>
               <ul className="list-disc pl-5">
@@ -176,14 +187,14 @@ function DryRun({ c, save, busy, error, clear }: { c: Controls; save: Save; busy
             <p>From now on every send is a rehearsal: recorded, but nothing is delivered.</p>
           )
         }
-        confirmLabel={on ? "Turn dry-run off" : "Turn dry-run on"}
+        confirmLabel={target ? "Turn dry-run on" : "Turn dry-run off"}
         busyLabel="Saving…"
         busy={busy}
         error={error}
-        confirmDisabled={on && !understood}
+        confirmDisabled={on === target || (!target && !understood)}
         onConfirm={() =>
           void (async () => {
-            const r = await save({ dry_run: !on })
+            const r = await save({ dry_run: target })
             if (r) {
               setConfirming(false)
               toast.success(r.dry_run ? "Dry-run is ON." : "Dry-run is OFF: real sends are possible.")
@@ -191,7 +202,7 @@ function DryRun({ c, save, busy, error, clear }: { c: Controls; save: Save; busy
           })()
         }
       >
-        {on && (
+        {!target && on !== target && (
           <div className="flex items-start gap-2 rounded-md border border-warn/40 p-3">
             <Checkbox id="dry-understand" checked={understood} onCheckedChange={(v) => setUnderstood(v === true)} className="mt-0.5" />
             <FieldLabel htmlFor="dry-understand" className="text-[13px] font-normal leading-snug text-ink90">
@@ -284,6 +295,18 @@ function Unattended({ c, save, busy, error, clear }: { c: Controls; save: Save; 
   if (!capProblem && Number(cap) !== c.unattended_value_cap) changes.unattended_value_cap = Number(cap)
   if (!sameChannels) changes.autonomous_channels = channels
   const dirty = Object.keys(changes).length > 0
+  // Saving a rule under which a bid could go with NO person releasing it is the one change here that widens what the
+  // system may do by itself, so it is confirmed like the kill switch and dry-run are.
+  const [confirmingSave, setConfirmingSave] = useState(false)
+  const widens = dirty && channels.includes("email") && !capProblem && Number(cap) > 0
+  const doSave = () =>
+    void (async () => {
+      const r = await save(changes)
+      if (r) {
+        setConfirmingSave(false)
+        toast.success("Unattended release saved.")
+      }
+    })()
 
   const checks: [string, boolean][] = [
     ["The kill switch is off", !c.kill_switch],
@@ -334,10 +357,8 @@ function Unattended({ c, save, busy, error, clear }: { c: Controls; save: Save; 
           e.preventDefault()
           if (!dirty || busy) return
           clear()
-          void (async () => {
-            const r = await save(changes)
-            if (r) toast.success("Unattended release saved.")
-          })()
+          if (widens) setConfirmingSave(true)
+          else doSave()
         }}
       >
         <NumberField id="u-cap" label="Value cap (CAD)" value={cap} onChange={setCap} invalid={capProblem} hint="The largest bid value that may go unattended. 0 means none." />
@@ -365,8 +386,32 @@ function Unattended({ c, save, busy, error, clear }: { c: Controls; save: Save; 
           {!dirty && <span className="text-xs text-ink50">No unsaved changes</span>}
         </div>
       </form>
-      {error && <ErrorNote error={error} className="mt-3" />}
+      {error && !confirmingSave && <ErrorNote error={error} className="mt-3" />}
       <LastChange c={c} />
+      <ConfirmDialog
+        open={confirmingSave}
+        onOpenChange={setConfirmingSave}
+        title="Let bids be sent with no person releasing them?"
+        danger
+        description={
+          <>
+            <p>
+              Saving this allows an eligible email bid worth up to <strong>{money(Number(cap) || 0)}</strong> to be sent with no
+              person releasing it, once the kill switch is off, dry-run is off, and the address is a Government of Canada one.
+            </p>
+            <p>
+              {c.kill_switch || c.dry_run
+                ? "Right now the kill switch or dry-run is stopping it, so nothing can go. This is the rule that would apply once they are off."
+                : "Dry-run and the kill switch are BOTH off right now, so this takes effect immediately."}
+            </p>
+          </>
+        }
+        confirmLabel="Save this rule"
+        busyLabel="Saving…"
+        busy={busy}
+        error={error}
+        onConfirm={doSave}
+      />
     </Panel>
   )
 }

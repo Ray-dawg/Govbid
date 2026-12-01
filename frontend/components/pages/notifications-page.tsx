@@ -349,6 +349,8 @@ export function NotificationsPage() {
             disabled={readAll.busy || (q.data?.unread ?? 0) === 0}
             onClick={() =>
               void (async () => {
+                // The server marks EVERY unread alert, not only the ones these filters show: say so first.
+                if (filtered && !window.confirm("This marks every unread alert as read, including ones the current filters hide. Continue?")) return
                 const r = await readAll.run()
                 if (r) {
                   toast.success(`${r.marked} marked as read.`)
@@ -357,7 +359,7 @@ export function NotificationsPage() {
               })()
             }
           >
-            {readAll.busy ? "Marking…" : "Mark all as read"}
+            {readAll.busy ? "Marking…" : filtered ? "Mark ALL unread as read…" : "Mark all as read"}
           </Button>
         }
       />

@@ -648,6 +648,59 @@ within a phase.
     remains: if a worker DIES three times while running one, the queue's generic "job lease expired" item is
     raised for the bid.
 
+## Phase 9 (the web app)
+
+85. **Session transport (answers Q18).** The browser keeps the session token in `sessionStorage`: it survives a
+    reload of the tab but not closing it, and it is never written to `localStorage` or put in a URL. I chose it over an
+    HttpOnly cookie because a cookie would need CSRF protection and a backend change to the session model, and
+    I did not want to alter the security core in a UI phase. The honest trade-off: a cookie cannot be read by
+    injected script and this can, so the app sets a strict Content-Security-Policy (own scripts and own origin
+    only, no framing) and every value from the API is rendered as text, never as HTML. Sessions last 12 hours
+    with no refresh. *Owner:* say if you want the cookie design (it is a Phase 10 job).
+
+86. **What I removed from the prototype, and why.** The prototype was 100% mock data. I removed, because the
+    backend has nothing behind them and showing them would mislead: the "win score" ring (a made-up number; the
+    real value is the qualification model's recommendation, often empty); drag-and-drop between stages (a bid
+    moves only through an approval gate, so dragging suggested a shortcut that does not exist); the Analytics,
+    Contracts and Documents pages (documents now live inside each bid); the "AI strategy" preferences and the
+    auto-qualify / auto-submit / email-digest toggles (nothing read them: STATUS_REPORT section 4); and the
+    Vercel Analytics script (it sent usage data to a third party from a tool that handles tender work; see Q8).
+    *Owner:* say if you want any back; each needs a backend first.
+
+87. **The web app proxies the API.** The browser talks only to the web app's own address; Next forwards
+    `/api/...` to `API_BASE_URL` (default `http://127.0.0.1:8000`). So there is no cross-origin traffic and the
+    API's CORS setting is not used. Deploying the web app means setting `API_BASE_URL`.
+
+88. **CSP still allows inline scripts.** Next's own bootstrap needs `'unsafe-inline'` for scripts. That weakens
+    the policy against injected inline script; the real defence is that nothing from the API is ever rendered as
+    HTML (a review checked this). A per-request nonce policy is a Phase 10 item.
+
+89. **The local dev stack is synthetic.** `python scripts/dev_stack.py` starts an embedded PostgreSQL under
+    `.devdata/`, migrates, seeds ten tenders titled "[DEMO] ..." (source `demo`) built through the product's own
+    code, and serves the API on :8000 with the account `dev@example.test` and a password that is printed and
+    public. It refuses to run if `DATABASE_URL` is set. It leaves the safe defaults alone (dry-run on, budgets 0).
+    It must never be used for a deployment.
+
+90. **No second role, no mobile-first design.** There is one admin. The layout is built for a desktop browser;
+    a phone gets a simple menu but the tables are wide. Say if you will really use it on a phone.
+
+91. **[U] Only a Chromium browser was driven, by me, and no assistive technology was used.** The components use
+    labelled inputs, headings, landmarks, `aria-current` and words (not only colour) for every state, and a
+    keyboard skip link, but I have not run a screen reader or an automated audit, and there is no committed
+    end-to-end suite: the committed tests are unit and component tests with the HTTP boundary faked.
+
+92. **Saving a draft section does not check its version.** The backend's `PUT /sections/{n}` has no
+    "expected version", so if a drafting job (or a second browser tab) saves a section while you are editing it, your
+    save replaces theirs. The screen keeps your text, tells you a newer version arrived, and says that saving replaces
+    it, but it cannot prevent it. A real check needs an `expected_version` field in the API (Phase 10).
+
+93. **"Mark all as read" is global.** The server marks every unread alert, not just the ones a filter shows. The
+    screen asks first when a filter is on, and says so.
+
+94. **Resolving an item in the human queue can restart work.** The server re-queues a bid that is opted in to
+    automatic running when you mark one of its items dealt with. The screen now says so before you do it. It still
+    stops at every approval you must give.
+
 ## Environment notes (not decisions)
 
 * The Docker daemon was not running here, so tests use an embedded PostgreSQL 16.2 + pgvector

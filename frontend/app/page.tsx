@@ -1,7 +1,7 @@
 "use client"
 
 import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react"
-import { Sidebar } from "@/components/sidebar"
+import { MobileNav, Sidebar } from "@/components/sidebar"
 import { TopBar } from "@/components/top-bar"
 import { CopilotPanel } from "@/components/copilot-panel"
 import { LoginScreen } from "@/components/login"
@@ -61,12 +61,6 @@ function Shell() {
   const [copilotOpen, setCopilotOpen] = useState(false)
   const [theme, setTheme] = useState<Theme>("dark")
 
-  useEffect(() => {
-    const saved = window.localStorage.getItem(THEME_KEY)
-    if (saved === "light" || saved === "dark") applyTheme(saved)
-    else setTheme(document.documentElement.classList.contains("dark") ? "dark" : "light")
-  }, [])
-
   const applyTheme = useCallback((t: Theme) => {
     setTheme(t)
     document.documentElement.classList.toggle("dark", t === "dark")
@@ -76,6 +70,12 @@ function Shell() {
       /* the choice just does not persist */
     }
   }, [])
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem(THEME_KEY)
+    if (saved === "light" || saved === "dark") applyTheme(saved)
+    else setTheme(document.documentElement.classList.contains("dark") ? "dark" : "light")
+  }, [applyTheme])
 
   // Move focus to the page heading region on navigation so keyboard and screen-reader users land at the top.
   useEffect(() => {
@@ -119,6 +119,7 @@ function Shell() {
           theme={theme}
           onTheme={() => applyTheme(theme === "dark" ? "light" : "dark")}
         />
+        <MobileNav current={route.page} />
         <main id="main" tabIndex={-1} className="flex-1 overflow-auto p-6 outline-none">
           {page}
         </main>

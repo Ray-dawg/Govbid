@@ -41,7 +41,7 @@ export function PipelinePage() {
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader
         title="Pipeline"
-        subtitle={`${open} open tender${open === 1 ? "" : "s"}. A tender moves right only when a person approves the step.`}
+        subtitle={`${open} open tender${open === 1 ? "" : "s"}. A tender moves right when a person approves a step; one opted in to automatic running still stops at each approval.`}
       />
       {q.error && <ErrorNote error={q.error} onRetry={() => void q.reload()} className="mb-3" />}
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2" role="list" aria-label="Pipeline stages">

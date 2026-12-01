@@ -32,7 +32,9 @@ export function useQuery<T>(
   const [refreshing, setRefreshing] = useState(false)
   const latest = useRef(0)
   const fetchRef = useRef(fetcher)
-  fetchRef.current = fetcher
+  useEffect(() => {
+    fetchRef.current = fetcher
+  })
 
   const run = useCallback(async (first: boolean) => {
     const id = ++latest.current
@@ -62,8 +64,9 @@ export function useQuery<T>(
     setData(null)
     setError(null)
     void run(true)
+    const counter = latest
     return () => {
-      latest.current++ // anything still in flight belongs to a previous question
+      counter.current++ // anything still in flight belongs to a previous question
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, run, ...deps])
@@ -92,7 +95,9 @@ export function useAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
   const fnRef = useRef(fn)
-  fnRef.current = fn
+  useEffect(() => {
+    fnRef.current = fn
+  })
   const run = useCallback(async (...args: A) => {
     setBusy(true)
     setError(null)

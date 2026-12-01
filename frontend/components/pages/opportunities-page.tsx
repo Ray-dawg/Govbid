@@ -153,14 +153,20 @@ export function OpportunitiesPage() {
       {q.data && (
         <>
           <p className="mb-2 text-xs text-ink60" aria-live="polite">
-            {total === 0 ? "No tenders match" : `${page * PAGE + 1}–${Math.min(total, page * PAGE + q.data.opportunities.length)} of ${total}`}
+            {total === 0
+              ? "No tenders match"
+              : q.data.opportunities.length === 0
+                ? `${total} tenders, but this page is past the end`
+                : `${page * PAGE + 1}–${Math.min(total, page * PAGE + q.data.opportunities.length)} of ${total}`}
             {q.refreshing && " · refreshing"}
           </p>
 
           {q.data.opportunities.length === 0 ? (
             <div className="rounded-lg border border-ink15 bg-card">
-              <EmptyState title={filtered ? "No tender matches these filters" : "No tenders yet"}>
-                {filtered
+              <EmptyState title={total > 0 ? "This page is past the end of the list" : filtered ? "No tender matches these filters" : "No tenders yet"}>
+                {total > 0
+                  ? "The list has fewer pages than the address asks for. Go back to the first page."
+                  : filtered
                   ? "Loosen a filter, or clear them all."
                   : "Tenders arrive when ingestion is switched on, or when you upload one. Nothing here is invented."}
               </EmptyState>

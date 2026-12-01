@@ -91,12 +91,17 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
   }
   let data: unknown = null
   const text = await res.text()
+  let unreadable = false
   if (text) {
     try {
       data = JSON.parse(text)
     } catch {
-      data = null
+      unreadable = true
     }
+  }
+  if (res.ok && (unreadable || (method === "GET" && !text))) {
+    // A success that carries nothing readable is not a success we can show: fail closed, say so.
+    throw new ApiError(502, "The server's answer could not be read, so nothing is shown. Try again.")
   }
   if (!res.ok) {
     if (res.status === 401 && path !== "/auth/login") {
@@ -129,7 +134,13 @@ export const api = {
     } catch {
       throw new ApiError(0, "Cannot reach the GovBid server.")
     }
-    if (!res.ok) throw new ApiError(res.status, `The download failed (${res.status}).`)
+    if (!res.ok) {
+      if (res.status === 401) {
+        setToken(null)
+        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+      }
+      throw new ApiError(res.status, res.status === 401 ? "Your session has ended. Sign in again." : `The download failed (${res.status}).`)
+    }
     const cd = res.headers.get("Content-Disposition") ?? ""
     const m = /filename="?([^";]+)"?/i.exec(cd)
     return { blob: await res.blob(), filename: m ? m[1] : null }

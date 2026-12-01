@@ -94,3 +94,38 @@ export function Sidebar({ expanded, onToggle, current }: SidebarProps) {
     </aside>
   )
 }
+
+/** The same destinations as the sidebar, as a scrolling row for narrow screens (the sidebar is hidden there). */
+export function MobileNav({ current }: { current: PageId }) {
+  const { waiting, unread } = useSystem()
+  const counts = { queue: waiting, inbox: unread }
+  const active: PageId = current === "bid" ? "pipeline" : current
+  return (
+    <nav aria-label="Main navigation" className="md:hidden overflow-x-auto border-b border-ink15 bg-ink05">
+      <ul className="flex w-max gap-1 px-2 py-1.5">
+        {navItems.map((item) => {
+          const n = item.badge ? counts[item.badge] : 0
+          const isActive = active === item.page
+          return (
+            <li key={item.page}>
+              <a
+                href={hrefFor(item.page)}
+                onClick={(e) => {
+                  e.preventDefault()
+                  navigate(hrefFor(item.page))
+                }}
+                aria-current={isActive ? "page" : undefined}
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-[13px] font-medium ${
+                  isActive ? "bg-accent/15 text-ink100" : "text-ink70 hover:bg-ink10"
+                }`}
+              >
+                {item.label}
+                {n > 0 && <span className="rounded-full bg-warn/20 px-1.5 text-[11px] font-semibold text-warn">{n}</span>}
+              </a>
+            </li>
+          )
+        })}
+      </ul>
+    </nav>
+  )
+}

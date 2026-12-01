@@ -75,7 +75,7 @@ export function RequirementsTab({ bidId }: { bidId: string }) {
   }, [q.data, waiting, watchingFrom])
 
   const extract = useAction(async () => {
-    await api.post(`/bids/${encodeURIComponent(bidId)}/requirements/extract`, { use_model: null })
+    await api.post(`/bids/${encodeURIComponent(bidId)}/requirements/extract`, { use_model: false })
     setGaveUp(false)
     startedAt.current = Date.now()
     setWatchingFrom(q.data?.extraction?.id ?? null)

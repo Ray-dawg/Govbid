@@ -58,7 +58,7 @@ export function LoginScreen() {
           {login.busy ? "Signing in…" : "Sign in"}
         </Button>
         <p className="mt-4 text-[11px] leading-relaxed text-ink50">
-          This system prepares bids for people to approve. Nothing is sent without your approval, and nothing at all is sent while dry-run is on.
+          This system prepares bids for people to approve. Nothing is sent while dry-run is on. With dry-run off, a bid is sent only after your final approval (or under an unattended-release rule you set yourself in Controls).
         </p>
       </form>
     </main>

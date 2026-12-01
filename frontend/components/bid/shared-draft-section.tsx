@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { api } from "@/lib/api"
 import { fmtDate, fmtDateTime, words } from "@/lib/format"
-import { hrefFor } from "@/lib/router"
+import { hrefFor, useUnsavedGuard } from "@/lib/router"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { KbFact, Section } from "@/lib/types"
 
@@ -133,6 +133,7 @@ export function SectionPanel({
   onSaved,
   onDirtyChange,
   onCancelNew,
+  existingNumbers,
 }: {
   bidId: string
   /** null = adding a new section */
@@ -140,6 +141,8 @@ export function SectionPanel({
   onSaved: (sectionNumber: string) => void
   onDirtyChange: (dirty: boolean) => void
   onCancelNew: () => void
+  /** the numbers already in use: saving a "new" section under one of them would REPLACE it */
+  existingNumbers?: string[]
 }) {
   const isNew = section === null
   const [editing, setEditing] = useState(isNew)
@@ -157,14 +160,18 @@ export function SectionPanel({
     return () => onDirtyChange(false)
   }, [dirty, onDirtyChange])
 
-  useEffect(() => {
-    if (!dirty) return
-    const stop = (e: BeforeUnloadEvent) => {
-      e.preventDefault()
-    }
-    window.addEventListener("beforeunload", stop)
-    return () => window.removeEventListener("beforeunload", stop)
-  }, [dirty])
+  useUnsavedGuard(dirty, "You have unsaved edits to this section. Leave without saving them?")
+
+  // A newer version of this section arrived (a background drafting job, another tab) while it is open. If the
+  // person is only reading, show the new text; if they are editing, keep THEIR text and say that saving replaces it.
+  const [baseVersion, setBaseVersion] = useState(section?.version)
+  if (section && section.version !== baseVersion && !editing) {
+    setBaseVersion(section.version)
+    setTitle(section.title ?? "")
+    setContent(section.content)
+    setStatus(section.status)
+  }
+  const newerExists = !!section && editing && section.version !== baseVersion
 
   const facts = useQuery(() => api.get<{ facts: KbFact[] }>("/kb/facts", { usable: true }), [], { enabled: editing })
 
@@ -200,7 +207,8 @@ export function SectionPanel({
   const gaps = (content.match(/\[\s*NEEDS[ _]INPUT/gi) ?? []).length
   const cites = (content.match(/\[\[\s*fact\s*:/gi) ?? []).length
   const picked = facts.data?.facts.find((f) => f.id === pick)
-  const canSave = !save.busy && content.trim() !== "" && (!isNew || number.trim() !== "")
+  const clash = isNew && !!existingNumbers?.includes(number.trim())
+  const canSave = !save.busy && content.trim() !== "" && (!isNew || number.trim() !== "") && !clash
 
   return (
     <div className="space-y-3">
@@ -364,6 +372,17 @@ export function SectionPanel({
 
           <MarkerHelp />
 
+          {clash && (
+            <Note tone="warn">
+              Section {number.trim()} already exists. Saving would replace it. Open that section to edit it, or choose another number.
+            </Note>
+          )}
+          {newerExists && (
+            <Note tone="warn">
+              A newer version of this section (version {section?.version}) was saved while you were editing. Your text is kept;
+              saving will replace that newer version with it.
+            </Note>
+          )}
           {save.error && <ErrorNote error={save.error} />}
           {save.error && <p className="text-xs text-ink60">Your text is still in the box above; nothing you typed was lost.</p>}
 

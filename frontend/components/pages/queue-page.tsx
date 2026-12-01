@@ -30,6 +30,14 @@ export function QueuePage() {
         }),
       ])
       const titles = new Map(bids.opportunities.map((b) => [b.id, b]))
+      // A decision must never be shown without saying which tender it is about: look up any that the list missed.
+      const missing = [...new Set(a.approvals.map((x) => x.rfp_id))].filter((id) => !titles.has(id))
+      await Promise.all(
+        missing.map(async (id) => {
+          const d = await api.get<{ bid: { id: string; title: string; solicitation_number: string | null } }>(`/bids/${id}`)
+          titles.set(id, d.bid)
+        }),
+      )
       return { approvals: a.approvals, escalations: e.escalations, titles }
     },
     [],
@@ -99,7 +107,7 @@ export function EscalationCard({ item, onDone }: { item: Escalation; onDone: () 
   const [resolution, setResolution] = useState("")
   const resolve = useAction(async () => {
     await api.post(`/escalations/${item.id}/resolve`, { resolution: resolution.trim() })
-    toast.success("Marked as dealt with.")
+    toast.success("Marked as dealt with. If this bid is opted in to automatic running, work on it may resume.")
     onDone()
   })
 
@@ -121,6 +129,10 @@ export function EscalationCard({ item, onDone }: { item: Escalation; onDone: () 
           <label htmlFor={`res-${item.id}`} className="text-[13px] text-ink80">
             What did you do, and why? (kept on the record)
           </label>
+          <p className="text-xs text-ink60">
+            Saving this lets the system carry on with this bid. If it is opted in to automatic running, that restarts; it still stops at every
+            approval you must give.
+          </p>
           <Textarea id={`res-${item.id}`} rows={3} value={resolution} onChange={(e) => setResolution(e.target.value)} autoFocus />
           {resolve.error && <ErrorNote error={resolve.error} />}
           <div className="flex gap-2">

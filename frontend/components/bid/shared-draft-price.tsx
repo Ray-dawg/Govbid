@@ -70,7 +70,10 @@ export function PricePanel({ bidId, onChanged }: { bidId: string; onChanged: () 
   }
 
   const p = price.data?.price ?? null
-  const valid = rows.length > 0 && rows.every((r) => r.rate_card_id && qtyOk(r.quantity) && r.description.trim())
+  const offered = new Set(usable.map((r) => r.id))
+  const hidden = rows.filter((r) => r.rate_card_id && !offered.has(r.rate_card_id))
+  const valid =
+    rows.length > 0 && hidden.length === 0 && rows.every((r) => r.rate_card_id && qtyOk(r.quantity) && r.description.trim())
   const update = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
 
   return (
@@ -167,6 +170,12 @@ export function PricePanel({ bidId, onChanged }: { bidId: string; onChanged: () 
           >
             {rates.loading && <Loading label="Loading the rate card" />}
             {rates.error && <ErrorNote error={rates.error} onRetry={() => void rates.reload()} />}
+            {hidden.length > 0 && !rates.loading && (
+              <Note tone="warn">
+                {hidden.length} line{hidden.length === 1 ? " uses" : "s use"} a rate that is no longer usable (retired, unverified or expired). Choose a
+                current entry for {hidden.length === 1 ? "it" : "them"} before saving.
+              </Note>
+            )}
             {!rates.loading && !rates.error && usable.length === 0 && (
               <Note tone="warn">
                 There are no usable rate-card entries. Only entries a person has verified, that are active and have not expired can be

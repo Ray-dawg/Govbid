@@ -114,3 +114,12 @@ Each is implemented with the value shown; confirm or correct. Most live in one p
 ## Decisions I made during Phase 9 that you may want to revisit
 
 These are added to `OPEN_QUESTIONS.md` as items 85 onward; they are filed here so the deployment review sees them.
+
+| # | Decision | Default |
+|---|---|---|
+| 9.1 | Session transport: keep the token in `sessionStorage` (now) or move to an HttpOnly cookie with CSRF protection (Q85) | `sessionStorage`, strict CSP, 12 h |
+| 9.2 | Anything removed from the prototype you want back: win score, drag between stages, Analytics / Contracts pages, AI-strategy toggles, email digest (Q86) | Removed: nothing behind them |
+| 9.3 | Set `API_BASE_URL` for the web app; HTTPS in front of both (Q87) | `http://127.0.0.1:8000` |
+| 9.4 | Nonce-based CSP (Q88); screen-reader and cross-browser check; an end-to-end test suite (Q91) | Phase 10 |
+| 9.5 | Will you use it on a phone (Q90)? | Desktop layout with a simple menu |
+

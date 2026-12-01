@@ -17,65 +17,79 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { ErrorNote, Hash, Note, Pill } from "@/components/kit"
-import { api, saveBlob } from "@/lib/api"
+import { api, ApiError, saveBlob } from "@/lib/api"
 import { ago, bytes, CHECKPOINT_TEXT, money, STAGE_LABEL, words } from "@/lib/format"
 import { bidHref } from "@/lib/router"
 import { useAction } from "@/lib/use-api"
 import type { Approval } from "@/lib/types"
 
-/**
- * One decision, bound to the exact version of what is being decided.
- *
- * Approving sends the artifact hash shown here. If anything the decision rests on has changed since this card
- * was drawn (a draft edited, a price changed, a fact un-verified, a different address) the server refuses and
- * the card is reloaded: you are never approving something you were not shown. Rejecting needs feedback, which
- * goes back to the bid with it.
- *
- * ``bidTitle`` is shown when the card is listed away from its bid (the queue); the bid screen omits it.
- */
-export function ApprovalCard({
-  approval,
-  bidTitle,
-  solicitation,
-  onDone,
-}: {
+export interface ApprovalCardProps {
   approval: Approval
   bidTitle?: string
   solicitation?: string | null
   onDone: () => void
-}) {
+}
+
+/**
+ * The card is keyed on the approval's id AND its artifact hash. A pending approval is refreshed in place when
+ * what it rests on changes (same id, new hash); keying on both means a new version is a new card, with the
+ * "I have read this" tick, the notes and any open dialog all starting again. A tick given to version A can
+ * never carry over to version B.
+ */
+export function ApprovalCard(props: ApprovalCardProps) {
+  return <ApprovalCardInner key={`${props.approval.id}:${props.approval.artifact_hash}`} {...props} />
+}
+
+function ApprovalCardInner({ approval, bidTitle, solicitation, onDone }: ApprovalCardProps) {
   const ctx = approval.context ?? {}
   const sub = ctx.submission as SubmissionContext | undefined
   const isSubmission = approval.checkpoint_type === "submission"
-  const live = isSubmission && sub?.mode === "live"
+  // Fail toward the dangerous reading: anything that is not positively a rehearsal is treated as a real send.
+  const dryRun = isSubmission && sub?.mode === "dry_run"
+  const live = isSubmission && !dryRun
+  const missingPackage = isSubmission && !sub
   const text = CHECKPOINT_TEXT[approval.checkpoint_type] ?? { title: approval.checkpoint_type, ask: "" }
 
   const [reviewed, setReviewed] = useState(false)
-  const [notes, setNotes] = useState("")
+  const [approvalNote, setApprovalNote] = useState("")
+  const [feedback, setFeedback] = useState("")
   const [rejecting, setRejecting] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  // Once a decision has been recorded this card does nothing more: a second click must not reach the server and
+  // be reported as a refusal of a decision that in fact succeeded.
+  const [settled, setSettled] = useState(false)
 
   const approve = useAction(async () => {
-    await api.post(`/approvals/${approval.id}/approve`, {
-      artifact_hash: approval.artifact_hash,
-      notes: notes.trim() || null,
-    })
+    try {
+      await api.post(`/approvals/${approval.id}/approve`, {
+        artifact_hash: approval.artifact_hash,
+        notes: approvalNote.trim() || null,
+      })
+    } catch (e) {
+      // 409: what this decision rests on changed (or it was already decided elsewhere). Reload the parent NOW so
+      // the person is looking at the current state, with its new hash, the next time they decide.
+      if (e instanceof ApiError && e.status === 409) onDone()
+      throw e
+    }
+    setSettled(true)
     toast.success(
-      isSubmission && sub?.mode === "dry_run"
+      dryRun
         ? "Approved as a rehearsal. Nothing was sent."
         : isSubmission
-          ? "Approved. The bid will be sent by the worker after its last checks."
+          ? "Approved. The worker will send it after its own last checks."
           : "Approved.",
     )
     onDone()
   })
   const reject = useAction(async () => {
-    await api.post(`/approvals/${approval.id}/reject`, { notes: notes.trim() })
+    await api.post(`/approvals/${approval.id}/reject`, { notes: feedback.trim() })
+    setSettled(true)
     toast.success("Rejected. The bid goes back with your feedback.")
     onDone()
   })
 
-  const stale = approve.error?.status === 409
+  const busy = approve.busy || reject.busy || settled
+  const refused = approve.error?.status === 409
 
   return (
     <article className="rounded-lg border border-ink15 bg-card" aria-label={`${text.title}: ${bidTitle ?? "this bid"}`}>
@@ -102,6 +116,12 @@ export function ApprovalCard({
         {approval.checkpoint_type === "qualification" && <QualificationBody ctx={ctx} />}
         {approval.checkpoint_type === "compliance" && <ComplianceBody ctx={ctx} bidId={approval.rfp_id} />}
         {isSubmission && sub && <SubmissionBody sub={sub} bidId={approval.rfp_id} />}
+        {missingPackage && (
+          <Note tone="warn">
+            No package details were recorded with this approval, so there is nothing here to read and it cannot be approved
+            from this card. Open the bid&apos;s Submission tab.
+          </Note>
+        )}
         {!["qualification", "compliance", "submission"].includes(approval.checkpoint_type) && (
           <details className="text-xs text-ink70">
             <summary className="cursor-pointer">Details</summary>
@@ -115,24 +135,25 @@ export function ApprovalCard({
           <span>— if anything it rests on changes, this approval goes stale and you are asked again.</span>
         </div>
 
-        {stale && (
+        {settled && <Note tone="ok">Your decision was recorded. Updating…</Note>}
+        {refused && (
           <Note tone="warn">
-            This changed while you were looking at it, so your approval was refused. The card has been refreshed
-            with the current version: read it again before deciding.
+            The server refused this approval: {approve.error?.detail}. What it rests on may have changed, or it may
+            already have been decided. The card has been reloaded with the current state: read it again before deciding.
           </Note>
         )}
-        {approve.error && !stale && <ErrorNote error={approve.error} />}
+        {approve.error && !refused && <ErrorNote error={approve.error} />}
         {reject.error && <ErrorNote error={reject.error} />}
 
         {rejecting ? (
           <div className="space-y-2">
             <Label htmlFor={`fb-${approval.id}`}>What needs to change? (goes back to the bid with it)</Label>
-            <Textarea id={`fb-${approval.id}`} value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} autoFocus />
+            <Textarea id={`fb-${approval.id}`} value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={3} autoFocus />
             <div className="flex gap-2">
-              <Button variant="destructive" size="sm" disabled={!notes.trim() || reject.busy} onClick={() => void reject.run()}>
+              <Button variant="destructive" size="sm" disabled={!feedback.trim() || busy} onClick={() => void reject.run()}>
                 {reject.busy ? "Rejecting…" : "Reject with feedback"}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setRejecting(false)}>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => setRejecting(false)}>
                 Cancel
               </Button>
             </div>
@@ -140,18 +161,18 @@ export function ApprovalCard({
         ) : (
           <div className="space-y-2">
             <div className="flex items-start gap-2">
-              <Checkbox id={`rev-${approval.id}`} checked={reviewed} onCheckedChange={(v) => setReviewed(v === true)} />
+              <Checkbox id={`rev-${approval.id}`} checked={reviewed} disabled={busy} onCheckedChange={(v) => setReviewed(v === true)} />
               <Label htmlFor={`rev-${approval.id}`} className="text-[13px] font-normal leading-snug text-ink80">
                 {isSubmission
                   ? "I have read the email and opened the files above."
                   : approval.checkpoint_type === "compliance"
-                    ? "I have read the draft and the price."
+                    ? "I have read the draft and the price (open them with the link above)."
                     : "I have read this and I am deciding for myself."}
               </Label>
             </div>
             <Textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              value={approvalNote}
+              onChange={(e) => setApprovalNote(e.target.value)}
               rows={2}
               placeholder="Optional note kept with your decision"
               aria-label="Optional note"
@@ -159,12 +180,12 @@ export function ApprovalCard({
             <div className="flex gap-2">
               <Button
                 size="sm"
-                disabled={!reviewed || approve.busy}
+                disabled={!reviewed || busy || missingPackage}
                 onClick={() => (live ? setConfirming(true) : void approve.run())}
               >
-                {approve.busy ? "Approving…" : isSubmission && !live ? "Approve rehearsal" : "Approve"}
+                {approve.busy ? "Approving…" : dryRun ? "Approve rehearsal" : "Approve"}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setRejecting(true)}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setRejecting(true)}>
                 Reject…
               </Button>
             </div>
@@ -177,10 +198,10 @@ export function ApprovalCard({
           <AlertDialogHeader>
             <AlertDialogTitle>Send this bid for real?</AlertDialogTitle>
             <AlertDialogDescription>
-              Dry-run is off. Approving lets the worker email this exact package to{" "}
+              Approving lets the worker email this exact package to{" "}
               <strong className="font-mono">{sub?.destination}</strong>
-              {sub?.bid_value ? ` (bid value ${money(sub.bid_value)})` : ""}, after its own last checks. An email that is
-              sent cannot be taken back.
+              {sub?.bid_value ? ` (bid value ${money(sub.bid_value)})` : ""}, after its own last checks, if dry-run is off at
+              that moment. An email that is sent cannot be taken back.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -248,10 +269,14 @@ function ComplianceBody({ ctx, bidId }: { ctx: Record<string, any>; bidId: strin
       {c ? (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <Pill tone={c.mandatory_met === c.mandatory_total ? "ok" : "warn"}>
-              {c.mandatory_met}/{c.mandatory_total} mandatory requirements met
-            </Pill>
-            <span className="text-ink60">The model's own check. You are the reviewer.</span>
+            {typeof c.mandatory_met === "number" && typeof c.mandatory_total === "number" && c.mandatory_total > 0 ? (
+              <Pill tone={c.mandatory_met === c.mandatory_total ? "ok" : "warn"}>
+                {c.mandatory_met}/{c.mandatory_total} mandatory requirements met
+              </Pill>
+            ) : (
+              <Pill tone="warn">No mandatory requirements were checked</Pill>
+            )}
+            <span className="text-ink60">The model&apos;s own check. You are the reviewer.</span>
           </div>
           {c.summary && <p className="whitespace-pre-wrap text-ink80">{c.summary}</p>}
           {!!c.findings?.filter((f) => f.status !== "met").length && (
@@ -307,7 +332,7 @@ function SubmissionBody({ sub, bidId }: { sub: SubmissionContext; bidId: string 
         {sub.unattended && (
           <>
             <dt className="text-ink60">Release</dt>
-            <dd className="text-ink90">Eligible for unattended release under the owner's limits</dd>
+            <dd className="text-ink90">Eligible for unattended release under the owner&apos;s limits</dd>
           </>
         )}
       </dl>

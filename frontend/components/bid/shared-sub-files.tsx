@@ -230,6 +230,7 @@ export function FilesPanel({ bidId, onChanged }: { bidId: string; onChanged: () 
         onOpenChange={(o) => {
           if (!o && !waive.busy) {
             setWaiving(null)
+            setReason("") // a reason written for one form must never be recorded against another
             waive.clear()
           }
         }}

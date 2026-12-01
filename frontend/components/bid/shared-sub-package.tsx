@@ -4,6 +4,7 @@ import { useState } from "react"
 import { toast } from "sonner"
 import { ErrorNote, Hash, KV, Loading, Note, Panel, Pill } from "@/components/kit"
 import { Button } from "@/components/ui/button"
+import { ExternalLink } from "@/components/bid/shared-bid"
 import type { BuildResult, HandoffData, PackageData } from "@/components/bid/shared-sub-bits"
 import { api, saveBlob } from "@/lib/api"
 import { ago, bytes, fmtDateTime, money, words } from "@/lib/format"
@@ -79,9 +80,7 @@ function Handoff({ bidId }: { bidId: string }) {
             </KV>
             {q.data.tender.notice_url && (
               <KV k="Notice">
-                <a className="text-accent hover:underline" href={q.data.tender.notice_url} target="_blank" rel="noreferrer noopener">
-                  {q.data.tender.notice_url}
-                </a>
+                <ExternalLink href={q.data.tender.notice_url}>{q.data.tender.notice_url}</ExternalLink>
               </KV>
             )}
             {Object.values(q.data.tender.contact).some(Boolean) && (

@@ -52,6 +52,15 @@ export function DraftTab({ bidId }: { bidId: string }) {
 
   return (
     <div className="space-y-4">
+      {!sys.known && (
+        <ErrorNote
+          error={sys.error ?? "Loading what is waiting on you…"}
+          onRetry={() => void sys.reload()}
+        />
+      )}
+      {sys.known && sys.error && (
+        <Note tone="warn">The list of decisions waiting on you could not be refreshed ({sys.error.message}); what is shown may be out of date.</Note>
+      )}
       {compliance.map((a) => (
         <ApprovalCard key={a.id} approval={a} onDone={() => void refresh()} />
       ))}
@@ -163,6 +172,7 @@ export function DraftTab({ bidId }: { bidId: string }) {
                   key="new"
                   bidId={bidId}
                   section={null}
+                  existingNumbers={list.map((s) => s.section_number)}
                   onDirtyChange={setDirty}
                   onCancelNew={() => {
                     dirty.current = false
@@ -176,7 +186,7 @@ export function DraftTab({ bidId }: { bidId: string }) {
                 />
               ) : section ? (
                 <SectionPanel
-                  key={`${section.section_number}:${section.version}`}
+                  key={section.section_number}
                   bidId={bidId}
                   section={section}
                   onDirtyChange={setDirty}

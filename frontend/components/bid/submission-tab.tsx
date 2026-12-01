@@ -5,6 +5,7 @@ import { AttemptsPanel } from "@/components/bid/shared-sub-attempts"
 import type { PackageData } from "@/components/bid/shared-sub-bits"
 import { FilesPanel } from "@/components/bid/shared-sub-files"
 import { PackagePanel } from "@/components/bid/shared-sub-package"
+import { ErrorNote, Note } from "@/components/kit"
 import { api } from "@/lib/api"
 import { useSystem } from "@/lib/system"
 import { useQuery } from "@/lib/use-api"
@@ -25,6 +26,15 @@ export function SubmissionTab({ bidId }: { bidId: string }) {
 
   return (
     <div className="space-y-4">
+      {!sys.known && (
+        <ErrorNote
+          error={sys.error ?? "Loading what is waiting on you…"}
+          onRetry={() => void sys.reload()}
+        />
+      )}
+      {sys.known && sys.error && (
+        <Note tone="warn">The list of decisions waiting on you could not be refreshed ({sys.error.message}); what is shown may be out of date.</Note>
+      )}
       {pending.map((a) => (
         <ApprovalCard key={a.id} approval={a} onDone={() => void refresh()} />
       ))}

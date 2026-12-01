@@ -36,7 +36,6 @@ import type {
   DecisionResponse,
   Label,
   Opportunity,
-  OpportunityList,
   TenderDocument,
 } from "@/lib/types"
 
@@ -167,7 +166,7 @@ function RunPanel({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="max-w-xl">
             Stage: <strong className="text-ink95">{STAGE_LABEL[stage]}</strong>. Running the next step makes the system do the
-            work for this stage once. It stops at every approval gate and waits for you.
+            work for this stage once. It stops at each approval gate and waits for a decision.
           </p>
           <Button disabled={advance.busy} onClick={() => setConfirmRun(true)}>
             {advance.busy ? "Queuing…" : "Run the next step…"}
@@ -190,8 +189,9 @@ function RunPanel({
                   Autodrive: {opp.autodrive ? "on" : "off"}
                 </FieldLabel>
                 <p id="autodrive-help" className="mt-0.5 text-ink60">
-                  When on, the system keeps running steps on this bid by itself. <strong>The system always stops at every
-                  approval gate, whatever this is set to.</strong> It is only allowed for a tender that is classified as an
+                  When on, the system keeps running steps on this bid by itself. <strong>It still stops at the go / no-go and review
+                  gates.</strong> The final approval to send is also yours, unless the owner&apos;s unattended-release rule in Controls
+                  lets this particular bid go by itself (off by default). It is only allowed for a tender that is classified as an
                   email bid and eligible; the server refuses otherwise.
                 </p>
               </div>
@@ -222,7 +222,7 @@ function RunPanel({
             <AlertDialogTitle>Run the {STAGE_LABEL[stage]} step?</AlertDialogTitle>
             <AlertDialogDescription>
               This queues one run of this stage for a worker. It may call the language model and use tokens from the budget.
-              It will stop at any approval gate and nothing is sent to the buyer without your own approval. If the server
+              It will stop at any approval gate. Nothing is sent to the buyer unless dry-run is off and the final approval is given by you, or by the owner&apos;s unattended-release rule if that is switched on in Controls. If the server
               refuses (a stop switch, an open item, a budget), you will see its reason.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -282,11 +282,13 @@ function yesNo(v: boolean | null | undefined, yes: string, no: string): string {
 }
 
 function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryState<ClassificationResponse>; onChanged: () => Promise<void> }) {
-  const [label, setLabel] = useState<Label>("DIRECT")
+  const [label, setLabel] = useState<Label | "">("")
   const [reason, setReason] = useState("")
+  const [confirmCls, setConfirmCls] = useState(false)
   const [result, setResult] = useState<{ eligible: boolean; blockers: unknown[] } | null>(null)
 
   const save = useAction(async () => {
+    if (!label) return
     const r = await api.post<{ label: Label; autonomous_eligible: boolean; blockers: unknown[] }>(
       `/bids/${encodeURIComponent(bidId)}/classification`,
       { label, reason: reason.trim() },
@@ -318,7 +320,7 @@ function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryS
             className="mt-3 grid gap-3"
             onSubmit={(e) => {
               e.preventDefault()
-              void save.run()
+              if (label && reason.trim().length >= 3) setConfirmCls(true)
             }}
           >
             <p className="text-ink60">
@@ -332,7 +334,7 @@ function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryS
               label="How the tender is submitted"
               value={label}
               onChange={(v) => setLabel(v as Label)}
-              options={LABELS.map((l) => [l, `${LABEL_TEXT[l].short}: ${LABEL_TEXT[l].long}`] as [string, string])}
+              options={[["", "Choose how it is submitted…"] as [string, string], ...LABELS.map((l) => [l, `${LABEL_TEXT[l].short}: ${LABEL_TEXT[l].long}`] as [string, string])]}
             />
             <div className="grid gap-1">
               <FieldLabel htmlFor="cls-reason" className="text-xs text-ink60">
@@ -342,8 +344,8 @@ function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryS
             </div>
             {save.error && <ErrorNote error={save.error} />}
             <div>
-              <Button type="submit" size="sm" disabled={save.busy || reason.trim().length < 3}>
-                {save.busy ? "Saving…" : "Record my classification"}
+              <Button type="submit" size="sm" disabled={save.busy || !label || reason.trim().length < 3}>
+                {save.busy ? "Saving…" : "Record my classification…"}
               </Button>
             </div>
             {result && (
@@ -359,6 +361,29 @@ function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryS
             )}
           </form>
         </details>
+        <AlertDialog open={confirmCls} onOpenChange={setConfirmCls}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Record this classification?</AlertDialogTitle>
+              <AlertDialogDescription>
+                You are stating that this tender is submitted as: <strong>{label ? LABEL_TEXT[label].long : ""}</strong>. It is kept on
+                the record with your name and is used when deciding whether the automatic path is open for this tender. It cannot
+                override a blocker.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Not yet</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  setConfirmCls(false)
+                  void save.run()
+                }}
+              >
+                Record it
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {history.length > 0 && (
           <details>
@@ -389,7 +414,7 @@ function ClassificationBody({ row }: { row: ClassificationRow }) {
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <SubmitPill label={row.label} eligible={row.autonomous_eligible} />
-        {fromModel && <Pill tone="accent" title="The language model's reading, not a verified fact">Model's reading</Pill>}
+        {fromModel && <Pill tone="accent" title="The language model's reading, not a verified fact">Model&apos;s reading</Pill>}
       </div>
       <p className="text-ink90">{LABEL_TEXT[row.label]?.long ?? row.label}</p>
       {row.rationale && <p className="whitespace-pre-wrap text-ink80">{row.rationale}</p>}
@@ -486,7 +511,7 @@ function DecisionPanel({
   oppError: ApiError | null
   onChanged: () => Promise<void>
 }) {
-  const [scope, setScope] = useState<"in_scope" | "out_of_scope">("in_scope")
+  const [scope, setScope] = useState<"in_scope" | "out_of_scope" | "">("")
   const [reason, setReason] = useState("")
 
   const evaluate = useAction(async () => {
@@ -495,6 +520,7 @@ function DecisionPanel({
     await onChanged()
   })
   const setScopeAction = useAction(async () => {
+    if (!scope) return
     const r = await api.post<{ verdict: string }>(`/bids/${encodeURIComponent(bidId)}/scope`, { scope, reason: reason.trim() })
     setReason("")
     toast.success(`Scope recorded. The check now says: ${VERDICT_TEXT[r.verdict as keyof typeof VERDICT_TEXT]?.short ?? words(r.verdict)}.`)
@@ -573,8 +599,9 @@ function DecisionPanel({
               id="scope"
               label="Scope"
               value={scope}
-              onChange={(v) => setScope(v as "in_scope" | "out_of_scope")}
+              onChange={(v) => setScope(v as "in_scope" | "out_of_scope" | "")}
               options={[
+                ["", "Choose…"],
                 ["in_scope", SCOPE_TEXT.in_scope],
                 ["out_of_scope", SCOPE_TEXT.out_of_scope],
               ]}
@@ -587,7 +614,7 @@ function DecisionPanel({
             </div>
             {setScopeAction.error && <ErrorNote error={setScopeAction.error} />}
             <div>
-              <Button type="submit" size="sm" variant="outline" disabled={setScopeAction.busy || reason.trim().length < 3}>
+              <Button type="submit" size="sm" variant="outline" disabled={setScopeAction.busy || !scope || reason.trim().length < 3}>
                 {setScopeAction.busy ? "Saving…" : "Record scope"}
               </Button>
             </div>
@@ -647,6 +674,7 @@ function PreparationPanel({ bidId, onChanged }: { bidId: string; onChanged: () =
   const [confirming, setConfirming] = useState(false)
   const sawRunning = useRef(false)
   const startedAt = useRef(0)
+  const [stalled, setStalled] = useState(false)
 
   const q = useQuery(
     () => api.get<{ preparation: PreparationRow | null }>(`/bids/${encodeURIComponent(bidId)}/preparation`),
@@ -661,9 +689,14 @@ function PreparationPanel({ bidId, onChanged }: { bidId: string; onChanged: () =
     const status = q.data.preparation?.status
     if (status === "running") {
       sawRunning.current = true
-      setFast(true)
+      const began = q.data.preparation?.started_at ? Date.parse(q.data.preparation.started_at) : NaN
+      // a run that has said "running" for over 30 minutes has stalled: stop polling it so the button can be used
+      const gone = Number.isFinite(began) && Date.now() - began > 30 * 60_000
+      setStalled(gone)
+      setFast(!gone)
       return
     }
+    setStalled(false)
     if (!fast) return
     // stop asking once it has been seen to finish, or when it never showed as running within 20 s of the request
     if (sawRunning.current || Date.now() - startedAt.current > 20_000) {
@@ -684,7 +717,7 @@ function PreparationPanel({ bidId, onChanged }: { bidId: string; onChanged: () =
   })
 
   const blocked = (docs.data?.documents ?? []).filter((d) => d.status === "blocked" && !d.resolved_by)
-  const running = prep?.status === "running" || fast
+  const running = (prep?.status === "running" && !stalled) || fast
 
   return (
     <Panel

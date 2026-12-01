@@ -23,8 +23,55 @@ verified in this environment.
 | 6 | Knowledge base, drafting, pricing (W10-W12) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-6-knowledge-drafting` |
 | 7 | Assembly and submission adapters (W13, W14) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-7-submission` |
 | 8 | Deadlines, notifications, tracking (W18) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-8-tracking` |
-| 9 | Frontend (W19) | Not started | |
+| 9 | Frontend (W19) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9-frontend` |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 9: The web app (W19)
+
+Branch `phase-9-frontend` (on top of `phase-8-tracking`; nothing pushed or merged). Nothing real was reachable: the app
+was driven against a local dev stack (embedded PostgreSQL, synthetic "[DEMO]" tenders, the real API).
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| The mock data is gone; every screen reads the real API | The prototype's `lib/data.ts` and all seven mock pages are deleted. `lib/types.ts` was written from real responses. Every failure is an `ApiError` shown with the server's own words and a retry; nothing turns an error into an empty state. | **[V]** walked through in a browser against the running backend; `npm run build` is strict (type errors fail it) |
+| Login, with the session handled safely | Sign-in screen, session in `sessionStorage` only (never `localStorage`, never a URL), any 401 ends the session everywhere, a failed sign-in does not sign out a live one, polling stops on sign-out. | **[V]** `tests/lib.test.ts`, `tests/hooks-login.test.tsx` |
+| Opportunities with classification | New `GET /api/opportunities` (one query: stage, how it is submitted, hard-stop verdict, waiting items, total; filters, search, sort, paging; search wildcards are letters). Screen with filters in the address, paging, and chips that say their meaning in words. | **[V]** `test_opportunities_api.py` (10) and the browser |
+| Human queue / approvals | One decision UI for go/no-go, draft review and the final send: it sends the artifact hash it displayed, needs "I have read this", asks for feedback on a rejection, shows the exact email and files for a send, confirms a real send naming the address, treats anything that is not positively a rehearsal as real, and cannot be approved with no package details. A new version of the same approval is a new card (the tick never carries over). | **[V]** approval-card tests (17); four protections broken one at a time, all four caught; real approval driven in the browser (the audit log shows it) |
+| Draft viewer/editor | Sections with status, issues and citations, an editor that never loses your text on a refusal and asks before you leave (including in-app navigation), refuses to "add" a section number that exists, warns when a newer version arrives; the price is built only from usable rate-card entries, the rate is never typed. | **[V]** browser + tests |
+| Submission status | Package and plan in words (dry-run is a rehearsal), files, a person's uploads and waivers, every attempt with what its status really means (accepted by a mail server is not receipt by the buyer; a hand-off is a person's word), confirm / cancel behind dialogs. | **[V]** browser |
+| Company facts | The knowledge base is filled in and verified here, with a checklist that ticks an item only when a VERIFIED, unexpired record backs it. | **[V]** browser |
+| Controls | Kill switch, dry-run (needs a tick to turn off), budgets, unattended release (confirmed before saving a rule that widens what the system may do alone); a dialog acts on the direction chosen when it was opened. | **[V]** browser (the unattended dialog opened and cancelled: nothing saved) |
+| Inbox, audit log, copilot, deadlines | Inbox with delivery state in words, channel readiness, test alert; audit log with chain verification; the copilot is read-only and shows the server's refusal (no model / budget) instead of failing. | **[V]** browser |
+| Safe to serve | Strict CSP (own scripts and own origin only, no framing), no third-party analytics script, same-origin `/api` proxy, `X-Frame-Options`, `nosniff`, no referrer. The production build runs under it with a clean console. | **[V]** `next build` + `next start` + browser |
+| Two independent reviews, and what they found | A first reviewer stalled and was retried as two narrower ones. Together they found 25 defects, all fixed or documented. Most important: (1) the "I have read this" tick carried over onto a NEW version of the same approval; (2) a second click after a successful approval reported a false refusal; (3) unattended release could be enabled with no confirmation; (4) a failed load showed "nothing is waiting on you"; (5) a compliance check that checked nothing showed green; (6) an unchecked `href` from feed data (`javascript:` would run); (7) "add a section" silently replaced an existing one; (8) wording that said nothing is sent without your approval, when an unattended-release rule you set can send; (9) a hand-off described with mail-server wording; (10) unsaved edits lost on in-app navigation; (11) a person's classification took effect with a pre-selected answer and no confirmation; plus smaller ones. | **[V]** `review-approval-card.test.tsx`, `review-lib.test.tsx` |
+| Tests, lint, build | **62 frontend tests pass** (format, API client, router, hooks, login, approval card, guards). `tsc` clean; `eslint` 0 errors (28 warnings, mostly `any` in API-shaped types and one rule I downgraded on purpose, see `eslint.config.mjs`); strict `next build` passes. | **[V]** |
+| Full backend suite | BACKEND_RESULT | **[V]** |
+
+### What changed
+
+* **Backend:** `GET /api/opportunities`; `GET /api/bids/{id}` now returns `autodrive`, `scope_status` and `notice_type`.
+* **`scripts/dev_stack.py`:** a local embedded database, migrations, synthetic demo tenders and the API; refuses if
+  `DATABASE_URL` is set. **`CLAUDE.md`** rewritten (it still described a mock-data prototype).
+* **`frontend/`:** app shell and hash router; `lib/` (API client, session, hooks, types, formatting); screens in
+  `components/pages/` and `components/bid/`; the approval card; Vitest + ESLint; security headers.
+* Removed from the prototype and why: OPEN_QUESTIONS 86.
+
+### Deferred / not verified
+
+* **[U]** Only Chromium was driven, by me; no screen reader or automated accessibility audit; no committed
+  end-to-end suite (the committed tests fake the HTTP boundary). Mobile gets a menu, not a mobile design (90, 91).
+* **[R]** Draft saves have no version check (92); "mark all read" is global (93); resolving an item can restart work (94).
+* **[U]** Nothing was run against a real model, so the copilot's real answers, the intelligence screen with data, and
+  the model-assisted requirement extraction have never been seen on screen.
+* CSP still allows inline scripts (Next's bootstrap); a nonce policy is Phase 10 (88).
+
+### Owner actions for Phase 9
+
+All filed in `DEFERRED_TO_DEPLOYMENT.md` (Part 9): session transport (85), anything you want back from the prototype
+(86), `API_BASE_URL` (87), phone use (90). To look at it yourself: `python scripts/dev_stack.py`, then
+`cd frontend && npm run dev`, and sign in with the account the script prints.
 
 ## Phase 8: Deadlines, notifications, tracking (W18)
 

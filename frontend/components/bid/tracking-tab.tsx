@@ -100,7 +100,7 @@ export function TrackingTab({ bidId }: { bidId: string }) {
               <p className="text-ink90">{STATE_TEXT[t.state] ?? words(t.state)}</p>
               {t.acknowledged_at && <p className="text-ink60">Acknowledged {fmtDateTime(t.acknowledged_at)}.</p>}
               <p className="text-xs text-ink50">
-                The system never decides a win or a loss. Only what a person records here, or what the buyer's own feed says
+                The system never decides a win or a loss. Only what a person records here, or what the buyer&apos;s own feed says
                 about a cancellation, changes this.
               </p>
             </div>

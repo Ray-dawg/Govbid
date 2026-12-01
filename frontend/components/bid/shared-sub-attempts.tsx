@@ -110,13 +110,17 @@ export function AttemptsPanel({ bidId, sub, onChanged }: { bidId: string; sub: Q
           return (
             <article key={a.id} className="space-y-2 rounded-md border border-ink15 p-3" aria-label={`Attempt ${fmtDateTime(a.created_at)}: ${t.label}`}>
               <div className="flex flex-wrap items-center gap-2">
-                <Pill tone={t.tone}>{t.label}</Pill>
+                <Pill tone={t.tone}>{a.status === "sent" && a.channel === "manual" ? "Submitted by a person" : t.label}</Pill>
                 <Pill tone={a.mode === "dry_run" ? "accent" : "warn"}>{a.mode === "dry_run" ? "DRY-RUN" : "LIVE"}</Pill>
                 <span className="text-[13px] text-ink80">{a.channel === "email" ? "Email" : "Hand-off to a person"}</span>
               </div>
               <p className="text-[13px] text-ink80">
-                {cancelled ? "Cancelled by a person: the bid was not submitted." : t.meaning}
-                {a.status === "sent" && a.receipt?.confirmation_reference ? " A person confirmed it was submitted." : ""}
+                {cancelled
+                  ? "Cancelled by a person: the bid was not submitted."
+                  : a.status === "sent" && a.channel === "manual"
+                    ? "A person submitted it themselves and confirmed it here. The system sent nothing."
+                    : t.meaning}
+                {a.status === "sent" && a.channel !== "manual" && a.receipt?.confirmation_reference ? " A person also confirmed it was submitted." : ""}
               </p>
               <dl>
                 <KV k="Destination" mono={!!a.destination}>

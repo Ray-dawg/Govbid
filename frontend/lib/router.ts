@@ -34,10 +34,19 @@ const PAGES: PageId[] = [
   "settings",
 ]
 
+/** decodeURIComponent throws on a malformed escape; an address someone typed must never take the app down. */
+function safeDecode(part: string): string {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return part
+  }
+}
+
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "")
   const [pathPart, queryPart = ""] = raw.split("?")
-  const parts = pathPart.split("/").filter(Boolean).map(decodeURIComponent)
+  const parts = pathPart.split("/").filter(Boolean).map(safeDecode)
   const first = parts[0] ?? "overview"
   let page: PageId = "overview"
   let segments = parts.slice(1)
@@ -104,4 +113,36 @@ export function useQueryParams(): [URLSearchParams, (changes: Record<string, str
     [],
   )
   return [route.query, set]
+}
+
+/**
+ * Ask before leaving while there is unsaved work. The browser's own "leave this page?" prompt does not fire when
+ * only the #address changes (every in-app link and tab), so this watches the address: if the person says stay,
+ * the address is put back and the screen they are on keeps its unsaved text. It also covers closing the tab.
+ */
+export function useUnsavedGuard(dirty: boolean, message = "You have unsaved changes. Leave without saving them?"): void {
+  useEffect(() => {
+    if (!dirty) return
+    let last = window.location.hash
+    const onChange = () => {
+      const now = window.location.hash
+      if (now === last) return
+      if (window.confirm(message)) {
+        last = now
+        return
+      }
+      window.history.replaceState(null, "", last || "#/")
+      window.dispatchEvent(new HashChangeEvent("hashchange"))
+    }
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ""
+    }
+    window.addEventListener("hashchange", onChange)
+    window.addEventListener("beforeunload", onUnload)
+    return () => {
+      window.removeEventListener("hashchange", onChange)
+      window.removeEventListener("beforeunload", onUnload)
+    }
+  }, [dirty, message])
 }

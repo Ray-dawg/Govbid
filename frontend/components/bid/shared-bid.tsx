@@ -18,7 +18,9 @@ export function announceBidChanged(bidId: string): void {
 
 export function useOnBidChanged(bidId: string, fn: () => void): void {
   const ref = useRef(fn)
-  ref.current = fn
+  useEffect(() => {
+    ref.current = fn
+  })
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ bidId: string }>).detail

@@ -16,6 +16,8 @@ interface Snapshot {
 }
 
 interface System extends Snapshot {
+  /** false until the first load has succeeded: until then "0 waiting" means nothing, it only means unknown */
+  known: boolean
   loading: boolean
   error: ApiError | null
   reload: () => Promise<void>
@@ -55,6 +57,7 @@ export function SystemProvider({ children }: { children: ReactNode }) {
       approvals: d?.approvals ?? [],
       escalations: d?.escalations ?? [],
       unread: d?.unread ?? 0,
+      known: d !== null,
       loading: q.loading,
       error: q.error,
       reload: q.reload,

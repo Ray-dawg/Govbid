@@ -40,7 +40,15 @@ export function OverviewPage() {
       {c && !c.kill_switch && !c.dry_run && (
         <Note tone="warn"><strong>Dry-run is off.</strong> Approved bids and alerts can really be sent.</Note>
       )}
-      {system.error && !system.controls && <ErrorNote error={system.error} onRetry={() => void system.reload()} />}
+      {system.error && (
+        <ErrorNote
+          error={system.known ? `Could not refresh the system state (${system.error.message}). What is shown below is the last state that was read and may be out of date.` : system.error}
+          onRetry={() => void system.reload()}
+        />
+      )}
+      {q.error && q.data && (
+        <ErrorNote error={`Could not refresh deadlines and alerts (${q.error.message}). What is shown may be out of date.`} onRetry={() => void q.reload()} />
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel
@@ -48,7 +56,9 @@ export function OverviewPage() {
           title={`Needs you (${system.waiting})`}
           aside={<a className="text-accent hover:underline" href={hrefFor("queue")}>Open</a>}
         >
-          {system.waiting === 0 ? (
+          {!system.known ? (
+            system.error ? <ErrorNote error={system.error} onRetry={() => void system.reload()} /> : <Loading label="Loading what is waiting on you" />
+          ) : system.waiting === 0 ? (
             <EmptyState title="Nothing is waiting on you" />
           ) : (
             <ul className="space-y-2 text-[13px]">

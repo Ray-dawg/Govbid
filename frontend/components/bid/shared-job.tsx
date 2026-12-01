@@ -28,7 +28,9 @@ export function JobWatch({ jobId, label, onFinished }: { jobId: string; label: s
   })
   const told = useRef<string | null>(null)
   const cb = useRef(onFinished)
-  cb.current = onFinished
+  useEffect(() => {
+    cb.current = onFinished
+  })
 
   useEffect(() => {
     setFinished(false)
