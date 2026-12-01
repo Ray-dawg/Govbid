@@ -19,9 +19,64 @@ verified in this environment.
 | 5 | Requirements and bid/no-bid (W8, W9) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-5-requirements` |
 | 6 | Knowledge base, drafting, pricing (W10-W12) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-6-knowledge-drafting` |
 | 7 | Assembly and submission adapters (W13, W14) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-7-submission` |
-| 8 | Deadlines, notifications, tracking (W18) | Not started | |
+| 8 | Deadlines, notifications, tracking (W18) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-8-tracking` |
 | 9 | Frontend (W19) | Not started | |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 8: Deadlines, notifications, tracking (W18)
+
+Branch `phase-8-tracking` (on top of `phase-7-submission`; nothing pushed or merged). Nothing real was sent:
+alert email has only talked to a SMTP server this machine starts on 127.0.0.1, and WhatsApp only to a local HTTP
+stand-in for Meta's API.
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| Deadline tracking (W18) | A bid you have said yes to and not yet submitted raises one reminder as its closing time first falls inside each of 168 / 72 / 24 / 4 / 1 hours (`DEADLINE_REMINDER_HOURS`). Only the tightest threshold already passed fires; a moved closing time starts the ladder again; a bid waiting on a decision only you can make is one step more urgent; a closing time that passed with the bid unsubmitted is said once, urgently. | **[V]** `test_tracking_deadlines.py` (24) |
+| Outbound notifications, safely | Every alert is in an in-app inbox first. It ALSO leaves by email / WhatsApp only if a recipient is set (settings only), dry-run is off, the kill switch is off and it is severe enough; the attempt is audited BEFORE it is made (a failed audit write means nothing is sent); the kill switch is looked at again at the last moment; "refused before accepted" is retried 3 times, "unknown" (connection died mid-send, WhatsApp 5xx) is never retried; a daily cap bounds ordinary alerts and a ceiling bounds urgent ones; stale or out-of-date alerts are never sent late. The database itself refuses to start a send while dry-run or the kill switch is on. | **[V]** `test_tracking_delivery.py` (40), `test_tracking_review.py` |
+| What a person is told | Open human-queue items, pending approvals, tender amendments / closing-time moves / cancellations (stronger once you have submitted), every submission outcome (rehearsed, sent, handed off, refused, unknown), no acknowledgement after 24 h, no outcome after 30 days, award notices, intelligence ready. Level-triggered: any number of passes, each thing said once. | **[V]** `test_tracking_events.py` (31), the real Phase 7 flows feed the submission alerts |
+| Post-submission status tracking | Append-only outcomes for submitted bids. A person records acknowledged / clarification / shortlisted / won / lost / withdrawn / note (a verdict needs a reference or a note). The system records only facts, once each: the feed says the tender was cancelled; an award notice names the solicitation (compared to your verified legal name by spelling only). It NEVER decides a win or a loss, and the database refuses any other source writing one. A person's verdict outranks a fact whatever the dates. | **[V]** `test_tracking_outcomes.py` (33) |
+| `AwardIntelAgent` wired (W18) | On demand, for a submitted bid, as a queued job through the normal agent loop (kill switch and budgets before every model call, every call audited). Read-only; given the title / department / NAICS / solicitation number and never tender text; can finish only with a validated `IntelligencePackage` (dated, small samples flagged); anything else stores nothing. Nothing in drafting, pricing, bid / no-bid, assembly or submission reads it (a test greps the code). | **[V]** `test_tracking_intel.py` (21), with a scripted model (the only fake) |
+| API | deadlines, inbox (list / unread / mark read), channel readiness (masked, with the reason), test alert, manual sweep, bid tracking, record outcome, request / read intelligence. All behind the session. | **[V]** `test_tracking_api.py` (26) |
+| An independent review, and what it found | A reviewer who had not written the code found nine real defects, all fixed and pinned: (1) going live silently dropped alerts still open (rehearsed in dry-run, or raised before a recipient was set); (2) alerts held by the kill switch were flushed out as news when it lifted; (3) a WhatsApp 5xx was treated as "not sent" and retried; (4) a source of endless urgent events was unbounded; (5) a notification that could not be written was reported as a clean run; (6) each sweep cost a transaction per known item; (7) a feed cancellation could outrank a person's verdict, outcomes could be deleted and the database did not enforce dry-run / kill switch for alerts; (8) one odd row (a NaN award value) stopped all later facts; (9) a crashed intelligence job raised a misleading item in the human queue and a worker that lost its lease still stored a package. Two more defects were found by my own tests before that: a NUL byte in a tender title broke publishing for every alert after it, and delivery could deadlock a busy connection pool. | **[V]** `test_tracking_review.py` |
+| The tests have teeth | Thirty-eight protections broken one at a time (dry-run ignored, kill switch ignored in the loop / in the claim / at the last moment, unknown outcome retried, caps, audit failure swallowed, header injection, recipient from the database, WhatsApp refusal or 5xx mishandled, allowlist, reminder ladder and keys, verdict / submitted-bid guards in the database, intel gates, stale alerts, re-arm, lease fence, and more): all thirty-eight caught by a failing test. First pass caught 33; the five survivors were gaps in MY tests (an overlapping check, a test that swallowed the error it provoked, a mutation pattern gone stale) and each got a real test, then was caught. A run counts as a catch only if tests ran and failed (exit 1), not if pytest could not start. | **[V]** script not committed |
+| Full suite | **1137 passed, 1 failed in one process against real PostgreSQL (831 s), up from 940 (+198 new Phase 8 tests).** The one failure was the hygiene test, which requires every setting to be documented: `NOTIFY_MAX_AGE_HOURS` (added during the review fixes) was not. It is documented now and that test passes (re-run alone; the full suite was not re-run for a documentation-only change). `ruff check .` and `ruff format --check .` clean. | **[V]** |
+
+### What changed
+
+* **Migration 018**: `notifications` (content never rewritten; read once), `notification_deliveries` (guarded
+  transitions; an attempt is counted when it starts; nothing starts sending while dry-run or the kill switch is
+  on), `bid_outcomes` (append-only, undeletable; only a person writes a verdict or a response; only submitted
+  bids), `bid_intel` (advisory), job kind `intel`, an index for matching award notices.
+* **`govbid/tracking/`**: `notify` (inbox, text hygiene), `deliver` (the only code that sends an alert),
+  `deadlines`, `events` (the scans), `outcomes`, `intel`, `sweep`.
+* **Shared plumbing**: `smtp_transfer` extracted from the Phase 7 email adapter (bids and alerts now share one
+  tested NotSent / Uncertain path); `send_text_checked` in the WhatsApp service (the old `send_text_message`
+  logs a failure and returns normally, so it cannot be used to know whether anything was sent); the worker runs
+  the sweep every `TRACKING_SWEEP_SECONDS`; `AwardIntelAgent` now takes a typed output model and its prompt says
+  how to finish.
+* **API**: `govbid/api/routes_tracking.py`. **Config**: `NOTIFY_*`, `DEADLINE_REMINDER_HOURS`, `TRACKING_SWEEP_SECONDS`,
+  `ACK_EXPECTED_HOURS`, `OUTCOME_FOLLOWUP_DAYS`, `WHATSAPP_API_BASE` (documented in `.env.example`, `docs/env.md`).
+* Existing tests changed: none (one new setting-driven behaviour, the worker sweep, is invisible to them).
+
+### Deferred / not verified
+
+* **[U]** Nothing has reached a real inbox or phone (OPEN_QUESTIONS 82). First live test:
+  `POST /api/notifications/test` to your own address with dry-run off.
+* **[U]** WhatsApp proactive alerts need a Meta-approved template outside the 24-hour window; not built (73).
+* **[U]** The award-notice source (`AWARDS_SCRAPE_ENABLED`) has never been checked against the live site, and no
+  real language model has run the intelligence agent (79).
+* Not built: reading the buyer's replies from a mailbox (78); a UI for any of it (Phase 9).
+
+### Owner actions for Phase 8
+
+1. Read OPEN_QUESTIONS 72-84. Decide: WhatsApp alerts (a template, 73) or email only; whether UTC times are fine (76).
+2. When ready, set `NOTIFY_EMAIL_TO` (and `NOTIFY_FROM` or use `SUBMISSION_FROM`) plus the `SMTP_*` account;
+   alerts stay in the inbox until then. Keep dry-run on until `POST /api/notifications/test` has been seen to
+   reach your own mailbox.
+3. Run the worker (`python -m govbid.orchestrator.worker`) or set `WORKER_ENABLED`: with no worker nothing is watched (81).
+4. Record what buyers tell you (acknowledgements, verdicts) through the app; the system will not guess (77, 78).
 
 ## Phase 7: Assembly and submission adapters (W13, W14)
 

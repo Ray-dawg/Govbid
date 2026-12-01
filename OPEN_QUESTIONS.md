@@ -557,8 +557,15 @@ within a phase.
     is off, and the alert is at least `NOTIFY_EXTERNAL_MIN_SEVERITY` (default `attention`; levels are info <
     attention < urgent). With dry-run on (your default) the message that WOULD have gone is kept and nothing is
     sent. Recipients come from settings only, never from a tender or a model. At most
-    `NOTIFY_MAX_EXTERNAL_PER_DAY` (20) ordinary alerts per channel per 24 hours go out; urgent ones are exempt
-    because there is one per event and you must not miss them. Say if you want a different split.
+    `NOTIFY_MAX_EXTERNAL_PER_DAY` (20) ordinary alerts per channel per 24 hours go out; urgent ones are not held
+    to that, because you must not miss them, but a source that keeps producing them is still bounded at 5 times
+    the cap. An alert is never sent outside once it is older than `NOTIFY_MAX_AGE_HOURS` (24), or once it is
+    out of date (a closing-time warning after the closing time, an item since resolved, an approval since
+    decided): when the kill switch or a setup problem holds alerts back, they are not flushed out later as news.
+    A setup problem (no SMTP host, a bad address, a number off the allowlist) makes the alert WAIT and says why;
+    fixing it within 24 hours sends it. When you switch dry-run off, alerts that were only rehearsed, or were
+    raised before a recipient was set, are queued if they are still within those 24 hours and still current.
+    Say if you want a different split or window.
 
 73. **WhatsApp only works inside Meta's 24-hour window.** Meta delivers free-form text to a number only within
     24 hours of the recipient's last message to the business number; outside that window it refuses, and a
@@ -568,11 +575,13 @@ within a phase.
     the inbox and email still have it. **Decision for you:** register a template (then I wire it) or rely on
     email for alerts. [U] Nothing has ever been sent through the real WhatsApp API.
 
-74. **A lost alert versus a repeated one.** If the connection dies WHILE an alert is being handed over I mark it
+74. **A lost alert versus a repeated one.** If the connection dies WHILE an alert is being handed over, or
+    WhatsApp answers with a server error (5xx, which does not say whether it took the message), I mark it
     `unknown` and never send it again (the same rule as a bid). For an alert a duplicate would be harmless and a
-    lost one could matter, so I judged the alternative; I kept "never twice" for consistency and because every
-    urgent alert goes to every configured channel and to the inbox. A refusal BEFORE the message was accepted is
-    retried (after 1, 5 and 30 minutes) up to 3 attempts.
+    lost one could matter, so there is a real trade-off; I kept "never twice" for consistency, and because every
+    urgent alert goes to every configured channel and to the inbox. A refusal BEFORE the message was accepted
+    (cannot connect, refused address, a 4xx) is retried after 1, 5 and 30 minutes, up to 3 attempts. The daily
+    cap is soft by up to the number of workers running at once (they count, then send).
 
 75. **The reminder ladder is my numbers.** A bid in progress (one you said yes to, not yet submitted) raises one
     reminder when its closing time first falls inside each of 168, 72, 24, 4 and 1 hours (`DEADLINE_REMINDER_HOURS`).
@@ -611,7 +620,10 @@ within a phase.
 
 80. **First sweep after an upgrade announces what is already open.** Every currently open item in the human
     queue and every pending approval is announced once. In the inbox that is a burst; externally the daily cap
-    contains it. Alerts are never deleted or archived by the system.
+    and the 24-hour age limit contain it. Alerts are never deleted or archived by the system, and outcomes
+    cannot be deleted (a bid with outcomes cannot be deleted from the database). Each sweep asks the database
+    which alerts it already has in one query, so a long history costs little, but a bid with no outcome after
+    30 days is announced once, not repeatedly.
 
 81. **The sweep runs in the worker.** Alerts and deliveries happen only where a worker runs (a separate
     `python -m govbid.orchestrator.worker`, or the API with `WORKER_ENABLED`). With no worker nothing is watched.
@@ -619,6 +631,18 @@ within a phase.
 82. **[U] Nothing has ever reached a real inbox or phone.** Alert email has only gone to the loopback SMTP server
     and WhatsApp only to a local HTTP stand-in for Meta. The first live test should be `POST /api/notifications/test`
     to your own address with dry-run off.
+
+83. **What the database enforces, and what it cannot.** The database refuses to start sending an alert while
+    dry-run or the kill switch is on, refuses to let a final delivery change, refuses to rewrite an alert, and
+    refuses any outcome that is not a person's word for a verdict or response, or that is for a bid not
+    submitted. It cannot know WHICH person wrote a row: `recorded_by` is text the API fills in from the
+    session. A person's recorded verdict outranks a fact the system found, whatever the dates. Operator entries
+    have no duplicate protection: pressing the button twice records twice (both are on the record).
+
+84. **A crashed advisory job.** An intelligence run that crashes three times finishes as "failed" on its job
+    without raising anything in the human queue (it is advice, not work a bid waits on). One narrow exception
+    remains: if a worker DIES three times while running one, the queue's generic "job lease expired" item is
+    raised for the bid.
 
 ## Environment notes (not decisions)
 

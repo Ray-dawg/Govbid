@@ -265,7 +265,9 @@ async def test_drafts_that_already_exist_cost_no_transactions(db: Database, monk
         raise AssertionError("publish opened a transaction for something it already had")
 
     monkeypatch.setattr(db, "transaction", refuse)
-    assert await notify.publish([draft(f"k{i}") for i in range(20)], db=db) == []
+    failures: list[str] = []
+    assert await notify.publish([draft(f"k{i}") for i in range(20)], db=db, failures=failures) == []
+    assert failures == []  # nothing was attempted, so nothing failed
 
 
 # ============================================================ 7. verdicts, deletion, the database
@@ -440,3 +442,51 @@ async def test_a_crashing_intel_job_finishes_without_putting_the_bid_in_the_huma
     job = await db.fetch_one("SELECT status, outcome FROM jobs WHERE kind = 'intel'")
     assert (job["status"], job["outcome"]) == ("succeeded", "failed")
     assert await db.fetch_val("SELECT count(*) FROM escalations") == 0
+
+
+# ================================================== gaps the mutation checks found in the tests above
+
+
+async def test_the_claim_itself_rereads_the_kill_switch(
+    db: Database, smtp_sink: SinkHandler, monkeypatch
+):
+    """Between the loop looking and a delivery being claimed the switch can be thrown. The claim must see it."""
+    alert_email(monkeypatch)
+    await go_live(db)
+    await notify.publish([draft("race", "urgent")], db=db)
+    await kill(db)
+    # call the single-delivery step directly, as the loop would after its own (earlier) look
+    result = await deliver._one(db, get_settings(), datetime.now(UTC), None)
+    assert result is None and smtp_sink.messages == []
+    [d] = await deliveries(db)
+    assert d["status"] == "pending" and d["attempts"] == 0
+
+
+async def test_a_closing_time_moved_within_one_threshold_still_raises_a_new_reminder(db: Database):
+    from govbid.tracking import deadlines
+
+    from .tracking_helpers import set_closing
+
+    bid = await tracked_bid(db, hours=20)
+    first = await deadlines.scan(db=db)
+    assert len(await notify.publish(first, db=db)) == 1
+    await set_closing(db, bid["id"], 22)  # a different date, the same "within 24 h" band
+    second = await deadlines.scan(db=db)
+    assert len(second) == 1 and second[0].dedupe_key != first[0].dedupe_key
+    assert len(await notify.publish(second, db=db)) == 1
+
+
+async def test_a_buyer_cancellation_a_person_recorded_themselves_is_not_announced_back_to_them(
+    db: Database,
+):
+    from govbid.tracking import events
+
+    bid = await submitted_bid(db)
+    await outcomes.record(
+        bid["id"],
+        kind="buyer_cancelled",
+        recorded_by="ray@example.test",
+        note="buyer emailed me",
+        db=db,
+    )
+    assert await events.outcome_facts(db, get_settings(), datetime.now(UTC)) == []
