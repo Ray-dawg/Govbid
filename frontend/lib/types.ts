@@ -59,6 +59,9 @@ export interface Bid {
   go_no_go: boolean | null
   assigned_to: string | null
   stage_entered_at: string
+  autodrive?: boolean
+  scope_status?: "in_scope" | "out_of_scope" | "unknown"
+  notice_type?: string | null
 }
 
 /** A row of GET /api/opportunities: the bid with what a person needs to triage it. */

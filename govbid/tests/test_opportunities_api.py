@@ -164,3 +164,12 @@ async def test_sorting_and_paging_are_stable_and_report_the_total(db: Database, 
     assert titles(page1) + titles(page2) + titles(page3) == ["T4", "T1", "T2", "T0", "T3"]
     assert (await client.get("/api/opportunities", params={"limit": 500})).status_code == 422
     assert (await client.get("/api/opportunities", params={"offset": -1})).status_code == 422
+
+
+async def test_the_bid_detail_says_whether_autodrive_is_on_and_what_the_scope_is(
+    db: Database, client
+):
+    bid = await tender(db, "Detail")
+    d = (await client.get(f"/api/bids/{bid['id']}")).json()["bid"]
+    assert d["autodrive"] is False and d["scope_status"] == "in_scope"
+    assert "notice_type" in d
