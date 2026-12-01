@@ -28,6 +28,7 @@ import logging
 import os
 import signal
 import socket
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -85,6 +86,7 @@ class Worker:
         self.orchestrator = orchestrator or BidOrchestrator()
         self.worker_id = worker_id or default_worker_id()
         self._db = db
+        self._last_tracking_sweep: float | None = None
 
     @property
     def db(self) -> Database:
@@ -108,8 +110,31 @@ class Worker:
         await submission.enqueue_released(db=self.db)
         await driver.sweep(db=self.db)
 
+    async def track(self, *, force: bool = False) -> None:
+        """Phase 8: deadlines, notifications, deliveries, outcomes. Throttled (it asks the database
+        a dozen questions) and independent of the kill switch: the inbox keeps filling while the system
+        is halted; ``deliver`` itself refuses to send anything outside while it is."""
+        s = get_settings()
+        now = time.monotonic()
+        if (
+            not force
+            and self._last_tracking_sweep is not None
+            and now - self._last_tracking_sweep < s.TRACKING_SWEEP_SECONDS
+        ):
+            return
+        self._last_tracking_sweep = now
+        from govbid.tracking import sweep
+
+        report = await sweep.run(db=self.db)
+        if report.errors:
+            logger.warning("tracking sweep had errors: %s", "; ".join(report.errors))
+
     async def tick(self) -> JobReport | None:
         await self.reconcile()
+        try:
+            await self.track()
+        except Exception:  # noqa: BLE001 - watching must never stop the work
+            logger.exception("tracking sweep failed; continuing")
         job = await queue.claim_next(self.worker_id, db=self.db)
         if job is None:
             return None
@@ -121,6 +146,11 @@ class Worker:
         heartbeat = asyncio.create_task(self._keep_lease(job), name=f"heartbeat-{job.id}")
         lease = JobLease(job, self.db)
         try:
+            if job.kind == queue.INTEL:
+                # Advisory and read-only: an open item on the bid does not stop a person reading about
+                # the market, and it never moves the bid.
+                await lease.assert_held()
+                return await self._intel(job)
             if await escalations.has_open(job.rfp_id, db=self.db):
                 await queue.complete(job, outcome="blocked_by_escalation", db=self.db)
                 return JobReport(job.id, job.rfp_id, "blocked_by_escalation")
@@ -149,6 +179,36 @@ class Worker:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await heartbeat
+
+    async def _intel(self, job: queue.Job) -> JobReport:
+        """An ``intel`` job: run the advisory agent once and keep its package if it is valid."""
+        from govbid.tracking import intel
+
+        run = await intel.run(
+            job.rfp_id, requested_by=job.requested_by or "system:intel", db=self.db
+        )
+        s = get_settings()
+        if run.outcome == "halted":
+            ok = await queue.defer(
+                job,
+                reason=f"halted: {run.detail}",
+                delay_seconds=s.JOB_HALT_RECHECK_SECONDS,
+                db=self.db,
+            )
+            return JobReport(job.id, job.rfp_id, "halted" if ok else "lease_lost", run.detail)
+        if run.outcome == "failed":
+            if job.attempts < job.max_attempts:
+                delay = queue.backoff_seconds(job.attempts)
+                ok = await queue.retry_later(job, error=run.detail, delay_seconds=delay, db=self.db)
+                return JobReport(
+                    job.id, job.rfp_id, "retry_scheduled" if ok else "lease_lost", run.detail
+                )
+            # Out of attempts. Finished, and said so: no escalation, because this is advice, not work
+            # the bid is waiting on. The reason is on the job for a person to read.
+        summary = {"outcome": run.outcome, "detail": run.detail}
+        if not await queue.complete(job, outcome=run.outcome, result=summary, db=self.db):
+            return JobReport(job.id, job.rfp_id, "lease_lost")
+        return JobReport(job.id, job.rfp_id, run.outcome, run.detail)
 
     async def _release(self, job: queue.Job, lease: JobLease) -> JobReport:
         """A ``submit`` job: act on the bid's approved submission. Never retried after a send began."""

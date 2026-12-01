@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 
 ADVANCE = "advance"
 SUBMIT = "submit"  # act on an approved "submission" approval (Phase 7)
-JOB_KINDS = (ADVANCE, SUBMIT)
+INTEL = "intel"  # run the advisory AwardIntelAgent for a submitted bid (Phase 8)
+JOB_KINDS = (ADVANCE, SUBMIT, INTEL)
 
 Queryable = Database | AsyncConnection
 

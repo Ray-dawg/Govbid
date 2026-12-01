@@ -145,6 +145,33 @@ class Settings(BaseSettings):
     # the system. Optional.
     SUBMISSION_COPY_TO: str = ""
 
+    # --- Deadlines, notifications and tracking (Phase 8) -----------------------------
+    # Every notification is always kept in the in-app inbox. It is ALSO sent by email and/or WhatsApp
+    # only when a recipient below is set, dry-run is off and the kill switch is off. Recipients come
+    # from these settings alone, never from tender text or the database.
+    NOTIFY_EMAIL_TO: str = ""
+    # The WhatsApp number (wa_id) alerts go to. It must also be in WHATSAPP_ALLOWED_SENDERS.
+    NOTIFY_WHATSAPP_TO: str = ""
+    # The sender of alert emails; empty uses SUBMISSION_FROM. Uses the SMTP_* settings above.
+    NOTIFY_FROM: str = ""
+    # Only notifications at or above this severity leave the system ("info" < "attention" < "urgent").
+    NOTIFY_EXTERNAL_MIN_SEVERITY: Literal["info", "attention", "urgent"] = "attention"
+    # At most this many alerts per channel in 24 hours leave the system; the rest stay in the inbox.
+    NOTIFY_MAX_EXTERNAL_PER_DAY: int = Field(default=20, ge=1)
+    # How far back the sweep looks for tender changes it has not yet told you about.
+    NOTIFY_EVENT_LOOKBACK_HOURS: int = Field(default=48, ge=1)
+    # Hours before the closing time at which a bid still in progress raises a reminder.
+    DEADLINE_REMINDER_HOURS: str = "168,72,24,4,1"
+    # How often a worker looks for things to tell you about (and sends what is due).
+    TRACKING_SWEEP_SECONDS: int = Field(default=60, ge=5)
+    # A bid sent by email with no acknowledgement recorded after this long is raised. Receipt by the
+    # sending mail server is not receipt by the buyer.
+    ACK_EXPECTED_HOURS: int = Field(default=24, ge=1)
+    # A submitted bid with no outcome recorded this many days after closing is raised once.
+    OUTCOME_FOLLOWUP_DAYS: int = Field(default=30, ge=1)
+    # The WhatsApp Cloud API endpoint (overridable so tests talk to a loopback server).
+    WHATSAPP_API_BASE: str = "https://graph.facebook.com/v21.0"
+
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.
@@ -213,6 +240,20 @@ class Settings(BaseSettings):
             raise ValueError(f"BUDGET_TIMEZONE {value!r} is not a known IANA time zone") from None
         return value
 
+    @field_validator("DEADLINE_REMINDER_HOURS")
+    @classmethod
+    def _reminder_hours(cls, value: str) -> str:
+        parts = [p.strip() for p in value.split(",") if p.strip()]
+        try:
+            hours = [int(p) for p in parts]
+        except ValueError:
+            raise ValueError(
+                "DEADLINE_REMINDER_HOURS must be whole hours, e.g. 168,72,24,4,1"
+            ) from None
+        if not hours or any(h < 1 or h > 24 * 90 for h in hours):
+            raise ValueError("DEADLINE_REMINDER_HOURS needs at least one value between 1 and 2160")
+        return value
+
     @field_validator("CORS_ORIGINS")
     @classmethod
     def _no_wildcard_origins(cls, value: str) -> str:
@@ -222,6 +263,14 @@ class Settings(BaseSettings):
         return value
 
     # --- Helpers -----------------------------------------------------------
+
+    def deadline_reminder_hours(self) -> tuple[int, ...]:
+        """The reminder thresholds, largest first, without duplicates."""
+        return tuple(
+            sorted(
+                {int(p) for p in self.DEADLINE_REMINDER_HOURS.split(",") if p.strip()}, reverse=True
+            )
+        )
 
     def whatsapp_allowed_senders(self) -> frozenset[str]:
         return frozenset(s.strip() for s in self.WHATSAPP_ALLOWED_SENDERS.split(",") if s.strip())

@@ -78,74 +78,85 @@ class EmailAdapter(Adapter):
 
     @staticmethod
     def _send(s: Settings, message: OutboundMessage, recipients: list[str]) -> Receipt:
-        smtp: smtplib.SMTP
-        try:
-            if s.SMTP_SECURITY == "ssl":
-                smtp = smtplib.SMTP_SSL(
-                    s.SMTP_HOST,
-                    s.SMTP_PORT,
-                    timeout=s.SMTP_TIMEOUT_SECONDS,
-                    context=ssl.create_default_context(),
-                )
-            else:
-                smtp = smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=s.SMTP_TIMEOUT_SECONDS)
-        except (OSError, smtplib.SMTPException) as exc:
-            raise NotSent(f"could not connect to the mail server: {exc}") from None
-        try:
-            # Everything up to and including the recipients happens BEFORE any message data is handed
-            # over, so a failure here cannot have delivered anything.
-            try:
-                smtp.ehlo()
-                if s.SMTP_SECURITY == "starttls":
-                    smtp.starttls(context=ssl.create_default_context())
-                    smtp.ehlo()
-                if s.SMTP_USERNAME:
-                    smtp.login(s.SMTP_USERNAME, s.SMTP_PASSWORD)
-                code, reply = smtp.mail(message.sender)
-                if code != 250:
-                    raise NotSent(f"the mail server refused the sender: {code} {_text(reply)}")
-                for r in recipients:
-                    code, reply = smtp.rcpt(r)
-                    if code not in (250, 251):
-                        raise NotSent(f"the mail server refused {r}: {code} {_text(reply)}")
-            except NotSent:
-                raise
-            except (OSError, smtplib.SMTPException) as exc:
-                raise NotSent(f"the mail server refused the connection: {exc}") from None
-            try:
-                code, reply = smtp.data(message.raw)
-            except smtplib.SMTPDataError as exc:
-                # The server answered the end of the message with an error: it did not accept it.
-                raise NotSent(f"the mail server did not accept the message: {exc}") from None
-            except (OSError, smtplib.SMTPException) as exc:
-                raise Uncertain(
-                    f"the connection failed while the message was being handed over: {exc}"
-                ) from None
-            if code != 250:
-                raise NotSent(f"the mail server did not accept the message: {code} {_text(reply)}")
-            return Receipt(
-                "smtp",
-                {
-                    "smtp_response": f"{code} {_text(reply)}",
-                    "message_id": message.message_id,
-                    "to": message.to,
-                    "copy_to": message.copy_to,
-                    "subject": message.subject,
-                    "attachments": list(message.attachments),
-                    "message_bytes": len(message.raw),
-                    "message_sha256": hashlib.sha256(message.raw).hexdigest(),
-                    "accepted_at": datetime.now(UTC).isoformat(),
-                    "note": "accepted by the sending mail server; delivery to the buyer is not confirmed",
-                },
+        code, reply = smtp_transfer(s, message.sender, recipients, message.raw)
+        return Receipt(
+            "smtp",
+            {
+                "smtp_response": f"{code} {reply}",
+                "message_id": message.message_id,
+                "to": message.to,
+                "copy_to": message.copy_to,
+                "subject": message.subject,
+                "attachments": list(message.attachments),
+                "message_bytes": len(message.raw),
+                "message_sha256": hashlib.sha256(message.raw).hexdigest(),
+                "accepted_at": datetime.now(UTC).isoformat(),
+                "note": "accepted by the sending mail server; delivery to the buyer is not confirmed",
+            },
+        )
+
+
+def smtp_transfer(s: Settings, sender: str, recipients: list[str], raw: bytes) -> tuple[int, str]:
+    """Hand one message to the configured mail server. Returns ``(code, reply)`` once it is accepted.
+
+    Raises ``NotSent`` when the server refused before accepting the message (nothing was delivered) and
+    ``Uncertain`` when the connection failed while the message was being handed over (it may have been).
+    Used for bids and for alerts alike, so both get the same two-way distinction.
+    """
+    smtp: smtplib.SMTP
+    try:
+        if s.SMTP_SECURITY == "ssl":
+            smtp = smtplib.SMTP_SSL(
+                s.SMTP_HOST,
+                s.SMTP_PORT,
+                timeout=s.SMTP_TIMEOUT_SECONDS,
+                context=ssl.create_default_context(),
             )
-        finally:
+        else:
+            smtp = smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=s.SMTP_TIMEOUT_SECONDS)
+    except (OSError, smtplib.SMTPException) as exc:
+        raise NotSent(f"could not connect to the mail server: {exc}") from None
+    try:
+        # Everything up to and including the recipients happens BEFORE any message data is handed
+        # over, so a failure here cannot have delivered anything.
+        try:
+            smtp.ehlo()
+            if s.SMTP_SECURITY == "starttls":
+                smtp.starttls(context=ssl.create_default_context())
+                smtp.ehlo()
+            if s.SMTP_USERNAME:
+                smtp.login(s.SMTP_USERNAME, s.SMTP_PASSWORD)
+            code, reply = smtp.mail(sender)
+            if code != 250:
+                raise NotSent(f"the mail server refused the sender: {code} {_text(reply)}")
+            for r in recipients:
+                code, reply = smtp.rcpt(r)
+                if code not in (250, 251):
+                    raise NotSent(f"the mail server refused {r}: {code} {_text(reply)}")
+        except NotSent:
+            raise
+        except (OSError, smtplib.SMTPException) as exc:
+            raise NotSent(f"the mail server refused the connection: {exc}") from None
+        try:
+            code, reply = smtp.data(raw)
+        except smtplib.SMTPDataError as exc:
+            # The server answered the end of the message with an error: it did not accept it.
+            raise NotSent(f"the mail server did not accept the message: {exc}") from None
+        except (OSError, smtplib.SMTPException) as exc:
+            raise Uncertain(
+                f"the connection failed while the message was being handed over: {exc}"
+            ) from None
+        if code != 250:
+            raise NotSent(f"the mail server did not accept the message: {code} {_text(reply)}")
+        return code, _text(reply)
+    finally:
+        try:
+            smtp.quit()
+        except Exception:  # noqa: BLE001 - the message is already decided one way or the other
             try:
-                smtp.quit()
-            except Exception:  # noqa: BLE001 - the message is already decided one way or the other
-                try:
-                    smtp.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                smtp.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _text(reply: bytes | str) -> str:

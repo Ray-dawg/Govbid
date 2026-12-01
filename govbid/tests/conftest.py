@@ -385,3 +385,4 @@ def multi_tool_use_message(calls: list[tuple[str, dict[str, Any]]]) -> Any:
 # The loopback SMTP sink fixture lives with the Phase 7 helpers, which themselves use the factories above;
 # it is imported last so the two modules never wait on each other.
 from govbid.tests.submission_helpers import smtp_sink  # noqa: E402, F401  (re-exported fixture)
+from govbid.tests.tracking_helpers import whatsapp_sink  # noqa: E402, F401  (re-exported fixture)

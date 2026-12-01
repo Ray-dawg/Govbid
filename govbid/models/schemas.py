@@ -60,6 +60,100 @@ class QualificationOutput(BaseModel):
     )
 
 
+class IntelAward(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contract_number: str | None = Field(None, max_length=120)
+    title: str = Field(max_length=300)
+    vendor: str = Field(max_length=200)
+    value: float | None = Field(None, ge=0)
+    date: str | None = Field(None, max_length=40)
+    department: str | None = Field(None, max_length=200)
+    similarity_score: float | None = Field(None, ge=0, le=1)
+
+
+class IntelIncumbent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_vendor: str | None = Field(None, max_length=200)
+    contract_value: float | None = Field(None, ge=0)
+    contract_end_date: str | None = Field(None, max_length=40)
+    renewal_count: int | None = Field(None, ge=0)
+    relationship_strength: str | None = Field(None, max_length=200)
+
+
+class IntelBuyer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    department: str | None = Field(None, max_length=200)
+    annual_procurement_volume: float | None = Field(None, ge=0)
+    preferred_methods: list[str] = Field(default_factory=list, max_length=10)
+    avg_contract_duration_months: float | None = Field(None, ge=0)
+
+
+class IntelBenchmarks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sample_size: int = Field(ge=0)
+    median: float | None = Field(None, ge=0)
+    mean: float | None = Field(None, ge=0)
+    p25: float | None = Field(None, ge=0)
+    p75: float | None = Field(None, ge=0)
+    min: float | None = Field(None, ge=0)
+    max: float | None = Field(None, ge=0)
+    trend_direction: Literal["up", "down", "flat", "unclear"] | None = None
+
+
+class IntelCompetitor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    company: str = Field(max_length=200)
+    win_count: int = Field(ge=0)
+    total_value: float | None = Field(None, ge=0)
+    avg_value: float | None = Field(None, ge=0)
+    naics_codes: list[str] = Field(default_factory=list, max_length=10)
+
+
+class IntelTrend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trend: str = Field(max_length=300)
+    direction: Literal["up", "down", "flat", "unclear"]
+    evidence: str = Field(max_length=600)
+
+
+class IntelligencePackage(BaseModel):
+    """What the award-intelligence agent must submit. Advisory only: a person reads it, nothing else does.
+
+    ``data_as_of`` is required: award data lags publication by weeks, and an undated summary is not
+    allowed to look current. ``low_confidence`` must be true whenever any benchmark rests on fewer than
+    five awards.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    bid_id: str = Field(max_length=64)
+    similar_awards: list[IntelAward] = Field(default_factory=list, max_length=20)
+    incumbent_info: IntelIncumbent | None = None
+    buyer_profile: IntelBuyer | None = None
+    pricing_benchmarks: IntelBenchmarks | None = None
+    competitive_landscape: list[IntelCompetitor] = Field(default_factory=list, max_length=10)
+    market_trends: list[IntelTrend] = Field(default_factory=list, max_length=10)
+    strategic_insights: str = Field(min_length=1, max_length=6000)
+    data_as_of: str = Field(min_length=4, max_length=60)
+    low_confidence: bool = False
+    injection_suspected: bool = False
+
+    @model_validator(mode="after")
+    def _small_samples_are_flagged(self) -> IntelligencePackage:
+        pb = self.pricing_benchmarks
+        if pb is not None and pb.sample_size < 5 and not self.low_confidence:
+            raise ValueError(
+                "benchmarks from fewer than 5 awards must be flagged low_confidence=true"
+            )
+        return self
+
+
 class ComplianceOutput(BaseModel):
     """What the compliance agent must submit. ``passed`` is derived, never claimed."""
 
