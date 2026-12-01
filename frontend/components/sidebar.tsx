@@ -1,32 +1,37 @@
 "use client"
 
 import { Icons } from "./icons"
-import { type Page } from "@/lib/data"
+import { hrefFor, navigate, type PageId } from "@/lib/router"
+import { useSystem } from "@/lib/system"
 
 interface SidebarProps {
   expanded: boolean
   onToggle: () => void
-  currentPage: Page
-  onPageChange: (page: Page) => void
+  current: PageId
 }
 
-const navItems: { page: Page; icon: keyof typeof Icons; label: string }[] = [
+const navItems: { page: PageId; icon: keyof typeof Icons; label: string; badge?: "queue" | "inbox" }[] = [
   { page: "overview", icon: "House", label: "Overview" },
+  { page: "queue", icon: "Alert", label: "Needs you", badge: "queue" },
   { page: "pipeline", icon: "Layers", label: "Pipeline" },
-  { page: "analytics", icon: "BarChart", label: "Analytics" },
-  { page: "documents", icon: "File", label: "Documents" },
-  { page: "contracts", icon: "Briefcase", label: "Contracts" },
-  { page: "activity", icon: "Pulse", label: "Activity Log" },
+  { page: "opportunities", icon: "Search", label: "Opportunities" },
+  { page: "knowledge", icon: "Briefcase", label: "Company facts" },
+  { page: "notifications", icon: "Clock", label: "Inbox", badge: "inbox" },
+  { page: "activity", icon: "Pulse", label: "Audit log" },
+  { page: "settings", icon: "Gear", label: "Controls" },
 ]
 
-export function Sidebar({ expanded, onToggle, currentPage, onPageChange }: SidebarProps) {
+export function Sidebar({ expanded, onToggle, current }: SidebarProps) {
+  const { waiting, unread } = useSystem()
+  const counts = { queue: waiting, inbox: unread }
+  const active: PageId = current === "bid" ? "pipeline" : current
+
   return (
     <aside
       aria-label="Main navigation"
       className="hidden md:flex flex-col bg-ink05 border-r border-ink15 transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
-      style={{ width: expanded ? 200 : 52 }}
+      style={{ width: expanded ? 208 : 52 }}
     >
-      {/* Logo */}
       <div className="flex items-center gap-3 p-3 border-b border-ink15">
         <button
           onClick={onToggle}
@@ -38,64 +43,54 @@ export function Sidebar({ expanded, onToggle, currentPage, onPageChange }: Sideb
         {expanded && (
           <div className="overflow-hidden">
             <div className="text-sm font-semibold text-ink95">GovBid AI</div>
-            <div className="text-[10px] text-ink60">CanadaBuys OS</div>
+            <div className="text-[10px] text-ink60">CanadaBuys bid desk</div>
           </div>
         )}
       </div>
 
-      {/* Nav Items */}
       <nav className="flex-1 py-2 px-2">
         <ul className="flex flex-col gap-1">
           {navItems.map((item) => {
             const Icon = Icons[item.icon]
-            const isActive = currentPage === item.page
+            const isActive = active === item.page
+            const n = item.badge ? counts[item.badge] : 0
             return (
               <li key={item.page}>
-                <button
-                  onClick={() => onPageChange(item.page)}
+                <a
+                  href={hrefFor(item.page)}
+                  onClick={(e) => {
+                    e.preventDefault()
+                    navigate(hrefFor(item.page))
+                  }}
                   aria-current={isActive ? "page" : undefined}
-                  className={`
-                    flex items-center gap-3 w-full px-2.5 py-2 rounded-md transition-colors
-                    ${isActive 
-                      ? "bg-accent/15 text-ink100" 
-                      : "text-ink70 hover:bg-ink10 hover:text-ink80"
-                    }
-                  `}
+                  title={item.label}
+                  className={`flex items-center gap-3 w-full px-2.5 py-2 rounded-md transition-colors ${
+                    isActive ? "bg-accent/15 text-ink100" : "text-ink70 hover:bg-ink10 hover:text-ink90"
+                  }`}
                 >
-                  <span className={isActive ? "text-accent" : ""}>
+                  <span className="relative">
                     <Icon size={18} />
+                    {!expanded && n > 0 && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-warn" aria-hidden />}
                   </span>
                   {expanded && (
-                    <span className="text-[13px] font-medium">{item.label}</span>
+                    <>
+                      <span className="flex-1 text-[13px] font-medium">{item.label}</span>
+                      {n > 0 && (
+                        <span
+                          className="rounded-full bg-warn/20 px-1.5 text-[11px] font-semibold text-warn"
+                          aria-label={`${n} waiting`}
+                        >
+                          {n}
+                        </span>
+                      )}
+                    </>
                   )}
-                </button>
+                </a>
               </li>
             )
           })}
         </ul>
       </nav>
-
-      {/* Settings at bottom */}
-      <div className="border-t border-ink15 p-2">
-        <button
-          onClick={() => onPageChange("settings")}
-          aria-current={currentPage === "settings" ? "page" : undefined}
-          className={`
-            flex items-center gap-3 w-full px-2.5 py-2 rounded-md transition-colors
-            ${currentPage === "settings" 
-              ? "bg-accent/15 text-ink100" 
-              : "text-ink70 hover:bg-ink10 hover:text-ink80"
-            }
-          `}
-        >
-          <span className={currentPage === "settings" ? "text-accent" : ""}>
-            <Icons.Gear size={18} />
-          </span>
-          {expanded && (
-            <span className="text-[13px] font-medium">Settings</span>
-          )}
-        </button>
-      </div>
     </aside>
   )
 }

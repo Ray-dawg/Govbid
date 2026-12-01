@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from 'next'
 import { Outfit, IBM_Plex_Mono } from 'next/font/google'
-import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
 
 const outfit = Outfit({ 
@@ -16,8 +15,8 @@ const ibmPlexMono = IBM_Plex_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'GovBid AI — CanadaBuys OS',
-  description: 'AI-powered government contract bid management system for Canadian procurement opportunities',
+  title: 'GovBid AI — bid desk',
+  description: 'Prepares Government of Canada bids for a person to approve. Nothing is sent without approval.',
 }
 
 export const viewport: Viewport = {
@@ -33,7 +32,6 @@ export default function RootLayout({
     <html lang="en" className="dark" suppressHydrationWarning>
       <body className={`${outfit.variable} ${ibmPlexMono.variable} font-sans antialiased`}>
         {children}
-        <Analytics />
       </body>
     </html>
   )

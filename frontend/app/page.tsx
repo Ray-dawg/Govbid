@@ -1,103 +1,51 @@
 "use client"
 
-import { useState, useEffect, createContext, useContext, useCallback, Component, type ReactNode, type ErrorInfo } from "react"
-import { Icons } from "@/components/icons"
+import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react"
 import { Sidebar } from "@/components/sidebar"
 import { TopBar } from "@/components/top-bar"
 import { CopilotPanel } from "@/components/copilot-panel"
-import { BidDetailModal } from "@/components/bid-detail-modal"
+import { LoginScreen } from "@/components/login"
+import { Loading } from "@/components/kit"
+import { Toaster } from "@/components/ui/sonner"
 import { OverviewPage } from "@/components/pages/overview-page"
 import { PipelinePage } from "@/components/pages/pipeline-page"
-import { AnalyticsPage } from "@/components/pages/analytics-page"
-import { DocumentsPage } from "@/components/pages/documents-page"
-import { ContractsPage } from "@/components/pages/contracts-page"
-import { ActivityLogPage } from "@/components/pages/activity-log-page"
+import { OpportunitiesPage } from "@/components/pages/opportunities-page"
+import { QueuePage } from "@/components/pages/queue-page"
+import { BidPage } from "@/components/pages/bid-page"
+import { KnowledgePage } from "@/components/pages/knowledge-page"
+import { NotificationsPage } from "@/components/pages/notifications-page"
+import { ActivityPage } from "@/components/pages/activity-page"
 import { SettingsPage } from "@/components/pages/settings-page"
-import { bidsData, type Bid, type Page } from "@/lib/data"
+import { SessionProvider, useSession } from "@/lib/session"
+import { SystemProvider } from "@/lib/system"
+import { useRoute } from "@/lib/router"
 
 type Theme = "dark" | "light"
+const THEME_KEY = "govbid.theme"
 
-export interface AIStrategy {
-  focusTags: string[]
-  focusDepartments: string[]
-  minValue: number
-  maxValue: number
-  keywords: string[]
-  enabled: boolean
-}
-
-export interface NotificationSettings {
-  deadlineAlerts: boolean
-  agentCompletion: boolean
-  emailDigest: boolean
-}
-
-export interface AIConfig {
-  humanInTheLoop: boolean
-  autoQualification: boolean
-  autoSubmit: boolean
-}
-
-export const defaultAIStrategy: AIStrategy = {
-  focusTags: [],
-  focusDepartments: [],
-  minValue: 0,
-  maxValue: 0,
-  keywords: [],
-  enabled: false,
-}
-
-interface AppContextType {
-  theme: Theme
-  setTheme: (theme: Theme) => void
-  bids: Bid[]
-  setBids: React.Dispatch<React.SetStateAction<Bid[]>>
-  selectedBid: Bid | null
-  setSelectedBid: (bid: Bid | null) => void
-  aiStrategy: AIStrategy
-  setAIStrategy: React.Dispatch<React.SetStateAction<AIStrategy>>
-  copilotBid: Bid | null
-  setCopilotBid: (bid: Bid | null) => void
-  notifications: NotificationSettings
-  setNotifications: React.Dispatch<React.SetStateAction<NotificationSettings>>
-  aiConfig: AIConfig
-  setAiConfig: React.Dispatch<React.SetStateAction<AIConfig>>
-}
-
-export const AppContext = createContext<AppContextType | null>(null)
-
-export function useApp() {
-  const context = useContext(AppContext)
-  if (!context) throw new Error("useApp must be used within AppContext")
-  return context
-}
-
-class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
-  constructor(props: { children: ReactNode }) {
-    super(props)
-    this.state = { hasError: false }
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
   }
-
-  static getDerivedStateFromError() {
-    return { hasError: true }
-  }
-
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("GovBid AI error:", error, info)
+    console.error("GovBid screen error:", error, info)
   }
-
   render() {
-    if (this.state.hasError) {
+    if (this.state.error) {
       return (
-        <div className="flex h-screen w-screen items-center justify-center bg-ink00">
-          <div className="text-center">
-            <h1 className="text-lg font-semibold text-ink90 mb-2">Something went wrong</h1>
-            <p className="text-sm text-ink60 mb-4">An unexpected error occurred.</p>
+        <div role="alert" className="flex h-screen w-screen items-center justify-center bg-ink00">
+          <div className="max-w-md text-center">
+            <h1 className="mb-2 text-lg font-semibold text-ink90">This screen failed to draw</h1>
+            <p className="mb-4 text-sm text-ink60">
+              Nothing was changed by this. Reload the page; if it keeps happening, the audit log shows what the
+              system did.
+            </p>
             <button
-              onClick={() => this.setState({ hasError: false })}
-              className="px-4 py-2 bg-accent text-white text-sm font-medium rounded-md hover:bg-accent/90"
+              onClick={() => this.setState({ error: null })}
+              className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90"
             >
-              Try Again
+              Try again
             </button>
           </div>
         </div>
@@ -107,98 +55,103 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
   }
 }
 
-export default function GovBidAI() {
-  const [currentPage, setCurrentPage] = useState<Page>("pipeline")
-  const [sidebarExpanded, setSidebarExpanded] = useState(true)
+function Shell() {
+  const route = useRoute()
+  const [expanded, setExpanded] = useState(true)
   const [copilotOpen, setCopilotOpen] = useState(false)
   const [theme, setTheme] = useState<Theme>("dark")
-  const [bids, setBids] = useState<Bid[]>(bidsData)
-  const [selectedBid, setSelectedBid] = useState<Bid | null>(null)
-  const [aiStrategy, setAIStrategy] = useState<AIStrategy>(defaultAIStrategy)
-  const [copilotBid, setCopilotBid] = useState<Bid | null>(null)
-  const [notifications, setNotifications] = useState<NotificationSettings>({
-    deadlineAlerts: true,
-    agentCompletion: true,
-    emailDigest: false,
-  })
-  const [aiConfig, setAiConfig] = useState<AIConfig>({
-    humanInTheLoop: true,
-    autoQualification: false,
-    autoSubmit: false,
-  })
 
-  // Sync initial theme state with DOM on mount
   useEffect(() => {
-    const isDark = document.documentElement.classList.contains("dark")
-    setTheme(isDark ? "dark" : "light")
+    const saved = window.localStorage.getItem(THEME_KEY)
+    if (saved === "light" || saved === "dark") applyTheme(saved)
+    else setTheme(document.documentElement.classList.contains("dark") ? "dark" : "light")
   }, [])
 
-  const handleThemeChange = useCallback((newTheme: Theme) => {
-    setTheme(newTheme)
-    if (newTheme === "dark") {
-      document.documentElement.classList.add("dark")
-    } else {
-      document.documentElement.classList.remove("dark")
+  const applyTheme = useCallback((t: Theme) => {
+    setTheme(t)
+    document.documentElement.classList.toggle("dark", t === "dark")
+    try {
+      window.localStorage.setItem(THEME_KEY, t)
+    } catch {
+      /* the choice just does not persist */
     }
   }, [])
 
-  const renderPage = () => {
-    switch (currentPage) {
+  // Move focus to the page heading region on navigation so keyboard and screen-reader users land at the top.
+  useEffect(() => {
+    document.getElementById("main")?.focus()
+  }, [route.page, route.segments[0]])
+
+  const page = (() => {
+    switch (route.page) {
       case "overview":
         return <OverviewPage />
       case "pipeline":
         return <PipelinePage />
-      case "analytics":
-        return <AnalyticsPage />
-      case "documents":
-        return <DocumentsPage />
-      case "contracts":
-        return <ContractsPage />
+      case "opportunities":
+        return <OpportunitiesPage />
+      case "queue":
+        return <QueuePage />
+      case "bid":
+        return <BidPage bidId={route.segments[0]} tab={route.segments[1]} />
+      case "knowledge":
+        return <KnowledgePage />
+      case "notifications":
+        return <NotificationsPage />
       case "activity":
-        return <ActivityLogPage />
+        return <ActivityPage />
       case "settings":
         return <SettingsPage />
-      default:
-        return <PipelinePage />
     }
-  }
+  })()
 
   return (
-    <AppErrorBoundary>
-      <AppContext.Provider value={{ theme, setTheme: handleThemeChange, bids, setBids, selectedBid, setSelectedBid, aiStrategy, setAIStrategy, copilotBid, setCopilotBid, notifications, setNotifications, aiConfig, setAiConfig }}>
-        <div className="flex h-screen w-screen overflow-hidden bg-ink00">
-          <Sidebar
-            expanded={sidebarExpanded}
-            onToggle={() => setSidebarExpanded(!sidebarExpanded)}
-            currentPage={currentPage}
-            onPageChange={setCurrentPage}
-          />
+    <div className="flex h-screen w-screen overflow-hidden bg-ink00">
+      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-accent focus:px-3 focus:py-1 focus:text-white">
+        Skip to content
+      </a>
+      <Sidebar expanded={expanded} onToggle={() => setExpanded(!expanded)} current={route.page} />
+      <div className="flex flex-1 flex-col overflow-hidden">
+        <TopBar
+          page={route.page}
+          copilotOpen={copilotOpen}
+          onCopilotToggle={() => setCopilotOpen(!copilotOpen)}
+          theme={theme}
+          onTheme={() => applyTheme(theme === "dark" ? "light" : "dark")}
+        />
+        <main id="main" tabIndex={-1} className="flex-1 overflow-auto p-6 outline-none">
+          {page}
+        </main>
+      </div>
+      <CopilotPanel open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+      <Toaster position="bottom-right" />
+    </div>
+  )
+}
 
-          <div className="flex flex-1 flex-col overflow-hidden">
-            <TopBar
-              currentPage={currentPage}
-              copilotOpen={copilotOpen}
-              onCopilotToggle={() => setCopilotOpen(!copilotOpen)}
-            />
+function Gate() {
+  const { status } = useSession()
+  if (status === "checking") {
+    return (
+      <div className="flex h-screen items-center justify-center bg-ink00">
+        <Loading label="Checking your session" />
+      </div>
+    )
+  }
+  if (status === "signed_out") return <LoginScreen />
+  return (
+    <SystemProvider>
+      <Shell />
+    </SystemProvider>
+  )
+}
 
-            <main className="flex-1 overflow-auto p-6">
-              {renderPage()}
-            </main>
-          </div>
-
-          <CopilotPanel
-            open={copilotOpen}
-            onClose={() => setCopilotOpen(false)}
-          />
-
-          {selectedBid && (
-            <BidDetailModal
-              bid={selectedBid}
-              onClose={() => setSelectedBid(null)}
-            />
-          )}
-        </div>
-      </AppContext.Provider>
-    </AppErrorBoundary>
+export default function GovBidApp() {
+  return (
+    <ErrorBoundary>
+      <SessionProvider>
+        <Gate />
+      </SessionProvider>
+    </ErrorBoundary>
   )
 }
