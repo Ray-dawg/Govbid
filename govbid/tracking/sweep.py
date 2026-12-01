@@ -34,7 +34,10 @@ async def run(
 ) -> SweepReport:
     db = db or get_db()
     settings = settings or get_settings()
-    now = now or datetime.now(UTC)
+    # A caller that passes ``now`` is time-travelling (a test); otherwise every step reads the clock
+    # when it runs, so an alert written a moment ago is due in this same pass, not the next one.
+    pinned = now
+    now = pinned or datetime.now(UTC)
     report = SweepReport()
 
     async def step(name: str, coro):  # noqa: ANN001, ANN202 - a tiny local helper
@@ -61,9 +64,9 @@ async def run(
 
     # 3. send what is due (nothing leaves while dry-run or the kill switch is on)
     report.recovered = (
-        await step("recover", deliver.recover_stuck(db=db, settings=settings, now=now)) or 0
+        await step("recover", deliver.recover_stuck(db=db, settings=settings, now=pinned)) or 0
     )
-    result = await step("deliver", deliver.deliver_due(db=db, settings=settings, now=now))
+    result = await step("deliver", deliver.deliver_due(db=db, settings=settings, now=pinned))
     if result is not None:
         report.delivery = result
     return report
