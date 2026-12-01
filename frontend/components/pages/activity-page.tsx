@@ -55,7 +55,9 @@ const EVENT_TYPES = [
   "pricing",
   "stage_change",
   "submission",
+  "support",
   "system",
+  "tenant",
   "tool_call",
   "webhook",
 ] as const

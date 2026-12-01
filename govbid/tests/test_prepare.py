@@ -19,6 +19,7 @@ from govbid.classification import ARIBA, CONNECT_BRU, DIRECT, OTHER, UNKNOWN
 from govbid.classification import service as cls_service
 from govbid.config import get_settings
 from govbid.db import Database
+from govbid.db.scope import platform_scope
 from govbid.documents import storage
 from govbid.documents.prepare import MAX_ATTEMPTS, due, prepare_tender
 from govbid.documents.service import add_upload, completeness
@@ -28,7 +29,7 @@ from govbid.repo import bids, escalations
 from govbid.repo.errors import Conflict
 from govbid.safety import audit
 
-from .conftest import make_bid
+from .conftest import make_bid, shared_execute
 from .feeds import OPEN_URL, FeedHost, edited, load
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -149,7 +150,8 @@ async def test_an_unreadable_robots_file_blocks_and_a_missing_one_does_not(db: D
     rfp = (await ingest(db, [nrc_direct(NPP["url"])]))["cb-197-36066706"]
     server_error = host_with(NPP, robots=None)
     server_error.serve_text(ROBOTS_URL, "", status=503)
-    r = await prepare(db, rfp["id"], server_error, force=True)
+    with platform_scope():  # forcing a shared tender to be read again is the platform's decision
+        r = await prepare(db, rfp["id"], server_error, force=True)
     doc = await db.fetch_one("SELECT * FROM tender_documents WHERE rfp_id = %s", (rfp["id"],))
     assert doc["status"] == "blocked" and "robots.txt could not be read" in doc["reason"]
     assert r.status == "done" and server_error.count(NPP["url"]) == 0
@@ -182,9 +184,15 @@ async def test_the_owner_override_fetches_stores_parses_and_is_audited(
 
     doc = await db.fetch_one("SELECT * FROM tender_documents WHERE rfp_id = %s", (rfp["id"],))
     assert doc["status"] == "parsed" and doc["sha256"] == NPP["sha256"]
-    assert storage.get(doc["storage_key"]) == doc_bytes(NPP)  # the original, byte for byte
+    assert storage.get(doc["storage_key"], shared=True) == doc_bytes(
+        NPP
+    )  # the original, byte for byte
     assert doc["page_count"] == 1 and doc["parse_method"] == "pdf_text" and doc["language"] == "en"
-    events = await audit.list_events(event_type="document", rfp_id=rfp["id"], db=db)
+    # reading a shared tender is platform work: it is on the PLATFORM's trail
+    with platform_scope():
+        events = await db.fetch_all(
+            "SELECT detail FROM platform_audit_log WHERE event_type = 'document' ORDER BY seq"
+        )
     details = [e["detail"].get("event") for e in events]
     assert "fetched_despite_robots_txt" in details and "fetched" in details
 
@@ -331,8 +339,10 @@ async def test_a_zip_is_opened_and_every_member_must_be_read_too(db: Database):
     assert (await current(db, rfp["id"]))["autonomous_eligible"]
 
     # a member that cannot be read keeps the whole tender closed
-    await db.execute(
-        "UPDATE tender_documents SET status = 'failed', reason = 'x' WHERE id = %s", (member["id"],)
+    await shared_execute(
+        db,
+        "UPDATE tender_documents SET status = 'failed', reason = 'x' WHERE id = %s",
+        (member["id"],),
     )
     again = await completeness(db, await cls_service.load_rfp(db, rfp["id"]))
     assert not again.complete and again.problems[0]["name"] == member["name"]
@@ -340,7 +350,8 @@ async def test_a_zip_is_opened_and_every_member_must_be_read_too(db: Database):
 
 async def test_the_feeds_dropped_attachment_entries_count_as_missing_documents(db: Database):
     rfp = (await ingest(db, [nrc_direct(NPP["url"])]))["cb-197-36066706"]
-    await db.execute(
+    await shared_execute(
+        db,
         "UPDATE rfps SET feed = feed || '{\"dropped_attachment_entries\": 2}'::jsonb WHERE id = %s",
         (rfp["id"],),
     )
@@ -508,7 +519,7 @@ async def test_a_tender_that_stops_being_eligible_stops_being_driven(db: Databas
     await prepare(db, rfp["id"], host)
     await bids.set_autodrive(rfp["id"], True, db=db)
     # the document disappears from the notice's list (the feed amended it away): nothing to read
-    await db.execute("UPDATE rfps SET attachment_urls = '{}' WHERE id = %s", (rfp["id"],))
+    await shared_execute(db, "UPDATE rfps SET attachment_urls = '{}' WHERE id = %s", (rfp["id"],))
     await prepare(db, rfp["id"], host)
     state = await bids.get_stage_state(rfp["id"], db=db)
     assert state["autodrive"] is False
@@ -686,12 +697,13 @@ async def test_a_failing_preparation_is_recorded_retried_and_then_escalated(
 
 async def test_two_preparations_of_one_tender_do_not_run_at_once(db: Database):
     rfp = (await ingest(db, [nrc_direct(NPP["url"])]))["cb-197-36066706"]
-    await db.execute(
-        "INSERT INTO tender_preparations (rfp_id, status) VALUES (%s, 'running')", (rfp["id"],)
+    await shared_execute(
+        db, "INSERT INTO tender_preparations (rfp_id, status) VALUES (%s, 'running')", (rfp["id"],)
     )
     r = await prepare(db, rfp["id"], host_with(NPP))
     assert r.status == "busy"
-    await db.execute(
+    await shared_execute(
+        db,
         "UPDATE tender_preparations SET updated_at = now() - interval '2 hours' WHERE rfp_id = %s",
         (rfp["id"],),
     )

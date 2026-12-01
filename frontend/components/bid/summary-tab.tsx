@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ApiError, api } from "@/lib/api"
 import { ago, fmtDate, fmtDateTime, LABEL_TEXT, STAGE_LABEL, VERDICT_TEXT, words } from "@/lib/format"
 import { bidHref } from "@/lib/router"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 import { useSystem } from "@/lib/system"
 import { useAction, useQuery, type QueryState } from "@/lib/use-api"
 import type {
@@ -137,6 +138,7 @@ function RunPanel({
   const [job, setJob] = useState<{ id: string; label: string } | null>(null)
   const [confirmRun, setConfirmRun] = useState(false)
   const [confirmDrive, setConfirmDrive] = useState(false)
+  const { canWork } = useRole()
 
   const advance = useAction(async () => {
     const r = await api.post<{ job_id: string; created: boolean }>(`/bids/${encodeURIComponent(bidId)}/advance`)
@@ -168,7 +170,7 @@ function RunPanel({
             Stage: <strong className="text-ink95">{STAGE_LABEL[stage]}</strong>. Running the next step makes the system do the
             work for this stage once. It stops at each approval gate and waits for a decision.
           </p>
-          <Button disabled={advance.busy} onClick={() => setConfirmRun(true)}>
+          <Button disabled={advance.busy || !canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setConfirmRun(true)}>
             {advance.busy ? "Queuing…" : "Run the next step…"}
           </Button>
         </div>
@@ -180,7 +182,8 @@ function RunPanel({
               <Switch
                 id="autodrive"
                 checked={opp.autodrive}
-                disabled={autodrive.busy}
+                disabled={autodrive.busy || !canWork}
+                title={canWork ? undefined : VIEWER_REASON}
                 aria-describedby="autodrive-help"
                 onCheckedChange={(v) => (v ? setConfirmDrive(true) : void autodrive.run(false))}
               />
@@ -285,6 +288,7 @@ function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryS
   const [label, setLabel] = useState<Label | "">("")
   const [reason, setReason] = useState("")
   const [confirmCls, setConfirmCls] = useState(false)
+  const { canWork } = useRole()
   const [result, setResult] = useState<{ eligible: boolean; blockers: unknown[] } | null>(null)
 
   const save = useAction(async () => {
@@ -344,7 +348,7 @@ function ClassificationPanel({ bidId, q, onChanged }: { bidId: string; q: QueryS
             </div>
             {save.error && <ErrorNote error={save.error} />}
             <div>
-              <Button type="submit" size="sm" disabled={save.busy || !label || reason.trim().length < 3}>
+              <Button type="submit" size="sm" disabled={save.busy || !canWork || !label || reason.trim().length < 3} title={canWork ? undefined : VIEWER_REASON}>
                 {save.busy ? "Saving…" : "Record my classification…"}
               </Button>
             </div>
@@ -512,6 +516,7 @@ function DecisionPanel({
   onChanged: () => Promise<void>
 }) {
   const [scope, setScope] = useState<"in_scope" | "out_of_scope" | "">("")
+  const { canWork } = useRole()
   const [reason, setReason] = useState("")
 
   const evaluate = useAction(async () => {
@@ -535,7 +540,7 @@ function DecisionPanel({
     <Panel
       title="Hard-stop check"
       aside={
-        <Button size="sm" variant="outline" disabled={evaluate.busy} onClick={() => void evaluate.run()}>
+        <Button size="sm" variant="outline" disabled={evaluate.busy || !canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => void evaluate.run()}>
           {evaluate.busy ? "Checking…" : "Run the check again"}
         </Button>
       }
@@ -614,7 +619,7 @@ function DecisionPanel({
             </div>
             {setScopeAction.error && <ErrorNote error={setScopeAction.error} />}
             <div>
-              <Button type="submit" size="sm" variant="outline" disabled={setScopeAction.busy || !scope || reason.trim().length < 3}>
+              <Button type="submit" size="sm" variant="outline" disabled={setScopeAction.busy || !canWork || !scope || reason.trim().length < 3} title={canWork ? undefined : VIEWER_REASON}>
                 {setScopeAction.busy ? "Saving…" : "Record scope"}
               </Button>
             </div>
@@ -672,6 +677,7 @@ function PreparationPanel({ bidId, onChanged }: { bidId: string; onChanged: () =
   const [fast, setFast] = useState(false)
   const [force, setForce] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const { canWork } = useRole()
   const sawRunning = useRef(false)
   const startedAt = useRef(0)
   const [stalled, setStalled] = useState(false)
@@ -723,7 +729,7 @@ function PreparationPanel({ bidId, onChanged }: { bidId: string; onChanged: () =
     <Panel
       title="Reading the tender's documents"
       aside={
-        <Button size="sm" variant="outline" disabled={start.busy || running} onClick={() => setConfirming(true)}>
+        <Button size="sm" variant="outline" disabled={start.busy || running || !canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setConfirming(true)}>
           {start.busy ? "Starting…" : running ? "Reading…" : "Download and read again…"}
         </Button>
       }

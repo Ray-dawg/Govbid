@@ -13,6 +13,7 @@ import { bidHref, useQueryParams } from "@/lib/router"
 import { useSystem } from "@/lib/system"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { Channels, Deadline, DeliveryInfo, Notification, Severity } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 // The inbox. An alert is always kept here. Whether it also left the system (email, WhatsApp) is a separate
 // fact, shown in words for every channel, because "an alert exists" and "someone was told" are not the same.
@@ -92,6 +93,7 @@ function Deliveries({ items }: { items: DeliveryInfo[] }) {
 
 function NotificationRow({ n, onChanged }: { n: Notification; onChanged: () => Promise<void> }) {
   const read = useAction(async () => api.post(`/notifications/${n.id}/read`))
+  const { canWork } = useRole()
   return (
     <li className={n.read_at ? "bg-transparent" : "bg-accent/5"}>
       <article className="grid gap-1.5 px-4 py-3" aria-label={`${SEVERITY_WORD[n.severity]}: ${n.title}`}>
@@ -121,7 +123,8 @@ function NotificationRow({ n, onChanged }: { n: Notification; onChanged: () => P
             <Button
               size="sm"
               variant="outline"
-              disabled={read.busy}
+              disabled={read.busy || !canWork}
+              title={canWork ? undefined : VIEWER_REASON}
               onClick={() =>
                 void (async () => {
                   const r = await read.run()
@@ -150,6 +153,7 @@ function ChannelsPanel({ onSent }: { onSent: () => Promise<void> }) {
   const [confirming, setConfirming] = useState(false)
   const [severity, setSeverity] = useState<Severity>("attention")
   const [result, setResult] = useState<TestResult | null>(null)
+  const { canWork } = useRole()
   const test = useAction(async (s: Severity) => api.post<TestResult>("/notifications/test", { severity: s }))
 
   if (q.loading) return <Loading label="Checking the alert channels" />
@@ -203,7 +207,8 @@ function ChannelsPanel({ onSent }: { onSent: () => Promise<void> }) {
         </div>
         <Button
           variant="outline"
-          disabled={test.busy}
+          disabled={test.busy || !canWork}
+          title={canWork ? undefined : VIEWER_REASON}
           onClick={() => {
             test.clear()
             setConfirming(true)
@@ -335,6 +340,7 @@ export function NotificationsPage() {
     await Promise.all([q.reload(), system.reload()])
   }
   const readAll = useAction(async () => api.post<{ marked: number }>("/notifications/read-all"))
+  const { canWork } = useRole()
   const filtered = unreadOnly || !!kind || !!bidId
 
   return (
@@ -346,7 +352,8 @@ export function NotificationsPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={readAll.busy || (q.data?.unread ?? 0) === 0}
+            disabled={readAll.busy || !canWork || (q.data?.unread ?? 0) === 0}
+            title={canWork ? undefined : VIEWER_REASON}
             onClick={() =>
               void (async () => {
                 // The server marks EVERY unread alert, not only the ones these filters show: say so first.

@@ -12,6 +12,7 @@ configured; a secret that will not decrypt is a refusal to send, not a retry wit
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from govbid.config import ConfigError, get_settings
 from govbid.db import Database, Jsonb, get_db
 from govbid.db.scope import require_tenant_id
+from govbid.tenancy import netguard
 
 KINDS = ("bid_email", "notify", "whatsapp")
 SECURITIES = ("starttls", "ssl", "none")
@@ -141,9 +143,11 @@ async def load(*, db: Database | None = None, with_secret: bool = True) -> Chann
         )
     wa = by.get("whatsapp")
     if wa and wa["enabled"]:
-        numbers = (wa["config"] or {}).get("numbers") or []
+        numbers = await (db or get_db()).fetch_all(
+            "SELECT number FROM my_whatsapp_numbers() WHERE verified"
+        )
         fields.update(
-            WHATSAPP_NUMBERS=tuple(str(n).strip() for n in numbers if str(n).strip()),
+            WHATSAPP_NUMBERS=tuple(r["number"] for r in numbers),
             whatsapp_enabled=True,
         )
     return ChannelView(**fields)
@@ -168,6 +172,11 @@ async def describe(*, db: Database | None = None) -> dict[str, Any]:
             "updated_at": r["updated_at"],
             "updated_by": r["updated_by"],
         }
+    out["whatsapp"]["numbers"] = [
+        {"number": r["number"], "verified": r["verified"], "requested_at": r["requested_at"],
+         "verified_at": r["verified_at"]}
+        for r in await (db or get_db()).fetch_all("SELECT * FROM my_whatsapp_numbers()")
+    ]  # fmt: skip
     return out
 
 
@@ -268,22 +277,30 @@ async def put(
     ciphertext = existing["secret_ciphertext"] if existing else None
     if password:
         ciphertext = encrypt_secret(password, kind=kind)
+    if kind == "bid_email":
+        # the host is vetted when it is set and again every time it is connected to
+        try:
+            await asyncio.to_thread(netguard.check_mail_host, cleaned["host"], cleaned["port"])
+        except netguard.HostNotAllowed as exc:
+            raise ChannelError(str(exc)) from None
     if kind == "bid_email" and enabled:
         if cleaned["username"] and not ciphertext:
             raise ChannelError("this mail server needs a login: enter the mailbox password first")
-        if cleaned["security"] == "none" and cleaned["host"] not in (
-            "127.0.0.1",
-            "localhost",
-            "::1",
-        ):
-            raise ChannelError("an unencrypted connection to a remote mail server is not allowed")
-    if kind == "whatsapp" and enabled:
-        # one number belongs to one business: refuse a number another tenant already registered
+        if cleaned["security"] == "none" and not get_settings().SMTP_ALLOW_PRIVATE_HOSTS:
+            raise ChannelError("an unencrypted connection to a mail server is not allowed")
+    if kind == "whatsapp":
+        # A business REQUESTS its numbers; the platform VERIFIES each one is really theirs before it routes
+        # anything. A number someone else asked for first is just "unavailable": nobody is told who.
+        refused = []
         for n in cleaned["numbers"]:
-            owners = await db.fetch_all("SELECT tenant_for_whatsapp(%s) AS t", (n,))
-            others = [o for o in owners if o["t"] is not None and o["t"] != require_tenant_id()]
-            if others:
-                raise ChannelError(f"the number {n} is already registered by another business")
+            answer = await db.fetch_val("SELECT request_whatsapp_number(%s, %s)", (n, updated_by))
+            if answer == "unavailable":
+                refused.append(n)
+        if refused:
+            raise ChannelError(
+                f"{', '.join(refused)} cannot be registered; contact the platform operator"
+            )
+        cleaned = {}  # the numbers live in the registry, not in the channel row
     await db.execute(
         """
         INSERT INTO tenant_channels (kind, config, secret_ciphertext, enabled, updated_by)

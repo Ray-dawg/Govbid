@@ -65,6 +65,9 @@ def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Itera
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("APP_ENV", "test")
+    # the suite's mail and WhatsApp stand-ins are on this machine, which a business may not use in production
+    monkeypatch.setenv("SMTP_ALLOW_PRIVATE_HOSTS", "true")
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")  # the in-process client speaks plain http
     # Documents a test stores go to a private directory, never into the working tree.
     monkeypatch.setenv("DOCUMENT_STORE_DIR", str(tmp_path / "documents"))
     get_settings.cache_clear()
@@ -279,6 +282,40 @@ async def client(db: Database) -> AsyncIterator[httpx.AsyncClient]:
         r = await c.post(
             "/api/auth/login",
             json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
+        )
+        assert r.status_code == 200, r.text
+        c.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
+        yield c
+
+
+@pytest_asyncio.fixture
+async def as_platform(db: Database) -> AsyncIterator[None]:
+    """Run the whole test as PLATFORM work (shared tender data, award data, the shared embeddings)."""
+    from govbid.db.scope import current_scope
+
+    before = current_scope()
+    set_ambient_scope_for_tests(Scope(platform=True, actor="test-platform"))
+    try:
+        yield
+    finally:
+        set_ambient_scope_for_tests(before)
+
+
+STAFF_EMAIL = "staff@platform.example.test"
+STAFF_PASSWORD = "platform staff password 42"
+
+
+@pytest_asyncio.fixture
+async def platform_client(db: Database) -> AsyncIterator[httpx.AsyncClient]:
+    """In-process client signed in as PLATFORM STAFF (a different kind of account from a business's user)."""
+    from govbid.tenancy import platform_auth
+
+    await platform_auth.create_staff(STAFF_EMAIL, STAFF_PASSWORD, db=db)
+    transport = httpx.ASGITransport(app=make_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/platform/auth/login",
+            json={"email": STAFF_EMAIL, "password": STAFF_PASSWORD, "transport": "bearer"},
         )
         assert r.status_code == 200, r.text
         c.headers["Authorization"] = f"Bearer {r.json()['access_token']}"

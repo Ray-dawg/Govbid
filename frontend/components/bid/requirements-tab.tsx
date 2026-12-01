@@ -9,6 +9,7 @@ import { api } from "@/lib/api"
 import { ago, fmtDateTime } from "@/lib/format"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { Requirement } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 interface ExtractionRecord {
   id: string
@@ -57,6 +58,7 @@ export function RequirementsTab({ bidId }: { bidId: string }) {
   // record appears (or give up waiting, and say so).
   const [watchingFrom, setWatchingFrom] = useState<string | null | undefined>(undefined)
   const [gaveUp, setGaveUp] = useState(false)
+  const { canWork } = useRole()
   const waiting = watchingFrom !== undefined
   const q = useQuery(() => api.get<RequirementsResponse>(`/bids/${encodeURIComponent(bidId)}/requirements`), [bidId], {
     pollMs: waiting ? 3000 : undefined,
@@ -93,7 +95,7 @@ export function RequirementsTab({ bidId }: { bidId: string }) {
       <Panel
         title="How these were found"
         aside={
-          <Button size="sm" variant="outline" disabled={extract.busy || waiting} onClick={() => void extract.run()}>
+          <Button size="sm" variant="outline" disabled={extract.busy || waiting || !canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => void extract.run()}>
             {extract.busy ? "Starting…" : waiting ? "Reading…" : "Read the requirements again"}
           </Button>
         }

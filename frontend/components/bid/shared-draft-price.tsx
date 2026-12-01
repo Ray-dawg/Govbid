@@ -12,6 +12,7 @@ import { ago, fmtDateTime, money, words } from "@/lib/format"
 import { hrefFor } from "@/lib/router"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { KbRate, Price, SectionIssue } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 interface Row {
   key: number
@@ -38,6 +39,7 @@ function qtyOk(q: string): boolean {
 export function PricePanel({ bidId, onChanged }: { bidId: string; onChanged: () => void }) {
   const price = useQuery(() => api.get<{ price: Price | null }>(`/bids/${bidId}/price`), [bidId])
   const [editing, setEditing] = useState(false)
+  const { canWork } = useRole()
   const [rows, setRows] = useState<Row[]>([])
   const [outcome, setOutcome] = useState<SetPriceResult | null>(null)
   // only entries the server says are usable (verified, active, unexpired); fetched when the form opens
@@ -81,7 +83,7 @@ export function PricePanel({ bidId, onChanged }: { bidId: string; onChanged: () 
       title="Price"
       aside={
         !editing && (
-          <Button size="sm" variant="outline" onClick={open} disabled={price.loading}>
+          <Button size="sm" variant="outline" onClick={open} disabled={price.loading || !canWork} title={canWork ? undefined : VIEWER_REASON}>
             {p ? "Change the price" : "Set the price"}
           </Button>
         )

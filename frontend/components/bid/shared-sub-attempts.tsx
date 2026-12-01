@@ -22,6 +22,7 @@ import { api } from "@/lib/api"
 import { fmtDateTime, STAGE_LABEL } from "@/lib/format"
 import { useAction, type QueryState } from "@/lib/use-api"
 import type { Stage } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 interface Data {
   stage: Stage | null
@@ -62,6 +63,7 @@ function Receipt({ r }: { r: Record<string, any> }) {
 /** What happened when the bid went (or was rehearsed, or was handed over), and a person's way to settle an uncertain one. */
 export function AttemptsPanel({ bidId, sub, onChanged }: { bidId: string; sub: QueryState<Data>; onChanged: () => void }) {
   const [dialog, setDialog] = useState<null | "confirm" | "cancel">(null)
+  const { canWork } = useRole()
   const [reference, setReference] = useState("")
   const [notes, setNotes] = useState("")
   const [reason, setReason] = useState("")
@@ -135,10 +137,10 @@ export function AttemptsPanel({ bidId, sub, onChanged }: { bidId: string; sub: Q
               {a.receipt && <Receipt r={a.receipt} />}
               {open(a) && (
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => setDialog("confirm")}>
+                  <Button size="sm" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setDialog("confirm")}>
                     {a.status === "unknown" ? "It did arrive: confirm…" : "I submitted it: confirm…"}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => setDialog("cancel")}>
+                  <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setDialog("cancel")}>
                     It was not submitted: cancel…
                   </Button>
                 </div>

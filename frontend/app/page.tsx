@@ -4,8 +4,7 @@ import { Component, useCallback, useEffect, useState, type ErrorInfo, type React
 import { MobileNav, Sidebar } from "@/components/sidebar"
 import { TopBar } from "@/components/top-bar"
 import { CopilotPanel } from "@/components/copilot-panel"
-import { LoginScreen } from "@/components/login"
-import { Loading } from "@/components/kit"
+import { Gate } from "@/components/gate"
 import { Toaster } from "@/components/ui/sonner"
 import { OverviewPage } from "@/components/pages/overview-page"
 import { PipelinePage } from "@/components/pages/pipeline-page"
@@ -16,8 +15,7 @@ import { KnowledgePage } from "@/components/pages/knowledge-page"
 import { NotificationsPage } from "@/components/pages/notifications-page"
 import { ActivityPage } from "@/components/pages/activity-page"
 import { SettingsPage } from "@/components/pages/settings-page"
-import { SessionProvider, useSession } from "@/lib/session"
-import { SystemProvider } from "@/lib/system"
+import { SessionProvider } from "@/lib/session"
 import { useRoute } from "@/lib/router"
 
 type Theme = "dark" | "light"
@@ -130,28 +128,13 @@ function Shell() {
   )
 }
 
-function Gate() {
-  const { status } = useSession()
-  if (status === "checking") {
-    return (
-      <div className="flex h-screen items-center justify-center bg-ink00">
-        <Loading label="Checking your session" />
-      </div>
-    )
-  }
-  if (status === "signed_out") return <LoginScreen />
-  return (
-    <SystemProvider>
-      <Shell />
-    </SystemProvider>
-  )
-}
-
 export default function GovBidApp() {
   return (
     <ErrorBoundary>
       <SessionProvider>
-        <Gate />
+        <Gate>
+          <Shell />
+        </Gate>
       </SessionProvider>
     </ErrorBoundary>
   )

@@ -13,7 +13,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from govbid.api.deps import require_user
+from govbid.api.deps import require_owner, require_user
 from govbid.auth.service import Principal
 from govbid.db import Jsonb, get_db
 from govbid.drafting import readiness
@@ -147,7 +147,9 @@ async def edit_fact(fact_id: str, body: FactEdit, principal: Principal = Depends
 
 
 @router.post("/kb/facts/{fact_id}/verify")
-async def verify_fact(fact_id: str, body: VerifyBody, principal: Principal = Depends(require_user)):
+async def verify_fact(
+    fact_id: str, body: VerifyBody, principal: Principal = Depends(require_owner)
+):
     try:
         return await kb.verify(
             "fact",
@@ -162,7 +164,7 @@ async def verify_fact(fact_id: str, body: VerifyBody, principal: Principal = Dep
 
 @router.post("/kb/facts/{fact_id}/unverify")
 async def unverify_fact(
-    fact_id: str, body: ReasonBody, principal: Principal = Depends(require_user)
+    fact_id: str, body: ReasonBody, principal: Principal = Depends(require_owner)
 ):
     try:
         return await kb.unverify("fact", _id(fact_id), actor=principal.email, reason=body.reason)
@@ -171,7 +173,7 @@ async def unverify_fact(
 
 
 @router.post("/kb/facts/{fact_id}/retire")
-async def retire_fact(fact_id: str, principal: Principal = Depends(require_user)):
+async def retire_fact(fact_id: str, principal: Principal = Depends(require_owner)):
     try:
         return await kb.set_active("fact", _id(fact_id), False, actor=principal.email)
     except NotFound as exc:
@@ -179,7 +181,7 @@ async def retire_fact(fact_id: str, principal: Principal = Depends(require_user)
 
 
 @router.post("/kb/facts/{fact_id}/restore")
-async def restore_fact(fact_id: str, principal: Principal = Depends(require_user)):
+async def restore_fact(fact_id: str, principal: Principal = Depends(require_owner)):
     try:
         return await kb.set_active("fact", _id(fact_id), True, actor=principal.email)
     except NotFound as exc:
@@ -212,7 +214,9 @@ async def edit_rate(rate_id: str, body: RateEdit, principal: Principal = Depends
 
 
 @router.post("/kb/rates/{rate_id}/verify")
-async def verify_rate(rate_id: str, body: VerifyBody, principal: Principal = Depends(require_user)):
+async def verify_rate(
+    rate_id: str, body: VerifyBody, principal: Principal = Depends(require_owner)
+):
     try:
         return await kb.verify(
             "rate",
@@ -227,7 +231,7 @@ async def verify_rate(rate_id: str, body: VerifyBody, principal: Principal = Dep
 
 @router.post("/kb/rates/{rate_id}/unverify")
 async def unverify_rate(
-    rate_id: str, body: ReasonBody, principal: Principal = Depends(require_user)
+    rate_id: str, body: ReasonBody, principal: Principal = Depends(require_owner)
 ):
     try:
         return await kb.unverify("rate", _id(rate_id), actor=principal.email, reason=body.reason)
@@ -236,7 +240,7 @@ async def unverify_rate(
 
 
 @router.post("/kb/rates/{rate_id}/retire")
-async def retire_rate(rate_id: str, principal: Principal = Depends(require_user)):
+async def retire_rate(rate_id: str, principal: Principal = Depends(require_owner)):
     try:
         return await kb.set_active("rate", _id(rate_id), False, actor=principal.email)
     except NotFound as exc:

@@ -25,17 +25,36 @@ export type Label = "DIRECT" | "ARIBA" | "CONNECT_BRU" | "OTHER" | "UNKNOWN"
 export type Verdict = "NO_BID" | "NEEDS_INPUT" | "PROCEED"
 export type Severity = "info" | "attention" | "urgent"
 
+export type Role = "owner" | "approver" | "viewer"
+
 export interface User {
   id: string
   email: string
-  role: string
+  role: Role
 }
 
+export type TenantStatus = "active" | "suspended" | (string & {})
+
+/** The business the signed-in person belongs to. */
+export interface TenantRef {
+  id: string
+  slug: string
+  name: string
+  status: TenantStatus
+}
+
+/** GET /api/auth/me */
+export interface Me extends User {
+  tenant: TenantRef
+}
+
+/** POST /api/auth/login. The session itself is an HttpOnly cookie; the browser gets no access token. */
 export interface LoginResponse {
-  access_token: string
-  token_type: string
+  token_type: "cookie"
   expires_at: string
+  csrf_token: string
   user: User
+  tenant: TenantRef
 }
 
 /** A row of GET /api/bids (the bare tender plus its stage). */
@@ -269,7 +288,12 @@ export interface Escalation {
 }
 
 export interface Controls {
+  /** EFFECTIVE: true if the business's own switch, the platform's switch, or a suspension says so */
   kill_switch: boolean
+  /** this business's own switch (the only one it can change) */
+  tenant_kill_switch: boolean
+  platform_kill_switch: boolean
+  tenant_suspended: boolean
   dry_run: boolean
   unattended_value_cap: number
   autonomous_channels: string[]

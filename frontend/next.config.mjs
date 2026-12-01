@@ -7,7 +7,8 @@ const API_BASE_URL = (process.env.API_BASE_URL || 'http://127.0.0.1:8000').repla
 
 const isDev = process.env.NODE_ENV !== 'production'
 
-// The session token is kept in sessionStorage, so script injection is the threat that matters: the policy
+// The session is an HttpOnly cookie (script cannot read it) and changes carry a CSRF header, so script injection
+// is still the threat that matters: the policy
 // below lets the page load only its own scripts and talk only to its own origin. ('unsafe-inline' is what
 // Next's own bootstrap scripts need; a nonce-based policy is a Phase 10 item. Development adds what hot
 // reloading needs and nothing else.)

@@ -243,6 +243,51 @@ async def put_controls(body: PlatformControlsBody, staff: StaffPrincipal = Depen
     return await get_controls(staff)
 
 
+# ------------------------------------------------------------------------------ WhatsApp numbers
+
+
+@protected.get("/whatsapp-numbers")
+async def whatsapp_numbers(_: StaffPrincipal = Depends(require_staff)):
+    """Every number a business has asked for, and whether it is verified (it routes nothing until it is)."""
+    rows = await get_db().fetch_all(
+        "SELECT w.number, w.tenant_id, t.name AS tenant_name, w.requested_by, w.requested_at, "
+        "w.verified_at, w.verified_by FROM whatsapp_numbers w JOIN tenants t ON t.id = w.tenant_id "
+        "ORDER BY w.requested_at DESC"
+    )
+    return {"numbers": rows}
+
+
+@protected.post("/whatsapp-numbers/{number}/verify")
+async def verify_whatsapp_number(number: str, staff: StaffPrincipal = Depends(require_staff)):
+    """Say that this number really belongs to the business that asked for it (checked outside the system)."""
+    row = await get_db().fetch_one(
+        "UPDATE whatsapp_numbers SET verified_at = now(), verified_by = %s "
+        "WHERE number = %s AND verified_at IS NULL RETURNING number, tenant_id, verified_at",
+        (staff.actor, number),
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="No unverified request for that number")
+    await audit.record(
+        "tenant", staff.actor, subject="whatsapp_number_verified", about_tenant=row["tenant_id"],
+        detail={"number": number},
+    )  # fmt: skip
+    return {"number": row}
+
+
+@protected.delete("/whatsapp-numbers/{number}")
+async def release_whatsapp_number(number: str, staff: StaffPrincipal = Depends(require_staff)):
+    row = await get_db().fetch_one(
+        "DELETE FROM whatsapp_numbers WHERE number = %s RETURNING tenant_id", (number,)
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such number")
+    await audit.record(
+        "tenant", staff.actor, subject="whatsapp_number_released", about_tenant=row["tenant_id"],
+        detail={"number": number},
+    )  # fmt: skip
+    return {"released": True}
+
+
 # ------------------------------------------------------------------------------ audit
 
 

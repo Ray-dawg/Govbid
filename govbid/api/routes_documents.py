@@ -37,7 +37,9 @@ make_fetcher = DocumentFetcher
 
 _DOC_LIST = (
     "id, parent_id, origin, source_url, name, status, reason, detected_type, size_bytes, sha256, "
-    "page_count, text_chars, parse_method, ocr_pages, language, resolved_by, attempts, fetched_at, "
+    "page_count, text_chars, parse_method, ocr_pages, language, "
+    "(SELECT x.id FROM tender_documents x WHERE x.replaces = tender_documents.id "
+    "ORDER BY x.created_at LIMIT 1) AS resolved_by, attempts, fetched_at, "
     "parsed_at, (storage_key IS NOT NULL) AS stored"
 )
 
@@ -95,6 +97,13 @@ async def start_preparation(
     if running:
         raise HTTPException(status_code=409, detail="This tender is already being prepared.")
     force = bool(body and body.force)
+    if force and await get_db().fetch_val(
+        "SELECT tenant_id IS NULL FROM rfps WHERE id = %s", (rid,)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="A shared tender is read by the platform; a business cannot force it to be read again.",
+        )
     await audit.record(
         "document",
         principal.email,

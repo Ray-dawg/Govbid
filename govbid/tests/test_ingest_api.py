@@ -12,12 +12,13 @@ import httpx
 import pytest
 
 from govbid.db import Database
+from govbid.db.scope import platform_scope
 from govbid.ingestion import fetch as fetch_mod
 from govbid.orchestrator import driver, scheduler
 from govbid.orchestrator.engine import BidOrchestrator, Outcome
 from govbid.safety import audit, controls
 
-from .conftest import make_bid, make_eligible
+from .conftest import make_bid, make_eligible, shared_execute
 from .feeds import OPEN_URL, FeedHost, edited, load
 from .test_ingest_sync import HEADER, NOW, SNAPSHOT, host_for, ingest
 
@@ -41,7 +42,7 @@ async def wait_for_run(
 
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> FeedHost:
-    import govbid.api.routes_ingestion as routes
+    import govbid.api.routes_platform as routes
 
     h = host_for()
     monkeypatch.setattr(routes, "make_fetcher", lambda: h.fetcher())
@@ -55,7 +56,7 @@ async def test_every_ingestion_route_needs_a_session(anon_client: httpx.AsyncCli
     for method, path in [
         ("GET", "/api/ingestion/runs"),
         ("GET", "/api/ingestion/runs/00000000-0000-0000-0000-000000000000"),
-        ("POST", "/api/ingestion/runs"),
+        ("POST", "/api/platform/ingestion/runs"),
         ("GET", "/api/tenders"),
         ("GET", "/api/tenders/00000000-0000-0000-0000-000000000000/history"),
     ]:
@@ -64,13 +65,13 @@ async def test_every_ingestion_route_needs_a_session(anon_client: httpx.AsyncCli
 
 
 async def test_a_manual_run_is_started_in_the_background_audited_and_listed(
-    client: httpx.AsyncClient, db: Database, host: FeedHost
+    client: httpx.AsyncClient, db: Database, host: FeedHost, platform_client: httpx.AsyncClient
 ):
-    r = await client.post("/api/ingestion/runs", json={"feed": "open"})
+    r = await platform_client.post("/api/platform/ingestion/runs", json={"feed": "open"})
     assert r.status_code == 202 and r.json() == {"started": True, "feed": "open"}
     run = await wait_for_run(db)
     assert run["status"] == "succeeded" and run["trigger"] == "manual"
-    assert run["requested_by"] == "operator@example.test"
+    assert run["requested_by"] == "staff:staff@platform.example.test"  # platform staff started it
 
     listing = (await client.get("/api/ingestion/runs")).json()
     assert listing["count"] >= 1 and listing["runs"][0]["id"] == str(run["id"])
@@ -78,32 +79,41 @@ async def test_a_manual_run_is_started_in_the_background_audited_and_listed(
     detail = (await client.get(f"/api/ingestion/runs/{run['id']}")).json()
     assert detail["run"]["counts"]["new"] == len(SNAPSHOT) and detail["rejects"] == []
 
-    requested = [
-        e
-        for e in await audit.list_events(event_type="ingestion", db=db)
-        if e["detail"].get("requested")
-    ]
-    assert requested and requested[0]["actor"] == "operator@example.test"
+    # the request is on the PLATFORM's audit trail, naming the staff member; a business's trail has none of it
+    with platform_scope():
+        platform_events = await db.fetch_all(
+            "SELECT actor, detail FROM platform_audit_log WHERE event_type = 'ingestion' ORDER BY seq"
+        )
+    assert any(
+        e["detail"].get("requested") and e["actor"] == "staff:staff@platform.example.test"
+        for e in platform_events
+    )
+    assert not [e for e in await audit.list_events(event_type="ingestion", db=db)]
 
 
 async def test_a_second_manual_run_while_one_is_running_is_refused(
-    client: httpx.AsyncClient, db: Database, host: FeedHost
+    client: httpx.AsyncClient, db: Database, host: FeedHost, platform_client: httpx.AsyncClient
 ):
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO feed_runs (feed, url, trigger, requested_by) VALUES ('open', %s, 'cli', 'x')",
         (OPEN_URL,),
     )
-    r = await client.post("/api/ingestion/runs", json={"feed": "open"})
+    r = await platform_client.post("/api/platform/ingestion/runs", json={"feed": "open"})
     assert r.status_code == 409 and host.requests == []
 
 
-async def test_only_the_two_open_data_feeds_can_be_requested(client: httpx.AsyncClient):
+async def test_only_the_two_open_data_feeds_can_be_requested(
+    client: httpx.AsyncClient, platform_client: httpx.AsyncClient
+):
     for body in (
         {"feed": "status_2026_2027"},
         {"feed": "https://evil.example/x.csv"},
         {"url": "x"},
     ):
-        assert (await client.post("/api/ingestion/runs", json=body)).status_code == 422
+        assert (
+            await platform_client.post("/api/platform/ingestion/runs", json=body)
+        ).status_code == 422
 
 
 async def test_run_listing_validates_its_filters_and_unknown_runs_are_404(
@@ -118,14 +128,17 @@ async def test_run_listing_validates_its_filters_and_unknown_runs_are_404(
 
 
 async def test_a_refused_file_shows_up_as_a_failed_run_with_its_reason(
-    client: httpx.AsyncClient, db: Database, monkeypatch: pytest.MonkeyPatch
+    client: httpx.AsyncClient,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_client: httpx.AsyncClient,
 ):
-    import govbid.api.routes_ingestion as routes
+    import govbid.api.routes_platform as routes
 
     bad = FeedHost()
     bad.serve_bytes(OPEN_URL, b"<html>maintenance</html>")
     monkeypatch.setattr(routes, "make_fetcher", lambda: bad.fetcher())
-    assert (await client.post("/api/ingestion/runs", json={})).status_code == 202
+    assert (await platform_client.post("/api/platform/ingestion/runs", json={})).status_code == 202
     run = await wait_for_run(db)
     assert run["status"] == "failed" and "required columns" in run["error"]
     assert (await client.get("/api/tenders")).json()["count"] == 0
@@ -225,29 +238,39 @@ def test_the_tender_job_is_scheduled_only_when_ingestion_is_enabled(
     scheduler._scheduler = None
 
 
-async def test_the_scheduled_job_runs_the_feed_but_not_while_the_kill_switch_is_on(
+async def test_the_scheduled_job_runs_the_feed_but_not_while_the_platform_kill_switch_is_on(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ):
+    """Reading the shared feed is the PLATFORM's work, so the platform's switch stops it. A business's own
+    switch halts that business's work, not everyone's tender data."""
     h = host_for()
     monkeypatch.setattr(fetch_mod, "PoliteFetcher", lambda: h.fetcher())
-    await controls.update_controls({"kill_switch": True}, updated_by="test", db=db)
+
+    async def platform_switch(on: bool) -> None:
+        with platform_scope():
+            await db.execute("UPDATE platform_controls SET kill_switch = %s", (on,))
+
+    await controls.update_controls(
+        {"kill_switch": True}, updated_by="test", db=db
+    )  # a business's own
+    await platform_switch(True)
     await scheduler.ingest_open_tenders()
     assert h.requests == [] and await db.fetch_val("SELECT count(*) FROM rfps") == 0
 
-    await controls.update_controls({"kill_switch": False}, updated_by="test", db=db)
+    await platform_switch(False)
     await scheduler.ingest_open_tenders()
-    assert await db.fetch_val("SELECT count(*) FROM rfps") == len(SNAPSHOT)
+    assert await db.fetch_val("SELECT count(*) FROM rfps WHERE tenant_id IS NULL") == len(SNAPSHOT)
     run = await db.fetch_one("SELECT trigger, requested_by FROM feed_runs WHERE feed = 'open'")
     assert run["trigger"] == "schedule" and run["requested_by"] == "system:ingestion"
 
 
 async def test_an_operator_can_still_read_the_feed_manually_while_the_kill_switch_is_on(
-    client: httpx.AsyncClient, db: Database, host: FeedHost
+    client: httpx.AsyncClient, db: Database, host: FeedHost, platform_client: httpx.AsyncClient
 ):
     """The kill switch stops autonomous action. Reading public notices at the operator's request
     is neither autonomous nor spending, and cancellations matter most while things are paused."""
     await controls.update_controls({"kill_switch": True}, updated_by="test", db=db)
-    assert (await client.post("/api/ingestion/runs", json={})).status_code == 202
+    assert (await platform_client.post("/api/platform/ingestion/runs", json={})).status_code == 202
     assert (await wait_for_run(db))["status"] == "succeeded"
 
 

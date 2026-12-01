@@ -113,12 +113,23 @@ async def test_kill_switch_halts_scheduled_jobs_that_reach_outside(db: Database,
         called.append("scraped")
         return {}
 
+    from govbid.db.scope import platform_scope
+
+    async def platform_switch(on: bool) -> None:
+        with (
+            platform_scope()
+        ):  # scraping public award pages is the PLATFORM's work: its switch stops it
+            await db.execute("UPDATE platform_controls SET kill_switch = %s", (on,))
+
     monkeypatch.setattr("govbid.services.scraper_service.ingest_awards", boom)
-    await set_controls(db, kill_switch=True)
+    await set_controls(
+        db, kill_switch=True
+    )  # a business's own switch does not stop the platform...
+    await platform_switch(True)
     await scheduler.ingest_awards_recent()
     await scheduler.refresh_award_data()
     assert called == []
-    await set_controls(db, kill_switch=False)
+    await platform_switch(False)  # ...and with the platform's off, the job runs
     await scheduler.ingest_awards_recent()
     assert called == ["scraped"]
 

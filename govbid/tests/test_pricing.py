@@ -24,16 +24,19 @@ PRICES = [100.0, 120.0, 150.0, 180.0, 200.0]  # p25=120, median=150, p75=180
 
 @pytest.fixture
 async def benchmarks(db: Database) -> None:
-    award_id = await db.fetch_val(
-        "INSERT INTO awards (title, naics_code, dedupe_key) VALUES ('seed', '541512', 'k') RETURNING id"
-    )
-    for price in PRICES:
-        await db.execute(
-            "INSERT INTO award_line_items (award_id, labour_category, unit_price, quantity) "
-            "VALUES (%s, 'Senior Developer', %s, 1)",
-            (award_id, price),
+    from govbid.db.scope import platform_scope
+
+    with platform_scope():  # award data is public and shared: written by platform work only
+        award_id = await db.fetch_val(
+            "INSERT INTO awards (title, naics_code, dedupe_key) VALUES ('seed', '541512', 'k') RETURNING id"
         )
-    await db.execute("SELECT refresh_price_benchmarks()")
+        for price in PRICES:
+            await db.execute(
+                "INSERT INTO award_line_items (award_id, labour_category, unit_price, quantity) "
+                "VALUES (%s, 'Senior Developer', %s, 1)",
+                (award_id, price),
+            )
+        await db.execute("SELECT refresh_price_benchmarks()")
 
 
 async def test_benchmark_view_percentiles(db: Database, benchmarks):
@@ -55,7 +58,7 @@ async def test_benchmarks_filter_by_labour_category_and_report_absence(db: Datab
     assert (await compute_benchmarks("999999"))["benchmarks"] == []
 
 
-async def test_calculate_benchmarks_job_refreshes_the_view(db: Database):
+async def test_calculate_benchmarks_job_refreshes_the_view(db: Database, as_platform):
     assert await calculate_benchmarks(db) == {"groups_calculated": 0, "total_line_items": 0}
     award_id = await db.fetch_val(
         "INSERT INTO awards (title, naics_code, dedupe_key) VALUES ('s', '541511', 'k2') RETURNING id"

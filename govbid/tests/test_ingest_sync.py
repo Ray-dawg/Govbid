@@ -18,12 +18,13 @@ import psycopg
 import pytest
 
 from govbid.db import Database
+from govbid.db.scope import platform_scope
 from govbid.ingestion.runner import run_ingestion
 from govbid.ingestion.sync import RunSummary, run_feed
 from govbid.repo import escalations
 from govbid.safety import audit
 
-from .conftest import force_stage, make_eligible
+from .conftest import force_stage, make_eligible, shared_execute
 from .feeds import (
     NEW_URL,
     OPEN_URL,
@@ -156,7 +157,12 @@ async def test_first_ingest_stores_every_notice_with_its_history_and_a_bid_where
 
     run = await db.fetch_one("SELECT * FROM feed_runs WHERE id = %s", (summary.run_id,))
     assert run["status"] == "succeeded" and run["http"]["sha256"] and run["finished_at"]
-    [event] = await audit.list_events(event_type="ingestion", limit=1, db=db)
+    with platform_scope():  # reading the feed is platform work: it is on the PLATFORM's trail
+        [event] = await db.fetch_all(
+            "SELECT subject, detail FROM platform_audit_log WHERE event_type = 'ingestion' "
+            "ORDER BY seq DESC LIMIT 1"
+        )
+        assert await db.fetch_all("SELECT * FROM platform_audit_verify()") == []
     assert event["subject"] == summary.run_id and event["detail"]["outcome"] == "succeeded"
     assert await audit.verify_chain(db=db) == []
 
@@ -631,7 +637,8 @@ async def test_a_failure_while_applying_rolls_the_whole_feed_back(db: Database, 
 async def test_two_runs_of_a_feed_cannot_overlap_and_an_abandoned_one_does_not_block(
     db: Database,
 ):
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO feed_runs (feed, url, trigger, requested_by) VALUES ('open', %s, 'cli', 'other')",
         (OPEN_URL,),
     )
@@ -639,7 +646,7 @@ async def test_two_runs_of_a_feed_cannot_overlap_and_an_abandoned_one_does_not_b
     [skipped] = await ingest(db, host, reconcile=False)
     assert skipped.status == "skipped" and host.requests == []  # it did not even fetch
 
-    await db.execute("UPDATE feed_runs SET started_at = now() - interval '2 hours'")
+    await shared_execute(db, "UPDATE feed_runs SET started_at = now() - interval '2 hours'")
     [ok] = await ingest(db, host, reconcile=False)
     assert ok.status == "succeeded"
     old = await db.fetch_one("SELECT status, error FROM feed_runs WHERE requested_by = 'other'")
@@ -648,12 +655,13 @@ async def test_two_runs_of_a_feed_cannot_overlap_and_an_abandoned_one_does_not_b
 
 async def test_history_is_append_only_but_goes_with_the_tender_when_it_is_deleted(db: Database):
     await ingest(db, host_for(), reconcile=False)
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):
-        await db.execute("UPDATE tender_versions SET amendment_number = 'x'")
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):
-        await db.execute("UPDATE tender_events SET kind = 'closed'")
+    with platform_scope():  # even platform work cannot rewrite history
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            await db.execute("UPDATE tender_versions SET amendment_number = 'x'")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            await db.execute("UPDATE tender_events SET kind = 'closed'")
     rfp = await tender(db, ref(SNAPSHOT[0]))
-    await db.execute("DELETE FROM rfps WHERE id = %s", (rfp["id"],))
+    await shared_execute(db, "DELETE FROM rfps WHERE id = %s", (rfp["id"],))
     assert (
         await db.fetch_val("SELECT count(*) FROM tender_versions WHERE rfp_id = %s", (rfp["id"],))
         == 0

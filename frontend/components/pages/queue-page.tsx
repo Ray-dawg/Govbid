@@ -12,6 +12,7 @@ import { bidHref } from "@/lib/router"
 import { useSystem } from "@/lib/system"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { Approval, Escalation } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 // Everything that is waiting on a person, in one place: decisions (each bound to the exact version being
 // decided) and items the system will not continue on its own.
@@ -105,6 +106,7 @@ const SERIOUS = new Set(["submission_failed", "submission_uncertain", "submissio
 export function EscalationCard({ item, onDone }: { item: Escalation; onDone: () => void }) {
   const [open, setOpen] = useState(false)
   const [resolution, setResolution] = useState("")
+  const { canWork } = useRole()
   const resolve = useAction(async () => {
     await api.post(`/escalations/${item.id}/resolve`, { resolution: resolution.trim() })
     toast.success("Marked as dealt with. If this bid is opted in to automatic running, work on it may resume.")
@@ -149,7 +151,7 @@ export function EscalationCard({ item, onDone }: { item: Escalation; onDone: () 
           <Button size="sm" variant="outline" asChild>
             <a href={bidHref(item.rfp_id)}>Open the bid</a>
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setOpen(true)}>
             Deal with it…
           </Button>
         </div>

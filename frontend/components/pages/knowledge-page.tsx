@@ -15,6 +15,7 @@ import { fmtDate, fmtDateTime, money, words } from "@/lib/format"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { KbFact, KbRate } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { OWNER_REASON, useRole, VIEWER_REASON } from "@/lib/session"
 
 // Company facts: the only things a draft may state about the company. The knowledge base starts empty on
 // purpose and only a person can fill it. A record is usable by a draft only when it is active, verified by a
@@ -229,6 +230,7 @@ function RowActions({
   const [expires, setExpires] = useState("")
   const [reason, setReason] = useState("")
   const base = `/kb/${subject}s/${rec.id}`
+  const { canWork, isOwner } = useRole()
   const act = useAction(async (suffix: string, body?: unknown) => api.post<KbFact>(`${base}/${suffix}`, body))
 
   const open = (m: typeof mode) => {
@@ -247,19 +249,19 @@ function RowActions({
 
   return (
     <div className="flex flex-wrap justify-end gap-1">
-      <Button size="sm" variant="outline" onClick={() => open("edit")} aria-label={`Edit ${describe}`}>
+      <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => open("edit")} aria-label={`Edit ${describe}`}>
         Edit
       </Button>
       {rec.verified ? (
-        <Button size="sm" variant="outline" onClick={() => open("unverify")} aria-label={`Withdraw verification of ${describe}`}>
+        <Button size="sm" variant="outline" disabled={!isOwner} title={isOwner ? undefined : OWNER_REASON} onClick={() => open("unverify")} aria-label={`Withdraw verification of ${describe}`}>
           Unverify
         </Button>
       ) : (
-        <Button size="sm" onClick={() => open("verify")} aria-label={`Verify ${describe}`}>
+        <Button size="sm" disabled={!isOwner} title={isOwner ? undefined : OWNER_REASON} onClick={() => open("verify")} aria-label={`Verify ${describe}`}>
           Verify
         </Button>
       )}
-      <Button size="sm" variant="ghost" onClick={() => open("retire")} aria-label={`Retire ${describe}`}>
+      <Button size="sm" variant="ghost" disabled={!isOwner} title={isOwner ? undefined : OWNER_REASON} onClick={() => open("retire")} aria-label={`Retire ${describe}`}>
         Retire
       </Button>
 
@@ -610,6 +612,7 @@ function FactsSection({ q }: { q: ReturnType<typeof useQuery<Loaded<KbFact>>> })
   const [adding, setAdding] = useState<null | { preset?: (typeof PRESETS)[number] }>(null)
   const [retired, setRetired] = useState<KbFact[]>([])
   const restore = useAction(async (id: string) => api.post<KbFact>(`/kb/facts/${id}/restore`))
+  const { canWork, isOwner } = useRole()
 
   if (q.loading) return <Loading label="Loading company facts" />
   if (q.error && !q.data) return <ErrorNote error={q.error} onRetry={() => void q.reload()} />
@@ -635,11 +638,11 @@ function FactsSection({ q }: { q: ReturnType<typeof useQuery<Loaded<KbFact>>> })
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {PRESETS.map((p) => (
-            <Button key={p.id} size="sm" variant="outline" onClick={() => setAdding({ preset: p })}>
+            <Button key={p.id} size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setAdding({ preset: p })}>
               Add: {p.label}
             </Button>
           ))}
-          <Button size="sm" onClick={() => setAdding({})}>
+          <Button size="sm" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setAdding({})}>
             Add a fact
           </Button>
         </div>
@@ -729,7 +732,8 @@ function FactsSection({ q }: { q: ReturnType<typeof useQuery<Loaded<KbFact>>> })
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={restore.busy}
+                  disabled={restore.busy || !isOwner}
+                  title={isOwner ? undefined : OWNER_REASON}
                   onClick={() =>
                     void (async () => {
                       const ok = await restore.run(r.id)
@@ -845,6 +849,7 @@ function RateDialog({ existing, onClose, onSaved }: { existing?: KbRate; onClose
 
 function RatesSection({ q }: { q: ReturnType<typeof useQuery<Loaded<KbRate>>> }) {
   const [adding, setAdding] = useState(false)
+  const { canWork } = useRole()
   if (q.loading) return <Loading label="Loading rates" />
   if (q.error && !q.data) return <ErrorNote error={q.error} onRetry={() => void q.reload()} />
   const data = q.data!
@@ -856,7 +861,7 @@ function RatesSection({ q }: { q: ReturnType<typeof useQuery<Loaded<KbRate>>> })
       </Note>
       {q.error && <ErrorNote error={q.error} onRetry={() => void q.reload()} />}
       <div className="flex justify-end">
-        <Button size="sm" onClick={() => setAdding(true)}>
+        <Button size="sm" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setAdding(true)}>
           Add a rate
         </Button>
       </div>

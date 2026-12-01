@@ -44,6 +44,10 @@ async def test_proposal_contains_final_and_review_sections_but_never_drafts(db: 
     await _section(db, bid["id"], "2.0", "Management", "Org chart.", "review")
     await _section(db, bid["id"], "3.0", "Unfinished", "HALF-WRITTEN DRAFT TEXT", "draft")
 
+    await db.execute(
+        "INSERT INTO company_profile (company_name, legal_name) VALUES (%s, %s)",
+        ("Ray's G-contracting Service Corp", "Ray's G-contracting Service Corp"),
+    )
     out = await assemble_proposal(str(bid["id"]))
     text = _docx_text(out["document_bytes"])
     assert out["sections_included"] == 2 and out["filename"].endswith("EN578-1.docx")

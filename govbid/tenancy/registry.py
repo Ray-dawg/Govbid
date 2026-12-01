@@ -41,7 +41,7 @@ SHARED = frozenset(
 PLATFORM = frozenset(
     {
         "tenants", "platform_users", "platform_sessions", "platform_audit_log",
-        "platform_controls", "tender_bid_registry",
+        "platform_controls", "tender_bid_registry", "whatsapp_numbers",
     }
 )  # fmt: skip
 SYSTEM = frozenset({"schema_migrations"})

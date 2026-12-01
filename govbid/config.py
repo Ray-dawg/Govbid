@@ -18,7 +18,7 @@ import logging
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     # address and credentials (stored encrypted, never returned by the API; see ``tenant_channels``).
     # Only the timeout is a platform setting.
     SMTP_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    # A business's mail server must resolve only to PUBLIC addresses, on a mail submission port (25, 465, 587,
+    # 2525), checked again when connecting. Setting this true removes the check: local development and tests
+    # only (a mail server on this machine is not a public address). Refused when APP_ENV is production.
+    SMTP_ALLOW_PRIVATE_HOSTS: bool = False
 
     # --- Deadlines, notifications and tracking (Phase 8) -----------------------------
     # Every notification is always kept in the tenant's in-app inbox. It is ALSO sent by email and/or
@@ -236,6 +240,14 @@ class Settings(BaseSettings):
     WHATSAPP_APP_SECRET: str = ""
     # Numbers allowed to talk to the system are registered per tenant (its own ``whatsapp`` channel);
     # one number belongs to at most one tenant, and a message from any other number is ignored.
+
+    @model_validator(mode="after")
+    def _production_keeps_its_guards(self) -> Settings:
+        if self.APP_ENV == "production":
+            for name in ("SMTP_ALLOW_PRIVATE_HOSTS", "DB_ALLOW_PRIVILEGED_ROLE"):
+                if getattr(self, name):
+                    raise ValueError(f"{name} must not be set in production")
+        return self
 
     @field_validator("BUDGET_TIMEZONE")
     @classmethod

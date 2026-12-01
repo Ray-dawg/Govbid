@@ -18,11 +18,11 @@ import pytest
 from govbid.api import routes_documents as routes
 from govbid.config import get_settings
 from govbid.db import Database
+from govbid.db.scope import platform_scope
 from govbid.orchestrator import driver, scheduler
 from govbid.repo import bids, escalations
-from govbid.safety import controls
 
-from .conftest import make_bid
+from .conftest import make_bid, shared_execute
 from .test_prepare import (
     NPP,
     current,
@@ -185,7 +185,8 @@ async def test_preparing_runs_in_the_background_and_reports(
     shown = (await client.get(f"/api/bids/{rfp['id']}/preparation")).json()["preparation"]
     assert shown["status"] == "done" and shown["classification_id"]
 
-    await db.execute(
+    await shared_execute(
+        db,
         "UPDATE tender_preparations SET status = 'running', updated_at = now() WHERE rfp_id = %s",
         (rfp["id"],),
     )
@@ -304,11 +305,15 @@ async def test_the_prepare_job_prepares_due_tenders_and_stops_for_the_kill_switc
     host = host_with(NPP)
     monkeypatch.setattr("govbid.documents.fetch.DocumentFetcher", lambda: host.document_fetcher())
 
-    await controls.update_controls({"kill_switch": True}, updated_by="test", db=db)
+    async def platform_switch(on: bool) -> None:
+        with platform_scope():  # reading shared tenders is the PLATFORM's work: its switch stops it
+            await db.execute("UPDATE platform_controls SET kill_switch = %s", (on,))
+
+    await platform_switch(True)
     await scheduler.prepare_tenders()
     assert host.requests == [] and await db.fetch_val("SELECT count(*) FROM classifications") == 0
 
-    await controls.update_controls({"kill_switch": False}, updated_by="test", db=db)
+    await platform_switch(False)
     await scheduler.prepare_tenders()
     assert (await current(db, rfp["id"]))["label"] == "DIRECT"
 
@@ -331,7 +336,13 @@ async def test_the_command_line_reports_and_prepares_without_touching_the_networ
         return await asyncio.to_thread(run_sync, *args)
 
     code, out = await run("prepare", "--bid", str(rfp["id"]))
-    assert code == 0 and "UNKNOWN" in out and "queue=classification_unknown" in out, out
+    # the command line is platform work: it reads the tender; no business's queue is its to fill
+    assert code == 0 and "UNKNOWN" in out and "queue=-" in out, out
+    from govbid.documents.prepare import settle_pending
+
+    assert await settle_pending(db=db) == 1  # each business then settles its own queue
+    items = await db.fetch_all("SELECT kind FROM escalations WHERE rfp_id = %s", (rfp["id"],))
+    assert [i["kind"] for i in items] == ["classification_unknown"]
     code, out = await run("status")
     assert code == 0 and "UNKNOWN" in out and "due:" in out, out
 
@@ -368,7 +379,9 @@ async def test_the_driver_re_checks_eligibility_every_time_even_with_autodrive_a
     )
 
     # the tender changes behind the system's back (no halt, autodrive still on): nothing may be queued
-    await db.execute("UPDATE rfps SET content_hash = 'a-newer-version' WHERE id = %s", (rfp["id"],))
+    await shared_execute(
+        db, "UPDATE rfps SET content_hash = 'a-newer-version' WHERE id = %s", (rfp["id"],)
+    )
     assert (await bids.get_stage_state(rfp["id"], db=db))["autodrive"] is True
     assert await driver.continue_driving(rfp["id"], db=db) is None
     assert await driver.sweep(db=db) == []

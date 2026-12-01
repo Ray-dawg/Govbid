@@ -8,13 +8,14 @@ import { SubmissionTab } from "@/components/bid/submission-tab"
 import { SummaryTab } from "@/components/bid/summary-tab"
 import { TrackingTab } from "@/components/bid/tracking-tab"
 import { ClosingPill } from "@/components/opportunity-bits"
-import { EmptyState, ErrorNote, Loading, Panel, Pill } from "@/components/kit"
+import { EmptyState, ErrorNote, Loading, Note, Panel, Pill } from "@/components/kit"
 import { api } from "@/lib/api"
 import { money, STAGE_LABEL } from "@/lib/format"
 import { bidHref, hrefFor } from "@/lib/router"
 import { useQuery } from "@/lib/use-api"
 import { cn } from "@/lib/utils"
 import { STAGES, type Bid, type Requirement, type Section } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 interface BidDetail {
   bid: Bid
@@ -57,6 +58,7 @@ export function BidPage({ bidId, tab }: { bidId?: string; tab?: string }) {
 function LoadedBid({ bidId, tab }: { bidId: string; tab?: string }) {
   const q = useQuery(() => api.get<BidDetail>(`/bids/${encodeURIComponent(bidId)}`), [bidId], { pollMs: 20_000 })
   useOnBidChanged(bidId, () => void q.reload())
+  const { isViewer } = useRole()
 
   if (q.loading) return <Loading label="Loading the bid" />
   if (q.error && !q.data) {
@@ -105,6 +107,7 @@ function LoadedBid({ bidId, tab }: { bidId: string; tab?: string }) {
         <StageStrip stage={bid.stage} />
       </header>
 
+      {isViewer && <Note>{VIEWER_REASON} Buttons that change this bid are switched off for you.</Note>}
       {q.error && <ErrorNote error={q.error} onRetry={() => void q.reload()} />}
 
       <nav aria-label="Bid sections" className="border-b border-ink15">

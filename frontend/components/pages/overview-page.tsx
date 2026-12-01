@@ -1,11 +1,13 @@
 "use client"
 
 import { ClosingPill } from "@/components/opportunity-bits"
+import { OnboardingCard } from "@/components/onboarding-card"
 import { EmptyState, ErrorNote, Loading, Note, PageHeader, Panel, Pill } from "@/components/kit"
 import { api } from "@/lib/api"
 import { ago, CHECKPOINT_TEXT, money, severityTone, STAGE_LABEL, words } from "@/lib/format"
 import { bidHref, hrefFor } from "@/lib/router"
 import { useSystem } from "@/lib/system"
+import { haltReason } from "@/lib/tenant-types"
 import { useQuery } from "@/lib/use-api"
 import { STAGES, type Analytics, type Deadline, type Notification } from "@/lib/types"
 
@@ -31,7 +33,19 @@ export function OverviewPage() {
     <div className="mx-auto max-w-6xl space-y-4">
       <PageHeader title="Overview" subtitle="What needs you, what is closing, and what the system is allowed to do right now." />
 
-      {c?.kill_switch && <Note tone="warn"><strong>The kill switch is on.</strong> Nothing runs and nothing is sent until it is switched off in Controls.</Note>}
+      <OnboardingCard />
+
+      {c && haltReason(c) && (
+        <Note tone="warn">
+          <strong>{haltReason(c)}</strong>
+          {(c.platform_kill_switch || c.tenant_suspended) && (
+            <span className="mt-1 block">
+              This is not your own kill switch ({c.tenant_kill_switch ? "which is also on" : "which is off"}). Only the platform operator can lift it.
+            </span>
+          )}
+          {!c.platform_kill_switch && !c.tenant_suspended && c.tenant_kill_switch && <span className="mt-1 block">Switch it off in Settings when you are ready.</span>}
+        </Note>
+      )}
       {c && !c.kill_switch && c.dry_run && (
         <Note tone="accent">
           <strong>Dry-run is on.</strong> The system prepares everything but nothing leaves it: bids and alerts are rehearsed and kept as evidence.

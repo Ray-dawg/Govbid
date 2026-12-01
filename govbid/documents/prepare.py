@@ -94,6 +94,10 @@ async def prepare_tender(
     caller = current_scope().tenant_id
     rfp = await load_rfp(db, rid)  # whatever the caller can see: a shared tender or its own
     owner = rfp["tenant_id"]
+    if owner is None and caller is not None and force:
+        # A business may ask for a shared tender to be read for the first time; it may not make the
+        # platform go back out and read it again. That is the platform's decision.
+        raise PermissionError("a business cannot force the platform to re-read a shared tender")
     reading = platform_scope(actor=requested_by) if owner is None else tenant_scope(owner)
     with reading:
         result = await _prepare_shared(
@@ -104,19 +108,63 @@ async def prepare_tender(
             llm=llm,
             force=force,
             requested_by=requested_by,
+            on_behalf_of=caller if owner is None else None,
         )
     if caller is not None and result.status == "done":
         with tenant_scope(caller, actor=requested_by):
-            result.queue_kind = await settle(db, rid, requested_by=requested_by)
+            result.queue_kind = await settle(db, rid, requested_by=requested_by, llm=llm)
+            mine = await db.fetch_one(
+                "SELECT id, label, autonomous_eligible FROM current_classifications WHERE rfp_id = %s",
+                (rid,),
+            )
+            if mine is not None:  # what the tender says TO THIS BUSINESS (its own uploads included)
+                result.label = mine["label"]
+                result.eligible = bool(mine["autonomous_eligible"])
+                result.classification_id = str(mine["id"])
+    elif caller is not None and result.status == "failed":
+        with tenant_scope(caller, actor=requested_by):
+            await _escalate_exhausted(db, rid, result.note)
     return result
 
 
-async def settle(db: Database, rfp_id: Any, *, requested_by: str = ACTOR) -> str | None:
+async def _escalate_exhausted(db: Database, rid: Any, why: str) -> None:
+    """A tender that could not be prepared, however often it was tried, is a person's to look at: the
+    business with a bid on it gets its own item in its own queue."""
+    attempts = await db.fetch_val(
+        "SELECT attempts FROM tender_preparations WHERE rfp_id = %s", (rid,)
+    )
+    if attempts is None or attempts < MAX_ATTEMPTS:
+        return
+    async with db.transaction() as conn:
+        await esc.raise_escalation(
+            conn,
+            rfp_id=rid,
+            kind=esc.PREPARATION_FAILED,
+            reason=f"Preparing this tender failed {attempts} times: {why}"[:1800],
+            raised_by=ACTOR,
+            detail={"attempts": attempts},
+        )
+
+
+async def settle(
+    db: Database, rfp_id: Any, *, requested_by: str = ACTOR, llm: Any = None
+) -> str | None:
     """A tenant's reaction to a prepared tender: its own human-queue item and its own hard stops.
 
     Runs inside a tenant's scope. Returns the kind of queue item now open (or None)."""
     rid = as_uuid(rfp_id)
     rfp = await load_rfp(db, rid)
+    own_upload = rfp["tenant_id"] is None and await db.fetch_val(
+        "SELECT EXISTS (SELECT 1 FROM tender_documents WHERE rfp_id = %s AND tenant_id = app_tenant())",
+        (rid,),
+    )
+    if own_upload or get_settings().CLASSIFY_LLM_ENABLED:
+        # A document this business uploaded for a shared tender is one the platform never saw, and the model
+        # stage is paid for by a business: either way what the tender says TO THIS BUSINESS is read again in its
+        # own scope and stored as its own rows (a decision identical to the shared one is not stored twice).
+        await classify(db, rid, llm=llm, decided_by=requested_by)
+        if own_upload:
+            await extract_requirements(db, rid, use_model=False, requested_by=requested_by)
     cls = await db.fetch_one("SELECT * FROM current_classifications WHERE rfp_id = %s", (rid,))
     if cls is None:
         return None
@@ -168,6 +216,7 @@ async def _prepare_shared(
     llm: Any,
     force: bool,
     requested_by: str,
+    on_behalf_of: Any = None,
 ) -> PrepareResult:
     settings = settings or get_settings()
     rfp = await load_rfp(db, rid)
@@ -190,6 +239,16 @@ async def _prepare_shared(
     if claimed is None:
         return PrepareResult(str(rid), "busy", "another preparation of this tender is running")
 
+    if on_behalf_of is not None:
+        # shared work done at a business's request: the platform's own trail says so
+        await audit.record(
+            "document",
+            requested_by,
+            rfp_id=rid,
+            subject="prepare_on_request",
+            detail={"on_behalf_of_tenant": str(on_behalf_of)},
+        )
+
     own_fetcher = fetcher is None
     fetcher = fetcher or DocumentFetcher(settings=settings)
     try:
@@ -206,17 +265,7 @@ async def _prepare_shared(
             (f"{type(exc).__name__}: {exc}"[:1000], rid),
         )
         if attempts >= MAX_ATTEMPTS and current_scope().tenant_id is not None:
-            async with db.transaction() as conn:
-                await esc.raise_escalation(
-                    conn,
-                    rfp_id=rid,
-                    kind=esc.PREPARATION_FAILED,
-                    reason=f"Preparing this tender failed {attempts} times: {type(exc).__name__}: {exc}"[
-                        :1800
-                    ],
-                    raised_by=ACTOR,
-                    detail={"attempts": attempts},
-                )
+            await _escalate_exhausted(db, rid, f"{type(exc).__name__}: {exc}")
         return PrepareResult(str(rid), "failed", f"{type(exc).__name__}: {exc}")
     finally:
         if own_fetcher:

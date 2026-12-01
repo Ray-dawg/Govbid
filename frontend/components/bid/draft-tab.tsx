@@ -12,6 +12,7 @@ import { useSystem } from "@/lib/system"
 import { useQuery } from "@/lib/use-api"
 import { cn } from "@/lib/utils"
 import type { Readiness, Section } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 const NEW = "\u0000new"
 
@@ -23,6 +24,7 @@ export function DraftTab({ bidId }: { bidId: string }) {
   const readiness = useQuery(() => api.get<Readiness>(`/bids/${bidId}/readiness`), [bidId])
   const sections = useQuery(() => api.get<{ sections: Section[] }>(`/bids/${bidId}/sections`), [bidId])
   const [picked, setPicked] = useState<string | null>(null)
+  const { canWork } = useRole()
   const dirty = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -117,7 +119,7 @@ export function DraftTab({ bidId }: { bidId: string }) {
       <Panel
         title="Sections"
         aside={
-          <Button size="sm" variant="outline" onClick={() => choose(NEW)}>
+          <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => choose(NEW)}>
             Add a section
           </Button>
         }

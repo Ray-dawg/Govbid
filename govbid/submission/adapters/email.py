@@ -37,6 +37,7 @@ from govbid.submission.adapters.base import (
     Uncertain,
     valid_address,
 )
+from govbid.tenancy import netguard
 from govbid.tenancy.channels import ChannelView
 from govbid.tenancy.channels import load as load_channels
 
@@ -109,6 +110,20 @@ def _norm(name: str) -> str:
     return " ".join((name or "").split()).casefold()
 
 
+class _SafeSMTP(smtplib.SMTP):
+    """SMTP that connects only to an address vetted at that moment (``self._host`` stays the NAME, so TLS
+    still checks the certificate against it)."""
+
+    def _get_socket(self, host: str, port: int, timeout: float):  # type: ignore[override]
+        return netguard.connect(host, port, timeout, self.source_address)
+
+
+class _SafeSMTP_SSL(smtplib.SMTP_SSL):
+    def _get_socket(self, host: str, port: int, timeout: float):  # type: ignore[override]
+        raw = netguard.connect(host, port, timeout, self.source_address)
+        return self.context.wrap_socket(raw, server_hostname=self._host)
+
+
 def smtp_transfer(
     s: ChannelView, sender: str, recipients: list[str], raw: bytes
 ) -> tuple[int, str]:
@@ -122,15 +137,15 @@ def smtp_transfer(
     timeout = get_settings().SMTP_TIMEOUT_SECONDS
     try:
         if s.SMTP_SECURITY == "ssl":
-            smtp = smtplib.SMTP_SSL(
+            smtp = _SafeSMTP_SSL(
                 s.SMTP_HOST,
                 s.SMTP_PORT,
                 timeout=timeout,
                 context=ssl.create_default_context(),
             )
         else:
-            smtp = smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=timeout)
-    except (OSError, smtplib.SMTPException) as exc:
+            smtp = _SafeSMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=timeout)
+    except (OSError, smtplib.SMTPException, netguard.HostNotAllowed) as exc:
         raise NotSent(f"could not connect to the mail server: {exc}") from None
     try:
         # Everything up to and including the recipients happens BEFORE any message data is handed

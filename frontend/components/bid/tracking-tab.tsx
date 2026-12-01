@@ -25,6 +25,7 @@ import { ago, duration, fmtDate, fmtDateTime, money, STAGE_LABEL, words } from "
 import { useSystem } from "@/lib/system"
 import { useAction, useQuery, type QueryState } from "@/lib/use-api"
 import type { Deadline, Tracking } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 const STATE_TEXT: Record<string, string> = {
   awaiting_acknowledgement: "Submitted. Waiting for the buyer to acknowledge it.",
@@ -253,6 +254,7 @@ function RecordOutcome({ bidId, closed, onDone }: { bidId: string; closed: boole
   const [note, setNote] = useState("")
   const [when, setWhen] = useState("")
   const [confirming, setConfirming] = useState(false)
+  const { canWork } = useRole()
 
   const save = useAction(async () => {
     const body: Record<string, unknown> = { kind }
@@ -319,7 +321,7 @@ function RecordOutcome({ bidId, closed, onDone }: { bidId: string; closed: boole
         </div>
         {save.error && <ErrorNote error={save.error} />}
         <div>
-          <Button type="submit" disabled={save.busy}>
+          <Button type="submit" disabled={save.busy || !canWork} title={canWork ? undefined : VIEWER_REASON}>
             {save.busy ? "Recording…" : closes ? "Record and close…" : "Record"}
           </Button>
         </div>
@@ -378,6 +380,7 @@ interface IntelRow {
 function IntelPanel({ bidId, submitted }: { bidId: string; submitted: boolean }) {
   const q = useQuery(() => api.get<{ intel: IntelRow | null; advisory: boolean }>(`/bids/${encodeURIComponent(bidId)}/intel`), [bidId])
   const [jobId, setJobId] = useState<string | null>(null)
+  const { canWork } = useRole()
   const request = useAction(async () => {
     const r = await api.post<{ job_id: string; created: boolean }>(`/bids/${encodeURIComponent(bidId)}/intel`)
     setJobId(r.job_id)
@@ -388,7 +391,7 @@ function IntelPanel({ bidId, submitted }: { bidId: string; submitted: boolean })
       title="Competitive intelligence"
       aside={
         submitted ? (
-          <Button size="sm" variant="outline" disabled={request.busy || !!jobId} onClick={() => void request.run()}>
+          <Button size="sm" variant="outline" disabled={request.busy || !!jobId || !canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => void request.run()}>
             {request.busy ? "Asking…" : q.data?.intel ? "Ask for a fresh report" : "Ask for a report"}
           </Button>
         ) : undefined

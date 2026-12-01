@@ -9,6 +9,7 @@ import type { BuildResult, HandoffData, PackageData } from "@/components/bid/sha
 import { api, saveBlob } from "@/lib/api"
 import { ago, bytes, fmtDateTime, money, words } from "@/lib/format"
 import { useAction, useQuery, type QueryState } from "@/lib/use-api"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 /** How it will go, in words. */
 function PlanView({ data }: { data: PackageData }) {
@@ -105,6 +106,7 @@ function Handoff({ bidId }: { bidId: string }) {
 
 export function PackagePanel({ bidId, pkg, onChanged }: { bidId: string; pkg: QueryState<PackageData>; onChanged: () => void }) {
   const [built, setBuilt] = useState<BuildResult | null>(null)
+  const { canWork } = useRole()
   const build = useAction(async () => {
     const res = await api.post<BuildResult>(`/bids/${bidId}/package`)
     setBuilt(res)
@@ -126,7 +128,7 @@ export function PackagePanel({ bidId, pkg, onChanged }: { bidId: string; pkg: Qu
     <Panel
       title="The package and how it will be sent"
       aside={
-        <Button size="sm" variant="outline" disabled={build.busy} onClick={() => void build.run()}>
+        <Button size="sm" variant="outline" disabled={build.busy || !canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => void build.run()}>
           {build.busy ? "Building…" : "Build the package now"}
         </Button>
       }

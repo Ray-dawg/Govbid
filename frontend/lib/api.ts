@@ -2,31 +2,34 @@
 //
 //  * Same-origin: requests go to /api/... and Next rewrites them to the API (next.config.mjs), so there is no
 //    cross-origin traffic and no CORS to configure.
-//  * The session token is kept in sessionStorage: it survives a reload of the tab but not closing it, and
-//    it is never written to localStorage. (OPEN_QUESTIONS 85 explains the trade-off.)
+//  * The session is an HttpOnly cookie the server sets. Script cannot read it, so no token lives in JavaScript,
+//    sessionStorage or localStorage. The browser sends it with every same-origin request.
+//  * Every request that changes something also sends X-CSRF-Token, copied from the readable `govbid_csrf`
+//    cookie. (That value only proves the request came from this site; it is not a login.)
 //  * Errors are honest. A failed request is an ApiError carrying the server's own explanation; nothing here
 //    turns a failure into an empty result.
 
-const TOKEN_KEY = "govbid.session"
 export const UNAUTHORIZED_EVENT = "govbid:unauthorized"
+export const SUSPENDED_EVENT = "govbid:suspended"
+export const CSRF_COOKIE = "govbid_csrf"
+export const CSRF_HEADER = "X-CSRF-Token"
 
-export function getToken(): string | null {
-  if (typeof window === "undefined") return null
-  try {
-    return window.sessionStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
+/** The CSRF value from the readable cookie, or null if there is none. */
+export function csrfToken(): string | null {
+  if (typeof document === "undefined") return null
+  for (const part of document.cookie.split(";")) {
+    const i = part.indexOf("=")
+    if (i < 0) continue
+    if (part.slice(0, i).trim() === CSRF_COOKIE) {
+      const raw = part.slice(i + 1).trim()
+      try {
+        return decodeURIComponent(raw) || null
+      } catch {
+        return raw || null
+      }
+    }
   }
-}
-
-export function setToken(token: string | null): void {
-  if (typeof window === "undefined") return
-  try {
-    if (token) window.sessionStorage.setItem(TOKEN_KEY, token)
-    else window.sessionStorage.removeItem(TOKEN_KEY)
-  } catch {
-    /* storage unavailable: the session then lasts until reload, which is the safe direction */
-  }
+  return null
 }
 
 export class ApiError extends Error {
@@ -73,10 +76,45 @@ function withQuery(path: string, query?: Query): string {
   return s ? `${path}?${s}` : path
 }
 
-async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+/** A business that has been suspended is refused with this sentence (403). The whole app then says so. */
+export const SUSPENDED_PREFIX = "This business is suspended"
+
+export function isSuspended(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && e.detail.startsWith(SUSPENDED_PREFIX)
+}
+
+/** Paths whose 401 is an answer to the caller, not "your session ended" (the session screen handles those itself). */
+const OWN_401 = new Set(["/auth/login", "/auth/me", "/auth/logout"])
+
+function failure(res: Response, path: string, data: unknown, fallbackOverride?: string): ApiError {
+  const fallback =
+    fallbackOverride ??
+    (res.status === 401
+      ? "Your session has ended. Sign in again."
+      : res.status === 429
+        ? "Too many requests. Wait a moment and try again."
+        : res.status >= 500
+          ? "The server hit an error. Nothing was changed that you can rely on; check and retry."
+          : `The request failed (${res.status}).`)
+  const err = new ApiError(res.status, explain(data, fallback))
+  if (typeof window !== "undefined") {
+    if (res.status === 401 && !OWN_401.has(path)) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    if (isSuspended(err)) window.dispatchEvent(new CustomEvent(SUSPENDED_EVENT, { detail: err.detail }))
+  }
+  return err
+}
+
+function baseHeaders(method: string): Record<string, string> {
   const headers: Record<string, string> = {}
-  const token = getToken()
-  if (token) headers.Authorization = `Bearer ${token}`
+  if (method !== "GET" && method !== "HEAD") {
+    const csrf = csrfToken()
+    if (csrf) headers[CSRF_HEADER] = csrf
+  }
+  return headers
+}
+
+async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  const headers = baseHeaders(method)
   let payload: BodyInit | undefined
   if (body instanceof FormData) payload = body
   else if (body !== undefined) {
@@ -85,7 +123,13 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
   }
   let res: Response
   try {
-    res = await fetch(`/api${withQuery(path, query)}`, { method, headers, body: payload, cache: "no-store" })
+    res = await fetch(`/api${withQuery(path, query)}`, {
+      method,
+      headers,
+      body: payload,
+      cache: "no-store",
+      credentials: "same-origin",
+    })
   } catch {
     throw new ApiError(0, "Cannot reach the GovBid server. Check that it is running, then try again.")
   }
@@ -103,21 +147,7 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
     // A success that carries nothing readable is not a success we can show: fail closed, say so.
     throw new ApiError(502, "The server's answer could not be read, so nothing is shown. Try again.")
   }
-  if (!res.ok) {
-    if (res.status === 401 && path !== "/auth/login") {
-      setToken(null)
-      if (typeof window !== "undefined") window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
-    }
-    const fallback =
-      res.status === 401
-        ? "Your session has ended. Sign in again."
-        : res.status === 429
-          ? "Too many requests. Wait a moment and try again."
-          : res.status >= 500
-            ? "The server hit an error. Nothing was changed that you can rely on; check and retry."
-            : `The request failed (${res.status}).`
-    throw new ApiError(res.status, explain(data, fallback))
-  }
+  if (!res.ok) throw failure(res, path, data)
   return data as T
 }
 
@@ -125,21 +155,24 @@ export const api = {
   get: <T>(path: string, query?: Query) => request<T>("GET", path, undefined, query),
   post: <T>(path: string, body?: unknown, query?: Query) => request<T>("POST", path, body ?? {}, query),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body ?? {}),
-  /** Fetch a file the user is allowed to download, as a blob (the token goes in the header, not the URL). */
+  patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body ?? {}),
+  delete: <T>(path: string) => request<T>("DELETE", path),
+  /** Fetch a file the user is allowed to download, as a blob (the session cookie authorises it, nothing is in the URL). */
   async blob(path: string): Promise<{ blob: Blob; filename: string | null }> {
-    const token = getToken()
     let res: Response
     try {
-      res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: "no-store" })
+      res = await fetch(`/api${path}`, { headers: baseHeaders("GET"), cache: "no-store", credentials: "same-origin" })
     } catch {
       throw new ApiError(0, "Cannot reach the GovBid server.")
     }
     if (!res.ok) {
-      if (res.status === 401) {
-        setToken(null)
-        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+      let data: unknown = null
+      try {
+        data = JSON.parse(await res.text())
+      } catch {
+        /* a download refusal need not be JSON */
       }
-      throw new ApiError(res.status, res.status === 401 ? "Your session has ended. Sign in again." : `The download failed (${res.status}).`)
+      throw failure(res, path, data, res.status === 401 ? undefined : `The download failed (${res.status}).`)
     }
     const cd = res.headers.get("Content-Disposition") ?? ""
     const m = /filename="?([^";]+)"?/i.exec(cd)

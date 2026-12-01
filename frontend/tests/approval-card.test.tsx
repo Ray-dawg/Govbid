@@ -1,8 +1,12 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { render as baseRender, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApprovalCard } from "@/components/approval-card"
 import type { Approval } from "@/lib/types"
+import { sessionWrapper } from "./helpers"
+
+// The card reads who is signed in (an approver or owner may decide). These tests are about the card, so they sign in as an approver.
+const render = (ui: React.ReactElement) => baseRender(ui, { wrapper: sessionWrapper("approver") })
 
 // The approval card is where a person's decision is bound to an exact artifact version. These tests drive it as
 // a person would and check what it will, and will NOT, send to the server.

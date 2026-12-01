@@ -10,6 +10,7 @@ import { api, ApiError } from "@/lib/api"
 import { hrefFor } from "@/lib/router"
 import { useQuery } from "@/lib/use-api"
 import type { OpportunityList } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 // A slide-over chat with the copilot. In code the copilot is READ-ONLY: it cannot approve, write, send or
 // change anything. Its replies are the model's words, shown as plain text and labelled as such: they are not
@@ -52,6 +53,7 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
   const [text, setText] = useState("")
   const [bidId, setBidId] = useState("")
   const [busy, setBusy] = useState(false)
+  const { canWork } = useRole()
   const [everOpened, setEverOpened] = useState(false)
   const nextId = useRef(1)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -100,7 +102,7 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
 
   const send = async () => {
     const message = text.trim()
-    if (!message || busy) return
+    if (!message || busy || !canWork) return
     const about = bidId ? (focused ? focused.title : "the selected bid") : null
     // Earlier turns that were answered, newest last. System notes and unanswered questions are not history.
     const history = messages
@@ -248,11 +250,12 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
               void send()
             }
           }}
-          placeholder={focused ? `Ask about ${focused.title}` : "Ask a question"}
+          disabled={!canWork}
+          placeholder={canWork ? (focused ? `Ask about ${focused.title}` : "Ask a question") : VIEWER_REASON}
         />
         <div className="mt-2 flex items-center justify-between gap-2">
           <span className="text-[11px] text-ink50">Enter sends, Shift+Enter adds a line</span>
-          <Button type="submit" size="sm" disabled={busy || !text.trim()}>
+          <Button type="submit" size="sm" disabled={busy || !canWork || !text.trim()} title={canWork ? undefined : VIEWER_REASON}>
             {busy ? "Waiting…" : "Send"}
           </Button>
         </div>

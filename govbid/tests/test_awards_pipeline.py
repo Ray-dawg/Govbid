@@ -5,11 +5,23 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 from govbid.db import Database
 from govbid.pipeline.analytics import build_buyer_profiles, build_vendor_intelligence
 from govbid.services import scraper_service
 from govbid.services.scraper_service import award_dedupe_key, get_latest_awards, ingest_awards
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _as_platform(db):
+    """Awards, price benchmarks and the scrapers are SHARED data: platform work, not any business's."""
+    from govbid.db.scope import Scope, current_scope, set_ambient_scope_for_tests
+
+    before = current_scope()
+    set_ambient_scope_for_tests(Scope(platform=True, actor="test-platform"))
+    yield
+    set_ambient_scope_for_tests(before)
 
 
 def award(**kw: Any) -> dict[str, Any]:

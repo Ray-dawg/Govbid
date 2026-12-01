@@ -33,7 +33,7 @@ from govbid.tools.framework import (
 )
 from govbid.tools.registry import AGENT_TOOLS, build_toolset, tools_for
 
-from .conftest import make_bid
+from .conftest import make_bid, shared_execute
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROTECTED = {
@@ -394,9 +394,10 @@ async def test_requirement_enums_and_bounds(db: Database):
 
 
 async def test_search_awards_is_parameterised_and_bounded(db: Database):
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO awards (title, vendor_name, department, naics_code, award_value, dedupe_key) "
-        "VALUES ('T', 'Acme Corp', 'DND', '541512', 5000, 'k1'), ('U', 'Other', 'PSPC', '541511', 90000, 'k2')"
+        "VALUES ('T', 'Acme Corp', 'DND', '541512', 5000, 'k1'), ('U', 'Other', 'PSPC', '541511', 90000, 'k2')",
     )
     with scoped("award_intel"):
         evil = await call("search_awards", department="'; DROP TABLE awards; --")
@@ -427,6 +428,11 @@ async def test_get_rfp_marks_tender_text_untrusted_and_slices_it(db: Database):
 async def test_company_profile_exposes_verification_state_and_nothing_is_verified_by_default(
     db: Database,
 ):
+    # (no company is seeded: each business enters its own, unverified until it is verified)
+    await db.execute(
+        "INSERT INTO company_profile (company_name, legal_name, verified) VALUES (%s, %s, false)",
+        ("Ray's G-contracting Service Corp", "Ray's G-contracting Service Corp"),
+    )
     with scoped("writer"):
         out = await call("get_company_profile")
     [row] = out["company_profile"]

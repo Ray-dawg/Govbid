@@ -382,6 +382,8 @@ def test_wildcard_cors_origins_are_refused(origins, monkeypatch: pytest.MonkeyPa
 async def test_security_headers_and_docs_are_off_in_production(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ):
+    # the test harness lets the mailbox check reach loopback; production refuses that setting outright
+    monkeypatch.delenv("SMTP_ALLOW_PRIVATE_HOSTS")
     async with await _client(monkeypatch, APP_ENV="production") as c:
         r = await c.get("/api/health")
         assert (await c.get("/docs")).status_code == 404

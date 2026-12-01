@@ -29,7 +29,14 @@ from govbid.orchestrator.engine import BidOrchestrator, Outcome
 from govbid.repo import approvals, bids, escalations
 from govbid.safety import audit, controls
 
-from .conftest import FakeAnthropic, make_bid, make_biddable, make_eligible, tool_use_message
+from .conftest import (
+    FakeAnthropic,
+    make_bid,
+    make_biddable,
+    make_eligible,
+    shared_execute,
+    tool_use_message,
+)
 from .test_prepare import (
     DOCX,
     NPP,
@@ -146,7 +153,9 @@ async def test_the_decision_changes_by_itself_as_the_deadline_nears(db: Database
 
 async def test_the_unattended_cap_is_read_from_the_controls_each_time(db: Database):
     rfp = await prepared_nrc(db)
-    await db.execute("UPDATE rfps SET estimated_value = 2000000 WHERE id = %s", (rfp["id"],))
+    await shared_execute(
+        db, "UPDATE rfps SET estimated_value = 2000000 WHERE id = %s", (rfp["id"],)
+    )
     assert (
         await evaluate_bid(db, rfp["id"])
     ).verdict.verdict == PROCEED  # cap 0: the final gate decides
@@ -374,10 +383,14 @@ async def test_scope_decision_and_decision_endpoints(client: httpx.AsyncClient, 
         f"{base}/scope", json={"scope": "in_scope", "reason": "It is office furniture."}
     )
     assert ok.status_code == 200 and ok.json()["verdict"] == "PROCEED"
+    # the decision is this business's own, kept on ITS bid; the shared notice is not touched
     scope = await db.fetch_one(
-        "SELECT scope_status, scope_reason FROM rfps WHERE id = %s", (bid["id"],)
+        "SELECT scope_decision, scope_decided_by FROM bid_state WHERE rfp_id = %s", (bid["id"],)
     )
-    assert scope["scope_status"] == "in_scope" and "operator@example.test" in scope["scope_reason"]
+    assert (
+        scope["scope_decision"] == "in_scope"
+        and scope["scope_decided_by"] == "operator@example.test"
+    )
 
     shown = (await client.get(f"{base}/decision")).json()
     assert shown["current"]["verdict"] == "PROCEED" and len(shown["history"]) == 2
@@ -725,14 +738,14 @@ async def test_the_cap_is_compared_with_the_largest_value_anything_states(db: Da
     rfp = await prepared_nrc(db)
     await controls.update_controls({"unattended_value_cap": 500000.0}, updated_by="ray", db=db)
     # a small figure in the column must not hide a large one in the notice's own text
-    await db.execute("UPDATE rfps SET estimated_value = 10 WHERE id = %s", (rfp["id"],))
+    await shared_execute(db, "UPDATE rfps SET estimated_value = 10 WHERE id = %s", (rfp["id"],))
     row = await db.fetch_one("SELECT description FROM rfps WHERE id = %s", (rfp["id"],))
     amended = nrc_direct(
         NPP["url"], DOCX["url"], amendment="1",
         description=row["description"] + "\nThe estimated value of the contract is $2,000,000.",
     )  # fmt: skip
     await ingest(db, [amended])
-    await db.execute("UPDATE rfps SET estimated_value = 10 WHERE id = %s", (rfp["id"],))
+    await shared_execute(db, "UPDATE rfps SET estimated_value = 10 WHERE id = %s", (rfp["id"],))
     ev = await evaluate_bid(db, rfp["id"])
     assert ev.verdict.verdict == NO_BID and ev.decision["stops"][0]["code"] == "value_over_cap"
     assert "2,000,000" in ev.decision["stops"][0]["detail"]
@@ -743,8 +756,8 @@ async def test_the_closing_time_is_the_earlier_of_the_column_and_the_feeds_own_r
     now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
     assert (await evaluate_bid(db, rfp["id"], now=now)).verdict.verdict == NO_BID
     # someone (or a tool) moves the column a year out; the feed's record still says two days
-    await db.execute(
-        "UPDATE rfps SET closing_date = now() + interval '400 days' WHERE id = %s", (rfp["id"],)
+    await shared_execute(
+        db, "UPDATE rfps SET closing_date = now() + interval '400 days' WHERE id = %s", (rfp["id"],)
     )
     again = await evaluate_bid(db, rfp["id"], now=now)
     assert (

@@ -248,7 +248,11 @@ async def classify(
     }
     created = False
     row = previous
-    if previous is not None and _same_facts(previous, record):
+    if (
+        previous is not None
+        and _same_facts(previous, record)
+        and (not note_llm or previous["rationale"] == record["rationale"])
+    ):
         created = False
     elif (
         previous is not None

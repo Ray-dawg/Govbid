@@ -12,6 +12,7 @@ import { fmtDate, fmtDateTime, words } from "@/lib/format"
 import { hrefFor, useUnsavedGuard } from "@/lib/router"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { KbFact, Section } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 type Status = Section["status"]
 
@@ -146,6 +147,7 @@ export function SectionPanel({
 }) {
   const isNew = section === null
   const [editing, setEditing] = useState(isNew)
+  const { canWork } = useRole()
   const [number, setNumber] = useState(section?.section_number ?? "")
   const [title, setTitle] = useState(section?.title ?? "")
   const [content, setContent] = useState(section?.content ?? "")
@@ -258,7 +260,7 @@ export function SectionPanel({
             )}
           </div>
           <MarkerHelp />
-          <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+          <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setEditing(true)}>
             Edit this section
           </Button>
         </>

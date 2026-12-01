@@ -20,6 +20,7 @@ import { ErrorNote, Hash, Note, Pill } from "@/components/kit"
 import { api, ApiError, saveBlob } from "@/lib/api"
 import { ago, bytes, CHECKPOINT_TEXT, money, STAGE_LABEL, words } from "@/lib/format"
 import { bidHref } from "@/lib/router"
+import { APPROVER_REASON, useRole, VIEWER_REASON } from "@/lib/session"
 import { useAction } from "@/lib/use-api"
 import type { Approval } from "@/lib/types"
 
@@ -88,6 +89,7 @@ function ApprovalCardInner({ approval, bidTitle, solicitation, onDone }: Approva
     onDone()
   })
 
+  const { canWork, isViewer } = useRole()
   const busy = approve.busy || reject.busy || settled
   const refused = approve.error?.status === 409
 
@@ -145,7 +147,12 @@ function ApprovalCardInner({ approval, bidTitle, solicitation, onDone }: Approva
         {approve.error && !refused && <ErrorNote error={approve.error} />}
         {reject.error && <ErrorNote error={reject.error} />}
 
-        {rejecting ? (
+        {!canWork ? (
+          // Approve and reject are for an approver or an owner. A viewer reads the same card, with no way to decide.
+          <Note tone="muted">
+            {isViewer ? VIEWER_REASON : APPROVER_REASON} This decision is waiting for an approver or an owner.
+          </Note>
+        ) : rejecting ? (
           <div className="space-y-2">
             <Label htmlFor={`fb-${approval.id}`}>What needs to change? (goes back to the bid with it)</Label>
             <Textarea id={`fb-${approval.id}`} value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={3} autoFocus />

@@ -244,7 +244,9 @@ async def fetch_documents(
         stored = bool(row["storage_key"]) and storage.exists(row["storage_key"], shared=shared)
         if row["status"] in ("parsed", "external") and not force:
             continue
-        if row["resolved_by"] is not None and not force:
+        if not force and await db.fetch_val(
+            "SELECT EXISTS (SELECT 1 FROM tender_documents WHERE replaces = %s)", (doc_id,)
+        ):
             continue  # a person supplied this one: do not ask the host for it again
         if row["status"] in ("failed", "unsupported") and stored and not force:
             continue  # we hold the bytes and they will not parse any better; a human decides
@@ -314,21 +316,21 @@ async def add_upload(
     clean_name = (name or "upload").replace("\\", "/").rsplit("/", 1)[-1][:255] or "upload"
     doc_id = await db.fetch_val(
         """
-        INSERT INTO tender_documents (rfp_id, origin, source_url, name, host)
-        VALUES (%s, 'upload', %s, %s, 'upload')
+        INSERT INTO tender_documents (rfp_id, origin, source_url, name, host, replaces)
+        VALUES (%s, 'upload', %s, %s, 'upload', %s)
         ON CONFLICT (rfp_id, source_url, tenant_key(tenant_id)) WHERE parent_id IS NULL
-        DO UPDATE SET updated_at = now()
+        DO UPDATE SET updated_at = now(),
+                      replaces = COALESCE(EXCLUDED.replaces, tender_documents.replaces)
         RETURNING id
         """,
-        (as_uuid(rfp_id), f"upload:{digest}", clean_name),
+        (
+            as_uuid(rfp_id),
+            f"upload:{digest}",
+            clean_name,
+            as_uuid(replaces) if replaces is not None else None,
+        ),
     )
     await _store_and_parse(db, rfp_id, doc_id, data, clean_name, settings, depth=0)
-    if replaces is not None:
-        await db.execute(
-            "UPDATE tender_documents SET resolved_by = %s, updated_at = now() "
-            "WHERE id = %s AND rfp_id = %s AND origin = 'feed'",
-            (doc_id, as_uuid(replaces), as_uuid(rfp_id)),
-        )
     await audit.record(
         "document",
         uploaded_by,
@@ -352,7 +354,8 @@ async def completeness(db: Database, rfp: dict[str, Any]) -> Completeness:
     listed = list(rfp["attachment_urls"] or [])
     rows = await db.fetch_all(
         "SELECT d.*, u.status AS resolver_status FROM tender_documents d "
-        "LEFT JOIN tender_documents u ON u.id = d.resolved_by "
+        "LEFT JOIN LATERAL (SELECT x.status FROM tender_documents x WHERE x.replaces = d.id "
+        "ORDER BY (x.status = 'parsed') DESC, x.created_at LIMIT 1) u ON true "
         "WHERE d.rfp_id = %s",
         (as_uuid(rfp["id"]),),
     )

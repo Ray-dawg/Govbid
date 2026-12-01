@@ -65,7 +65,7 @@ async def checklist(*, db: Database | None = None) -> dict[str, Any]:
             f"Bidding as {legal!r}."
             if legal
             else "No bid can be packaged until the legal name is a verified company fact.",
-            "#/company",
+            "#/knowledge",
         ),
         _item(
             "facts",
@@ -77,7 +77,7 @@ async def checklist(*, db: Database | None = None) -> dict[str, Any]:
                 if certs_reviewed
                 else " Say whether the list of certifications is complete (a status record)."
             ),
-            "#/company",
+            "#/knowledge",
         ),
         _item(
             "rate_card",
@@ -86,7 +86,7 @@ async def checklist(*, db: Database | None = None) -> dict[str, Any]:
             f"{rates} usable rate(s)."
             if rates
             else "No rate card means no price: a bid cannot be priced.",
-            "#/company",
+            "#/knowledge",
         ),
         _item(
             "mailbox",

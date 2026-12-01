@@ -93,7 +93,7 @@ SELECT b.rfp_id, b.autodrive,
 def _describe(kind: str, detail: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
     """The escalation kind, reason and detail an event calls for (None: nothing to do)."""
     if kind == "amended":
-        if not detail.get("material"):
+        if not detail.get("stops_inflight", detail.get("material")):
             return None
         fields = detail.get("material_fields") or detail.get("changed_fields") or []
         return (

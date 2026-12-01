@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { api, ApiError, explain, getToken, setToken, UNAUTHORIZED_EVENT } from "@/lib/api"
+import { api, ApiError, csrfToken, explain, SUSPENDED_EVENT, UNAUTHORIZED_EVENT } from "@/lib/api"
 import { ago, bytes, closing, duration, fmtDate, money, severityTone, words } from "@/lib/format"
 import { bidHref, hrefFor, parseHash } from "@/lib/router"
 
@@ -100,23 +100,66 @@ describe("api client", () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it("keeps the session token in sessionStorage and never in localStorage", () => {
-    setToken("tok")
-    expect(window.sessionStorage.getItem("govbid.session")).toBe("tok")
-    expect(JSON.stringify({ ...window.localStorage })).not.toContain("tok")
-    expect(getToken()).toBe("tok")
-    setToken(null)
-    expect(getToken()).toBeNull()
-  })
-
-  it("sends the token as a bearer header, never in the URL", async () => {
-    setToken("secret-token")
+  it("keeps no token anywhere in script: nothing in sessionStorage or localStorage, and no Authorization header", async () => {
+    document.cookie = "govbid_csrf=csrf-123; path=/"
     fetchMock.mockImplementation(() => reply(200, { ok: true }))
     await api.get("/bids", { limit: 5 })
+    await api.post("/x", { a: 1 })
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe("/api/bids?limit=5")
-    expect(String(url)).not.toContain("secret-token")
-    expect(init.headers.Authorization).toBe("Bearer secret-token")
+    for (const [, i] of fetchMock.mock.calls) {
+      expect(Object.keys(i.headers).map((k) => k.toLowerCase())).not.toContain("authorization")
+      expect(i.credentials).toBe("same-origin") // the HttpOnly session cookie goes with the request
+    }
+    expect(window.sessionStorage.length).toBe(0)
+    expect(window.localStorage.length).toBe(0)
+    expect(init.headers).not.toHaveProperty("X-CSRF-Token") // a read carries no CSRF header
+  })
+
+  it("reads the CSRF value from the readable cookie, and only that cookie", () => {
+    document.cookie = "other=1; path=/"
+    document.cookie = "govbid_csrf_extra=nope; path=/"
+    expect(csrfToken()).toBeNull()
+    document.cookie = "govbid_csrf=abc%2Fdef; path=/"
+    expect(csrfToken()).toBe("abc/def")
+  })
+
+  it.each([
+    ["post", () => api.post("/bids/1/advance")],
+    ["put", () => api.put("/controls", { dry_run: true })],
+    ["patch", () => api.patch("/tenant/users/1", { role: "viewer" })],
+    ["delete", () => api.delete("/tenant/support-grants/1")],
+  ])("sends X-CSRF-Token on %s, taken from the cookie", async (_name, call) => {
+    document.cookie = "govbid_csrf=tok-xyz; path=/"
+    fetchMock.mockImplementation(() => reply(200, {}))
+    await call()
+    expect(fetchMock.mock.calls[0][1].headers["X-CSRF-Token"]).toBe("tok-xyz")
+  })
+
+  it("does not send X-CSRF-Token on a GET or on a download", async () => {
+    document.cookie = "govbid_csrf=tok-xyz; path=/"
+    fetchMock.mockImplementation(() => reply(200, {}))
+    await api.get("/bids")
+    expect(fetchMock.mock.calls[0][1].headers["X-CSRF-Token"]).toBeUndefined()
+    fetchMock.mockImplementation(() => Promise.resolve(new Response("x", { status: 200 })))
+    await api.blob("/documents/1/download")
+    expect(fetchMock.mock.calls[1][1].headers["X-CSRF-Token"]).toBeUndefined()
+    expect(fetchMock.mock.calls[1][1].credentials).toBe("same-origin")
+  })
+
+  it("a change with no CSRF cookie is still sent (the server says 'CSRF check failed', shown in its words)", async () => {
+    fetchMock.mockImplementation(() => reply(403, { detail: "CSRF check failed" }))
+    await expect(api.post("/x")).rejects.toThrow("CSRF check failed")
+    expect(fetchMock.mock.calls[0][1].headers["X-CSRF-Token"]).toBeUndefined()
+  })
+
+  it.each([
+    "A viewer can read but not change anything",
+    "Owner role required",
+    "Approver role required",
+  ])("shows the server's own words for a role refusal: %s", async (detail) => {
+    fetchMock.mockImplementation(() => reply(403, { detail }))
+    await expect(api.post("/x")).rejects.toMatchObject({ status: 403, detail })
   })
 
   it("sends false as false: leaving a switch off is an answer, not silence", async () => {
@@ -136,20 +179,32 @@ describe("api client", () => {
     expect(fetchMock.mock.calls[1][1].headers["Content-Type"]).toBeUndefined()
   })
 
-  it("a 401 ends the session everywhere, except a failed sign-in", async () => {
-    setToken("tok")
+  it("a 401 ends the session everywhere, except a failed sign-in or the who-am-I check", async () => {
     const heard = vi.fn()
     window.addEventListener(UNAUTHORIZED_EVENT, heard)
-    fetchMock.mockImplementation(() => reply(401, { detail: "Invalid or expired session" }))
+    fetchMock.mockImplementation(() => reply(401, { detail: "Authentication required" }))
     await expect(api.get("/bids")).rejects.toMatchObject({ status: 401 })
-    expect(getToken()).toBeNull()
     expect(heard).toHaveBeenCalledTimes(1)
 
-    setToken("tok2")
     await expect(api.post("/auth/login", { email: "a", password: "b" })).rejects.toBeInstanceOf(ApiError)
-    expect(getToken()).toBe("tok2") // a wrong password must not sign out a session that exists
-    expect(heard).toHaveBeenCalledTimes(1)
+    await expect(api.get("/auth/me")).rejects.toMatchObject({ status: 401 })
+    expect(heard).toHaveBeenCalledTimes(1) // a wrong password or "nobody is signed in" is an answer, not a lost session
     window.removeEventListener(UNAUTHORIZED_EVENT, heard)
+  })
+
+  it("a suspended business is announced once, in the server's words", async () => {
+    const heard = vi.fn()
+    window.addEventListener(SUSPENDED_EVENT, heard)
+    const detail = "This business is suspended. Contact the platform operator."
+    fetchMock.mockImplementation(() => reply(403, { detail }))
+    await expect(api.get("/bids")).rejects.toMatchObject({ status: 403, detail })
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect((heard.mock.calls[0][0] as CustomEvent).detail).toBe(detail)
+    // any other 403 is not a suspension
+    fetchMock.mockImplementation(() => reply(403, { detail: "Owner role required" }))
+    await expect(api.get("/bids")).rejects.toThrow("Owner role required")
+    expect(heard).toHaveBeenCalledTimes(1)
+    window.removeEventListener(SUSPENDED_EVENT, heard)
   })
 
   it("shows the server's own words for a refusal", async () => {

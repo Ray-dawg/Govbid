@@ -61,6 +61,7 @@ PLATFORM_EVENT_TYPES = frozenset(
         "overlap",
         "document",
         "classification",
+        "decision",
         "system",
     }
 )

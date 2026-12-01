@@ -32,6 +32,9 @@ END
 $$;
 ALTER ROLE govbid_app NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB;
 GRANT USAGE ON SCHEMA public TO govbid_app;
+-- nobody but the owner makes objects here: the application role cannot create a table, a function or a policy
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM govbid_app;
 
 -- ---------------------------------------------------------------------------
 -- 1. Who is asking: two per-transaction settings, read by every policy.
@@ -102,7 +105,7 @@ CREATE TABLE IF NOT EXISTS platform_audit_log (
     occurred_at timestamptz NOT NULL DEFAULT now(),
     event_type  text NOT NULL CHECK (event_type IN (
                     'tenant', 'support', 'platform_control', 'auth', 'ingestion', 'job', 'overlap',
-                    'document', 'classification', 'system')),
+                    'document', 'classification', 'decision', 'system')),
     actor       text NOT NULL,
     tenant_id   uuid,            -- the tenant the event is about, when there is one (no FK: it outlives it)
     subject     text,
@@ -133,6 +136,20 @@ CREATE TABLE IF NOT EXISTS tender_bid_registry (
     PRIMARY KEY (tenant_id, rfp_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tender_bid_registry_keys ON tender_bid_registry USING gin (keys);
+
+-- A WhatsApp number belongs to one business and routes that number's messages to it, so claiming one needs
+-- the platform's say-so: a business REQUESTS a number, platform staff VERIFY that it is really theirs. Until
+-- then the number routes nowhere. (A number someone else asked for first is simply "unavailable": a business
+-- is never told who has it.)
+CREATE TABLE IF NOT EXISTS whatsapp_numbers (
+    number       text PRIMARY KEY CHECK (number ~ '^[0-9]{6,20}$'),
+    tenant_id    uuid NOT NULL REFERENCES tenants (id),
+    requested_by text NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    verified_at  timestamptz,
+    verified_by  text,
+    CONSTRAINT whatsapp_numbers_verified_complete CHECK ((verified_at IS NULL) = (verified_by IS NULL))
+);
 
 -- ---------------------------------------------------------------------------
 -- 3. Legacy single-operator data becomes tenant number one (only if there is any)
@@ -353,6 +370,13 @@ ALTER TABLE users ALTER COLUMN role SET DEFAULT 'viewer';
 -- a double-submit CSRF token is bound to each session
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS csrf_hash text;
 
+-- a business's own upload that stands in for a document the platform could not read says so ON THE UPLOAD (a
+-- tenant-owned row); it used to be written onto the shared document, which no business may change
+ALTER TABLE tender_documents
+    ADD COLUMN IF NOT EXISTS replaces uuid REFERENCES tender_documents (id) ON DELETE SET NULL;
+UPDATE tender_documents u SET replaces = d.id FROM tender_documents d
+ WHERE d.resolved_by = u.id AND u.replaces IS NULL;
+
 -- which classification this bid's human-queue item was last settled against (level-triggered settling)
 ALTER TABLE bid_state ADD COLUMN IF NOT EXISTS queue_sync_classification uuid;
 
@@ -506,7 +530,7 @@ CREATE TRIGGER trg_requirements_refs_visible BEFORE INSERT OR UPDATE ON requirem
 DROP TRIGGER IF EXISTS trg_requirement_extractions_refs_visible ON requirement_extractions;
 CREATE TRIGGER trg_requirement_extractions_refs_visible BEFORE INSERT OR UPDATE ON requirement_extractions FOR EACH ROW EXECUTE FUNCTION assert_refs_visible('rfp_id:rfps');
 DROP TRIGGER IF EXISTS trg_tender_documents_refs_visible ON tender_documents;
-CREATE TRIGGER trg_tender_documents_refs_visible BEFORE INSERT OR UPDATE ON tender_documents FOR EACH ROW EXECUTE FUNCTION assert_refs_visible('rfp_id:rfps');
+CREATE TRIGGER trg_tender_documents_refs_visible BEFORE INSERT OR UPDATE ON tender_documents FOR EACH ROW EXECUTE FUNCTION assert_refs_visible('rfp_id:rfps', 'replaces:tender_documents');
 DROP TRIGGER IF EXISTS trg_classifications_refs_visible ON classifications;
 CREATE TRIGGER trg_classifications_refs_visible BEFORE INSERT OR UPDATE ON classifications FOR EACH ROW EXECUTE FUNCTION assert_refs_visible('rfp_id:rfps');
 DROP TRIGGER IF EXISTS trg_tender_preparations_refs_visible ON tender_preparations;
@@ -1049,14 +1073,50 @@ BEGIN
 END;
 $$;
 
--- Which tenant owns the WhatsApp number a message came from? (The webhook is signed by Meta for the
--- platform; the tenant is the one that registered that number.)
+-- Which business owns the (verified) WhatsApp number a message came from? (The webhook is signed by Meta for
+-- the platform; the business is the one whose number the platform verified.)
 CREATE OR REPLACE FUNCTION tenant_for_whatsapp(p_number text) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-    SELECT c.tenant_id FROM tenant_channels c JOIN tenants t ON t.id = c.tenant_id
-     WHERE c.kind = 'whatsapp' AND c.enabled AND t.status = 'active'
-       AND c.config -> 'numbers' ? p_number
-     LIMIT 2
+    SELECT w.tenant_id FROM whatsapp_numbers w JOIN tenants t ON t.id = w.tenant_id
+     WHERE w.number = p_number AND w.verified_at IS NOT NULL AND t.status = 'active'
+$$;
+
+-- A business asks for a number. It answers 'requested', 'already_yours' or 'unavailable' and never says who.
+CREATE OR REPLACE FUNCTION request_whatsapp_number(p_number text, p_actor text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    mine  uuid := app_tenant();
+    owner uuid;
+    ver   timestamptz;
+BEGIN
+    IF mine IS NULL THEN
+        RAISE EXCEPTION 'a business is required' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    INSERT INTO whatsapp_numbers (number, tenant_id, requested_by) VALUES (p_number, mine, p_actor)
+    ON CONFLICT (number) DO NOTHING;
+    SELECT tenant_id, verified_at INTO owner, ver FROM whatsapp_numbers WHERE number = p_number;
+    IF owner IS DISTINCT FROM mine THEN
+        RETURN 'unavailable';
+    END IF;
+    RETURN CASE WHEN ver IS NULL THEN 'requested' ELSE 'already_yours' END;
+END;
+$$;
+
+-- A business's own numbers and whether the platform has verified them.
+CREATE OR REPLACE FUNCTION my_whatsapp_numbers()
+RETURNS TABLE (number text, verified boolean, requested_at timestamptz, verified_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+    SELECT w.number, w.verified_at IS NOT NULL, w.requested_at, w.verified_at
+      FROM whatsapp_numbers w WHERE w.tenant_id = app_tenant() ORDER BY w.requested_at, w.number
+$$;
+
+-- A business gives a number up.
+CREATE OR REPLACE FUNCTION release_my_whatsapp_number(p_number text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    DELETE FROM whatsapp_numbers WHERE number = p_number AND tenant_id = app_tenant();
+    RETURN FOUND;
+END;
 $$;
 
 -- Platform-wide spend check: says whether the platform's daily ceiling is reached, with no numbers about
@@ -1332,6 +1392,8 @@ ALTER TABLE platform_audit_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY platform_only ON platform_audit_log USING (app_is_platform()) WITH CHECK (app_is_platform());
 ALTER TABLE tender_bid_registry ENABLE ROW LEVEL SECURITY;
 CREATE POLICY platform_only ON tender_bid_registry USING (app_is_platform()) WITH CHECK (app_is_platform());
+ALTER TABLE whatsapp_numbers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY platform_only ON whatsapp_numbers USING (app_is_platform()) WITH CHECK (app_is_platform());
 
 -- platform controls: everyone's code reads them (they override every tenant); only the platform changes them
 ALTER TABLE platform_controls ENABLE ROW LEVEL SECURITY;
@@ -1361,7 +1423,7 @@ GRANT SELECT, INSERT, UPDATE ON tenants TO govbid_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON platform_users, platform_sessions TO govbid_app;
 GRANT SELECT, INSERT ON platform_audit_log TO govbid_app;
 GRANT SELECT, UPDATE ON platform_controls TO govbid_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON tender_bid_registry TO govbid_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON tender_bid_registry, whatsapp_numbers TO govbid_app;
 GRANT SELECT ON current_bid_decisions, current_classifications, current_price_proposals,
     current_submission_packages, kb_usable_facts, rate_card_usable, price_benchmarks TO govbid_app;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO govbid_app;

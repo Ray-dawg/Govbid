@@ -12,6 +12,7 @@ import { bytes, fmtDateTime, LABEL_TEXT, TONE } from "@/lib/format"
 import { useSystem } from "@/lib/system"
 import { useAction, useQuery } from "@/lib/use-api"
 import type { Label, TenderDocument } from "@/lib/types"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 const STATUS: Record<string, { text: string; tone: keyof typeof TONE; meaning: string }> = {
   parsed: { text: "Read", tone: "ok", meaning: "The file was stored and its text was read." },
@@ -177,6 +178,7 @@ function UploadPanel({
   const [file, setFile] = useState<File | null>(null)
   const [replaces, setReplaces] = useState("")
   const [inputKey, setInputKey] = useState(0)
+  const { canWork } = useRole()
   const [result, setResult] = useState<UploadResult | null>(null)
 
   const upload = useAction(async () => {
@@ -217,7 +219,7 @@ function UploadPanel({
             <FieldLabel htmlFor="doc-file" className="text-xs text-ink60">
               The file you downloaded
             </FieldLabel>
-            <Input id="doc-file" key={inputKey} type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <Input id="doc-file" key={inputKey} type="file" disabled={!canWork} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           </div>
           <SelectField
             id="doc-replaces"
@@ -227,7 +229,7 @@ function UploadPanel({
             options={[["", "None: it is an addition"], ...replaceable.map((d) => [d.id, `${d.name} (${STATUS[d.status]?.text ?? d.status})`] as [string, string])]}
           />
           <div>
-            <Button type="submit" disabled={!file || upload.busy}>
+            <Button type="submit" disabled={!file || upload.busy || !canWork} title={canWork ? undefined : VIEWER_REASON}>
               {upload.busy ? "Uploading and reading…" : "Upload and read it"}
             </Button>
           </div>

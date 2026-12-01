@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { safeHref } from "@/components/bid/shared-bid"
-import { api, getToken, setToken, UNAUTHORIZED_EVENT } from "@/lib/api"
+import { api, UNAUTHORIZED_EVENT } from "@/lib/api"
 import { parseHash, useUnsavedGuard } from "@/lib/router"
 
 // Defects found by an independent review of the shared library, each pinned so it cannot come back.
@@ -33,12 +33,10 @@ describe("api client: an answer that cannot be read is an error", () => {
   })
 
   it("a download refused with 401 ends the session like any other request", async () => {
-    setToken("tok")
     const heard = vi.fn()
     window.addEventListener(UNAUTHORIZED_EVENT, heard)
     fetchMock.mockImplementation(() => reply(401, { detail: "expired" }))
     await expect(api.blob("/documents/1/download")).rejects.toMatchObject({ status: 401 })
-    expect(getToken()).toBeNull()
     expect(heard).toHaveBeenCalled()
     window.removeEventListener(UNAUTHORIZED_EVENT, heard)
   })

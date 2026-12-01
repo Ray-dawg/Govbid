@@ -21,11 +21,13 @@ import { KIND_TEXT, type Attachment, type RequiredForm } from "@/components/bid/
 import { api } from "@/lib/api"
 import { bytes, fmtDateTime } from "@/lib/format"
 import { useAction, useQuery } from "@/lib/use-api"
+import { useRole, VIEWER_REASON } from "@/lib/session"
 
 /** The files a person supplies (completed forms, supporting files) and the mandatory forms still owed. */
 export function FilesPanel({ bidId, onChanged }: { bidId: string; onChanged: () => void }) {
   const q = useQuery(() => api.get<{ attachments: Attachment[]; required_forms: RequiredForm[] }>(`/bids/${bidId}/attachments`), [bidId])
   const atts = q.data?.attachments ?? []
+  const { canWork } = useRole()
   const forms = q.data?.required_forms ?? []
   const covered = new Set(atts.filter((a) => a.active && a.requirement_id && (a.kind === "form" || a.kind === "not_applicable")).map((a) => a.requirement_id as string))
 
@@ -109,7 +111,7 @@ export function FilesPanel({ bidId, onChanged }: { bidId: string; onChanged: () 
                       <div className="flex items-center gap-2">
                         <Pill tone={covered.has(f.id) ? "ok" : "warn"}>{covered.has(f.id) ? "Covered" : "Not covered yet"}</Pill>
                         {!covered.has(f.id) && (
-                          <Button size="sm" variant="outline" onClick={() => setWaiving(f)}>
+                          <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setWaiving(f)}>
                             Does not apply…
                           </Button>
                         )}
@@ -142,7 +144,7 @@ export function FilesPanel({ bidId, onChanged }: { bidId: string; onChanged: () 
                         {a.note && <div className="mt-0.5 text-xs text-ink70">Reason given: {a.note}</div>}
                       </div>
                       {a.active && (
-                        <Button size="sm" variant="outline" onClick={() => setRemoving(a)}>
+                        <Button size="sm" variant="outline" disabled={!canWork} title={canWork ? undefined : VIEWER_REASON} onClick={() => setRemoving(a)}>
                           Withdraw…
                         </Button>
                       )}
@@ -168,6 +170,7 @@ export function FilesPanel({ bidId, onChanged }: { bidId: string; onChanged: () 
                   id="up-file"
                   ref={fileRef}
                   type="file"
+                  disabled={!canWork}
                   accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg"
                   onChange={(e) => {
                     const f = e.target.files?.[0] ?? null
@@ -216,7 +219,7 @@ export function FilesPanel({ bidId, onChanged }: { bidId: string; onChanged: () 
               </div>
               {upload.error && <ErrorNote className="md:col-span-2" error={upload.error} />}
               <div className="md:col-span-2">
-                <Button type="submit" size="sm" disabled={!file || !name.trim() || upload.busy}>
+                <Button type="submit" size="sm" disabled={!file || !name.trim() || upload.busy || !canWork} title={canWork ? undefined : VIEWER_REASON}>
                   {upload.busy ? "Uploading…" : "Add the file"}
                 </Button>
               </div>

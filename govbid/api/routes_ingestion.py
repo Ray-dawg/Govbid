@@ -1,35 +1,28 @@
-"""Tender ingestion: when the feed was read, what it changed, and each tender's history.
+"""Tender ingestion, READ ONLY for a business: when the feed was read, what it changed, and each tender's
+history. The tender data is shared by every business and written only by platform work.
 
-Everything is behind the session requirement. Starting a run only asks the system to read the
-public CanadaBuys open-data files; it never contacts a bid portal and spends nothing.
+Starting a run is platform administration (``POST /api/platform/ingestion/runs``, platform staff only): a
+business can never make the platform reach out, so it cannot be used to spend the platform's polite-access
+budget or to run shared work under a scope it does not have.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from typing import Literal, Optional
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, HTTPException, Query
 
-from govbid.api.deps import rate_limit, require_user
-from govbid.auth.service import Principal
 from govbid.db import get_db
-from govbid.ingestion.fetch import PoliteFetcher
-from govbid.ingestion.runner import run_ingestion
 from govbid.repo.bids import as_uuid
 from govbid.repo.errors import NotFound
-from govbid.safety import audit
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# How a manual run builds its downloader. A seam for tests, which swap the HTTP boundary.
-make_fetcher = PoliteFetcher
-
+# (who started a run is the platform's business, not a tenant's: no ``requested_by`` here)
 _RUN_COLUMNS = (
-    "id, feed, url, trigger, requested_by, status, started_at, finished_at, counts, error, "
+    "id, feed, url, trigger, status, started_at, finished_at, counts, error, "
     "http->>'sha256' AS sha256, http->>'etag' AS etag"
 )
 
@@ -72,51 +65,6 @@ async def get_run(run_id: str):
         (rid,),
     )
     return {"run": run, "rejects": rejects}
-
-
-class RunBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    feed: Literal["open", "new"] = "open"
-
-
-@router.post(
-    "/ingestion/runs",
-    status_code=202,
-    dependencies=[rate_limit("ingest", "RATE_LIMIT_EXPENSIVE")],
-)
-async def start_run(request: Request, body: RunBody, principal: Principal = Depends(require_user)):
-    """Read the public feed now. The work happens in the background; read the result from
-    ``GET /ingestion/runs``. A second request while one is running is refused."""
-    running = await get_db().fetch_val(
-        "SELECT EXISTS (SELECT 1 FROM feed_runs WHERE feed = %s AND status = 'running')",
-        (body.feed,),
-    )
-    if running:
-        raise HTTPException(status_code=409, detail="A run of this feed is already in progress.")
-    await audit.record(
-        "ingestion",
-        principal.email,
-        subject=body.feed,
-        detail={"requested": True, "feed": body.feed},
-    )
-
-    async def _go() -> None:
-        fetcher = make_fetcher()
-        try:
-            await run_ingestion(
-                feed=body.feed, trigger="manual", requested_by=principal.email, fetcher=fetcher
-            )
-        except Exception:
-            logger.exception("[ingest] manual run crashed")
-        finally:
-            await fetcher.aclose()
-
-    tasks: set[asyncio.Task] = request.app.state.__dict__.setdefault("ingest_tasks", set())
-    task = asyncio.create_task(_go(), name=f"ingest-{body.feed}")
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
-    return {"started": True, "feed": body.feed}
 
 
 _TENDER_COLUMNS = """

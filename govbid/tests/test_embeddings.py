@@ -171,7 +171,9 @@ async def test_embed_tools_return_results_or_error_dicts(db: Database, fake_open
 # ----------------------------------------------------------------------------- pipeline
 
 
-async def test_generate_all_embeddings_fills_only_missing_rows(db: Database, fake_openai):
+async def test_generate_all_embeddings_fills_only_missing_rows(
+    db: Database, fake_openai, as_platform
+):
     for i in range(5):
         await db.execute(
             "INSERT INTO awards (title, description) VALUES (%s, 'd')", (f"award {i}",)
@@ -188,7 +190,9 @@ async def test_generate_all_embeddings_fills_only_missing_rows(db: Database, fak
         await generate_all_embeddings("approval_queue", db=db)
 
 
-async def test_generation_failure_propagates_and_keeps_completed_batches(db: Database, fake_openai):
+async def test_generation_failure_propagates_and_keeps_completed_batches(
+    db: Database, fake_openai, as_platform
+):
     for i in range(4):
         await db.execute("INSERT INTO awards (title) VALUES (%s)", (f"award {i}",))
     FakeOpenAI.dims = 12  # provider returns the wrong width
@@ -197,7 +201,7 @@ async def test_generation_failure_propagates_and_keeps_completed_batches(db: Dat
     assert await db.fetch_val("SELECT count(*) FROM awards WHERE embedding IS NOT NULL") == 0
 
 
-async def test_embedding_audit_flags_zero_vectors(db: Database, fake_openai):
+async def test_embedding_audit_flags_zero_vectors(db: Database, fake_openai, as_platform):
     await db.execute("INSERT INTO awards (title) VALUES ('good')")
     await generate_all_embeddings("awards", db=db)
     audit = await audit_embeddings(db)

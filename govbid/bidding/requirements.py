@@ -98,14 +98,26 @@ async def extract_requirements(
     use_model = settings.REQUIREMENTS_LLM_ENABLED if use_model is None else use_model
     rfp = await load_rfp(db, rfp_id)
     model_only = False
+    shared_rows: list[dict[str, Any]] = []
     if rfp["tenant_id"] is None and current_scope().tenant_id is not None:
         # a shared tender asked about by a tenant: the rules part is everyone's (make sure it is there)
         with platform_scope(actor=requested_by):
             shared = await extract_requirements(
                 db, rfp_id, use_model=False, settings=settings, requested_by=requested_by
             )
-        if not use_model:
+        mine = await db.fetch_val(
+            "SELECT EXISTS (SELECT 1 FROM tender_documents WHERE rfp_id = %s "
+            "AND tenant_id = app_tenant())",
+            (rfp["id"],),
+        )
+        if not use_model and not mine:
             return shared
+        # only what is THIS business's own is stored here: items from a document it uploaded, and its model's
+        shared_rows = await db.fetch_all(
+            "SELECT criterion_id, source_quote FROM requirements "
+            "WHERE rfp_id = %s AND tenant_id IS NULL",
+            (rfp["id"],),
+        )
         model_only = True
     docs = await current_documents(db, rfp)
     done = await completeness(db, rfp)
@@ -143,7 +155,11 @@ async def extract_requirements(
         row = _fact_row(f)
         if row:
             rows.append(row)
-    rules_count = len(rows) if not model_only else 0
+    if model_only:
+        # the shared rules rows are already stored (for everyone): keep what is new to this business
+        known = {(r["criterion_id"], r["source_quote"]) for r in shared_rows}
+        rows = [r for r in rows if (r["criterion_id"], r["quote"]) not in known]
+    rules_count = len(rows)
 
     problems: list[str] = []
     if not done.complete:
@@ -178,11 +194,6 @@ async def extract_requirements(
         problems.append(
             "rules only: the model stage is off, so unnumbered requirements are not extracted"
         )
-
-    if model_only:
-        rows = [
-            r for r in rows if r["origin"] != "rules"
-        ]  # the shared rules rows are already stored
 
     # "complete" means nothing was missed that this run set out to read; rules-only is complete for what
     # rules can do, provided every document was read.

@@ -472,6 +472,9 @@ class Applier:
                 "changed_fields": changed,
                 "material": bool(material),
                 "material_fields": material,
+                # a change of status is its own event (cancelled, closed, reopened) and stops the bid
+                # once, under its own name; an amendment stops it only when nothing else already does
+                "stops_inflight": bool(material) and target == ex.status,
             },
         )
 

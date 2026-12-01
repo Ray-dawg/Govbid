@@ -2,6 +2,7 @@
 
 import { Icons } from "./icons"
 import { hrefFor, navigate, type PageId } from "@/lib/router"
+import { useSession } from "@/lib/session"
 import { useSystem } from "@/lib/system"
 
 interface SidebarProps {
@@ -18,11 +19,12 @@ const navItems: { page: PageId; icon: keyof typeof Icons; label: string; badge?:
   { page: "knowledge", icon: "Briefcase", label: "Company facts" },
   { page: "notifications", icon: "Clock", label: "Inbox", badge: "inbox" },
   { page: "activity", icon: "Pulse", label: "Audit log" },
-  { page: "settings", icon: "Gear", label: "Controls" },
+  { page: "settings", icon: "Gear", label: "Settings" },
 ]
 
 export function Sidebar({ expanded, onToggle, current }: SidebarProps) {
   const { waiting, unread } = useSystem()
+  const { tenant } = useSession()
   const counts = { queue: waiting, inbox: unread }
   const active: PageId = current === "bid" ? "pipeline" : current
 
@@ -43,7 +45,9 @@ export function Sidebar({ expanded, onToggle, current }: SidebarProps) {
         {expanded && (
           <div className="overflow-hidden">
             <div className="text-sm font-semibold text-ink95">GovBid AI</div>
-            <div className="text-[10px] text-ink60">CanadaBuys bid desk</div>
+            <div className="truncate text-[10px] text-ink60" title={tenant?.name}>
+              {tenant?.name ?? "CanadaBuys bid desk"}
+            </div>
           </div>
         )}
       </div>

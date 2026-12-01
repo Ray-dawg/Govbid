@@ -1,89 +1,156 @@
 "use client"
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
-import { api, ApiError, getToken, setToken, UNAUTHORIZED_EVENT } from "./api"
-import type { LoginResponse, User } from "./types"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { api, ApiError, isSuspended, SUSPENDED_EVENT, UNAUTHORIZED_EVENT } from "./api"
+import type { LoginResponse, Me, Role, TenantRef, User } from "./types"
+
+// The session lives on the server, in an HttpOnly cookie script cannot read. What this module keeps in memory is
+// only who the server says is signed in (GET /api/auth/me): no token, nothing written to any browser storage.
 
 type Status = "checking" | "signed_out" | "signed_in"
 
-interface Session {
+export interface Session {
   status: Status
   user: User | null
+  tenant: TenantRef | null
+  /** the server's own sentence when the business is suspended; the whole app then shows the suspended screen */
+  suspended: string | null
   signIn: (email: string, password: string) => Promise<void>
   signOut: () => Promise<void>
   /** why the session ended, if the server ended it (shown on the sign-in screen) */
   notice: string | null
 }
 
-const Ctx = createContext<Session | null>(null)
+export const SessionContext = createContext<Session | null>(null)
 
 export function useSession(): Session {
-  const v = useContext(Ctx)
+  const v = useContext(SessionContext)
   if (!v) throw new Error("useSession must be used inside <SessionProvider>")
   return v
 }
 
+export interface RoleInfo {
+  role: Role | null
+  /** viewer: may read, may not change anything */
+  isViewer: boolean
+  /** approver or owner: may work bids, approve and reject, edit drafts, upload documents, confirm or cancel submissions */
+  canWork: boolean
+  /** owner only: controls, verifying facts and rates, team, mailboxes, settings, support access, export */
+  isOwner: boolean
+}
+
+/** What the signed-in person's role allows. The server enforces the same rules; this only keeps people from clicking what will be refused. */
+export function useRole(): RoleInfo {
+  const { user } = useSession()
+  const role = user?.role ?? null
+  return {
+    role,
+    isViewer: role === "viewer",
+    canWork: role === "approver" || role === "owner",
+    isOwner: role === "owner",
+  }
+}
+
+export const VIEWER_REASON = "Your role is viewer: you can read but not change anything."
+export const APPROVER_REASON = "An approver or owner is needed to do this."
+export const OWNER_REASON = "Only an owner can do this."
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>("checking")
   const [user, setUser] = useState<User | null>(null)
+  const [tenant, setTenant] = useState<TenantRef | null>(null)
+  const [suspended, setSuspended] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const statusRef = useRef<Status>("checking")
+  const setBoth = useCallback((s: Status) => {
+    statusRef.current = s
+    setStatus(s)
+  }, [])
 
-  // On load: if a token is kept for this tab, ask the server whether it is still good.
+  // On load: the cookie is invisible to script, so ask the server who (if anyone) is signed in.
   useEffect(() => {
     let alive = true
-    if (!getToken()) {
-      setStatus("signed_out")
-      return
-    }
     api
-      .get<User>("/auth/me")
-      .then((u) => {
+      .get<Me>("/auth/me")
+      .then((me) => {
         if (!alive) return
-        setUser(u)
-        setStatus("signed_in")
+        setUser({ id: me.id, email: me.email, role: me.role })
+        setTenant(me.tenant)
+        setBoth("signed_in")
       })
       .catch((e) => {
         if (!alive) return
-        // A 401 already cleared the token. Anything else (server down) leaves it, but we cannot show data.
-        setStatus("signed_out")
+        if (isSuspended(e)) {
+          // A session exists but the business is suspended: say so, with a way to sign out.
+          setSuspended((e as ApiError).detail)
+          setBoth("signed_in")
+          return
+        }
+        setBoth("signed_out")
+        // 401 just means nobody is signed in. Anything else (server down) is worth saying: we cannot show data.
         setNotice(e instanceof ApiError && e.status !== 401 ? e.detail : null)
       })
     return () => {
       alive = false
     }
-  }, [])
+  }, [setBoth])
 
   // Any 401 from any request ends the session everywhere at once.
   useEffect(() => {
     const on = () => {
       setUser(null)
-      setStatus("signed_out")
+      setTenant(null)
+      setSuspended(null)
+      setBoth("signed_out")
       setNotice("Your session has ended. Sign in again.")
     }
     window.addEventListener(UNAUTHORIZED_EVENT, on)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, on)
+  }, [setBoth])
+
+  // A suspended business is refused everywhere; the whole app then shows that, in the server's words.
+  useEffect(() => {
+    const on = (e: Event) => {
+      if (statusRef.current !== "signed_in") return
+      const d = (e as CustomEvent<string>).detail
+      setSuspended(typeof d === "string" && d ? d : "This business is suspended. Contact the platform operator.")
+    }
+    window.addEventListener(SUSPENDED_EVENT, on)
+    return () => window.removeEventListener(SUSPENDED_EVENT, on)
   }, [])
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const r = await api.post<LoginResponse>("/auth/login", { email, password })
-    setToken(r.access_token)
-    setUser(r.user)
-    setNotice(null)
-    setStatus("signed_in")
-  }, [])
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const r = await api.post<LoginResponse>("/auth/login", { email, password })
+      setUser(r.user)
+      setTenant(r.tenant)
+      setSuspended(null)
+      setNotice(null)
+      setBoth("signed_in")
+    },
+    [setBoth],
+  )
 
   const signOut = useCallback(async () => {
+    let note: string | null = null
     try {
       await api.post("/auth/logout")
-    } catch {
-      /* the token is dropped here regardless; the server expires it anyway */
+    } catch (e) {
+      // The session cookie can only be cleared by the server. If it did not answer, say so rather than pretend.
+      if (!(e instanceof ApiError && e.status === 401)) {
+        note = `Signed out here, but the server did not confirm it (${e instanceof Error ? e.message : "no answer"}). Close this browser window if you are on a shared computer.`
+      }
     }
-    setToken(null)
     setUser(null)
-    setNotice(null)
-    setStatus("signed_out")
-  }, [])
+    setTenant(null)
+    setSuspended(null)
+    setNotice(note)
+    setBoth("signed_out")
+  }, [setBoth])
 
-  const value = useMemo(() => ({ status, user, signIn, signOut, notice }), [status, user, signIn, signOut, notice])
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+  const value = useMemo<Session>(
+    () => ({ status, user, tenant, suspended, signIn, signOut, notice }),
+    [status, user, tenant, suspended, signIn, signOut, notice],
+  )
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

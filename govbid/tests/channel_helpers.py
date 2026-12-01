@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from govbid.db import Database, Jsonb
+from govbid.db.scope import current_tenant_id, platform_scope
 
 _BID = {
     "SMTP_HOST": "host",
@@ -49,7 +50,16 @@ async def set_channels(db: Database, **env: Any) -> None:
         await _merge(db, "notify", note, None)
     if "WHATSAPP_ALLOWED_SENDERS" in env:
         numbers = [n.strip() for n in str(env["WHATSAPP_ALLOWED_SENDERS"]).split(",") if n.strip()]
-        await _merge(db, "whatsapp", {"numbers": numbers}, True)
+        await _merge(db, "whatsapp", {}, True)
+        mine = current_tenant_id()
+        for n in numbers:  # the platform has verified that these numbers really are this business's
+            with platform_scope():
+                await db.execute(
+                    "INSERT INTO whatsapp_numbers (number, tenant_id, requested_by, verified_at, verified_by) "
+                    "VALUES (%s, %s, 'test-setup', now(), 'test-setup') ON CONFLICT (number) DO UPDATE "
+                    "SET tenant_id = EXCLUDED.tenant_id, verified_at = now(), verified_by = 'test-setup'",
+                    (n, mine),
+                )
     unknown = set(env) - set(_BID) - set(_NOTIFY) - {"WHATSAPP_ALLOWED_SENDERS"}
     if unknown:
         raise AssertionError(f"not a channel setting: {sorted(unknown)}")
