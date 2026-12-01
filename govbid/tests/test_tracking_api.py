@@ -100,7 +100,7 @@ async def test_the_inbox_lists_filters_and_marks_read(db: Database, client):
 async def test_a_notification_shows_what_became_of_its_deliveries(
     db: Database, client, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await notify.publish([draft("d", "urgent")], db=db)
     n = (await client.get("/api/notifications")).json()["notifications"][0]
     assert n["deliveries"] == [
@@ -128,8 +128,8 @@ async def test_channels_say_why_nothing_would_leave(db: Database, client):
 async def test_channels_show_a_ready_setup_without_the_full_address(
     db: Database, client, smtp_sink: SinkHandler, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_email(monkeypatch)
-    alert_whatsapp(monkeypatch)
+    await alert_email(db)
+    await alert_whatsapp(db)
     await go_live(db)
     body = (await client.get("/api/notifications/channels")).json()
     assert body["email"] == {"destination": "o***@company.example", "ready": True, "problem": None}
@@ -145,14 +145,16 @@ async def test_channels_show_a_ready_setup_without_the_full_address(
 async def test_a_whatsapp_number_off_the_allowlist_is_reported_not_ready(
     db: Database, client, monkeypatch
 ):
-    monkeypatch.setenv("NOTIFY_WHATSAPP_TO", "15559998888")
+    from .channel_helpers import set_channels
+
+    await set_channels(db, NOTIFY_WHATSAPP_TO="15559998888", WHATSAPP_ALLOWED_SENDERS="15550001111")
     monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "P")
     monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "t")
     from govbid.config import get_settings
 
     get_settings.cache_clear()
     body = (await client.get("/api/notifications/channels")).json()
-    assert body["whatsapp"]["ready"] is False and "allowlist" in body["whatsapp"]["problem"]
+    assert body["whatsapp"]["ready"] is False and "registered" in body["whatsapp"]["problem"]
 
 
 # ================================================================================ test alert
@@ -161,7 +163,7 @@ async def test_a_whatsapp_number_off_the_allowlist_is_reported_not_ready(
 async def test_a_test_alert_reaches_the_inbox_and_rehearses_in_dry_run(
     db: Database, client, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     r = await client.post("/api/notifications/test", json={"severity": "urgent"})
     assert r.status_code == 200
     assert [d["status"] for d in r.json()["deliveries"]] == ["would_send"]
@@ -173,7 +175,7 @@ async def test_a_test_alert_reaches_the_inbox_and_rehearses_in_dry_run(
 async def test_a_test_alert_goes_out_when_live_and_is_held_by_the_kill_switch(
     db: Database, client, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await kill(db)
     held = (await client.post("/api/notifications/test")).json()

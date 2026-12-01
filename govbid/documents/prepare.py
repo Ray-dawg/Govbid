@@ -3,6 +3,11 @@
 ``prepare_tender`` is idempotent and resumable: run it twice and the second run does nothing new
 unless the tender, its documents, or the rules changed. ``due`` lists the tenders that need it,
 soonest closing first, for the scheduler and the CLI.
+
+Reading a shared tender (downloading its documents, classifying it by rules, extracting its requirements
+by rules) is PLATFORM work done once for every tenant; it runs with no tenant and cannot see a tenant's
+bid. What a tenant then does about it (its human queue, its hard stops) is ``settle``, run inside that
+tenant's scope. A private tender (one a tenant uploaded) is entirely the tenant's and is read in its scope.
 """
 
 from __future__ import annotations
@@ -13,11 +18,20 @@ from typing import Any
 
 from govbid.bidding.requirements import extract_requirements
 from govbid.bidding.service import evaluate_bid
-from govbid.classification.service import ACTOR, Outcome, classify, load_rfp
+from govbid.classification.service import (
+    ACTOR,
+    Outcome,
+    classify,
+    current_documents,
+    load_rfp,
+    sync_queue,
+)
 from govbid.config import Settings, get_settings
 from govbid.db import Database, get_db
+from govbid.db.scope import current_scope, platform_scope, tenant_scope
+from govbid.documents import language
 from govbid.documents.fetch import DocumentFetcher
-from govbid.documents.service import fetch_documents
+from govbid.documents.service import completeness, fetch_documents
 from govbid.repo import escalations as esc
 from govbid.repo.bids import as_uuid
 from govbid.safety import audit
@@ -46,7 +60,7 @@ async def due(limit: int, *, db: Database | None = None) -> list[str]:
         """
         SELECT r.id FROM rfps r
           LEFT JOIN tender_preparations p ON p.rfp_id = r.id
-         WHERE r.status = 'active'
+         WHERE r.status = 'active' AND r.tenant_id IS NULL
            AND r.reference_number IS NOT NULL
            AND r.scope_status <> 'out_of_scope'
            AND (r.closing_date IS NULL OR r.closing_date > now())
@@ -74,9 +88,88 @@ async def prepare_tender(
     force: bool = False,
     requested_by: str = ACTOR,
 ) -> PrepareResult:
+    """Read a tender (platform work for a shared tender), then, if a tenant asked, settle it for them."""
     db = db or get_db()
-    settings = settings or get_settings()
     rid = as_uuid(rfp_id)
+    caller = current_scope().tenant_id
+    rfp = await load_rfp(db, rid)  # whatever the caller can see: a shared tender or its own
+    owner = rfp["tenant_id"]
+    reading = platform_scope(actor=requested_by) if owner is None else tenant_scope(owner)
+    with reading:
+        result = await _prepare_shared(
+            db,
+            rid,
+            fetcher=fetcher,
+            settings=settings,
+            llm=llm,
+            force=force,
+            requested_by=requested_by,
+        )
+    if caller is not None and result.status == "done":
+        with tenant_scope(caller, actor=requested_by):
+            result.queue_kind = await settle(db, rid, requested_by=requested_by)
+    return result
+
+
+async def settle(db: Database, rfp_id: Any, *, requested_by: str = ACTOR) -> str | None:
+    """A tenant's reaction to a prepared tender: its own human-queue item and its own hard stops.
+
+    Runs inside a tenant's scope. Returns the kind of queue item now open (or None)."""
+    rid = as_uuid(rfp_id)
+    rfp = await load_rfp(db, rid)
+    cls = await db.fetch_one("SELECT * FROM current_classifications WHERE rfp_id = %s", (rid,))
+    if cls is None:
+        return None
+    done = await completeness(db, rfp)
+    docs = await current_documents(db, rfp)
+    langs = [d["language"] or "unknown" for d in docs if d["text"]] or [
+        cls["language"] or "unknown"
+    ]
+    lang = cls["language"] or language.combine(langs)
+    kind = await sync_queue(db, rfp, cls, done, lang)
+    if cls["autonomous_eligible"]:
+        await evaluate_bid(db, rid)
+    await db.execute(
+        "UPDATE bid_state SET queue_sync_classification = %s WHERE rfp_id = %s", (cls["id"], rid)
+    )
+    return kind
+
+
+async def settle_pending(*, limit: int = 100, db: Database | None = None) -> int:
+    """Level-triggered: settle this tenant's bids whose tender was (re)classified since they last were."""
+    db = db or get_db()
+    rows = await db.fetch_all(
+        """
+        SELECT b.rfp_id FROM bid_state b
+          JOIN current_classifications c ON c.rfp_id = b.rfp_id
+         WHERE b.current_stage <> 'submitted'
+           AND c.tenant_id IS NULL  -- the platform's reading of a shared tender; a tenant's own is settled when made
+           AND b.queue_sync_classification IS DISTINCT FROM c.id
+         ORDER BY c.created_at LIMIT %s
+        """,
+        (limit,),
+    )
+    n = 0
+    for r in rows:
+        try:
+            await settle(db, r["rfp_id"], requested_by="system:prepare")
+            n += 1
+        except Exception:  # noqa: BLE001 - one bid must not stop the rest
+            logger.exception("[prepare] could not settle bid %s", r["rfp_id"])
+    return n
+
+
+async def _prepare_shared(
+    db: Database,
+    rid: Any,
+    *,
+    fetcher: DocumentFetcher | None,
+    settings: Settings | None,
+    llm: Any,
+    force: bool,
+    requested_by: str,
+) -> PrepareResult:
+    settings = settings or get_settings()
     rfp = await load_rfp(db, rid)
     if rfp["scope_status"] == "out_of_scope":
         return PrepareResult(str(rid), "skipped", "the tender is outside the owner's scope")
@@ -112,7 +205,7 @@ async def prepare_tender(
             "finished_at = now(), updated_at = now() WHERE rfp_id = %s",
             (f"{type(exc).__name__}: {exc}"[:1000], rid),
         )
-        if attempts >= MAX_ATTEMPTS:
+        if attempts >= MAX_ATTEMPTS and current_scope().tenant_id is not None:
             async with db.transaction() as conn:
                 await esc.raise_escalation(
                     conn,
@@ -133,8 +226,6 @@ async def prepare_tender(
     # Requirements are read by rules for every prepared tender (free). The hard stops are evaluated for
     # the ones that could be bid on unattended, the only ones a model might be asked about.
     await extract_requirements(db, rid, use_model=False, requested_by=requested_by)
-    if cls["autonomous_eligible"]:
-        await evaluate_bid(db, rid)
     await db.execute(
         """
         UPDATE tender_preparations
@@ -182,15 +273,25 @@ async def prepare_tender(
 async def prepare_due(
     *, limit: int, fetcher: DocumentFetcher | None = None, db: Database | None = None
 ) -> list[PrepareResult]:
-    """Prepare up to ``limit`` tenders that need it, one at a time (the fetcher paces itself)."""
+    """Prepare up to ``limit`` shared tenders that need it, one at a time (the fetcher paces itself).
+
+    This is platform work. When it is done every tenant settles its own bids on what was prepared."""
+    from govbid.tenancy import fanout
+
     db = db or get_db()
     own = fetcher is None
     fetcher = fetcher or DocumentFetcher()
     results: list[PrepareResult] = []
     try:
-        for rid in await due(limit, db=db):
-            results.append(await prepare_tender(rid, db=db, fetcher=fetcher))
+        with platform_scope(actor=ACTOR):
+            for rid in await due(limit, db=db):
+                results.append(await prepare_tender(rid, db=db, fetcher=fetcher))
     finally:
         if own:
             await fetcher.aclose()
+
+    async def settle_mine() -> int:
+        return await settle_pending(db=db)
+
+    await fanout.for_each_tenant(settle_mine, actor=ACTOR, db=db)
     return results

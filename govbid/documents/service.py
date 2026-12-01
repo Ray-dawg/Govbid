@@ -232,7 +232,7 @@ async def fetch_documents(
             """
             INSERT INTO tender_documents (rfp_id, origin, source_url, name, host)
             VALUES (%s, 'feed', %s, %s, %s)
-            ON CONFLICT (rfp_id, source_url) WHERE parent_id IS NULL
+            ON CONFLICT (rfp_id, source_url, tenant_key(tenant_id)) WHERE parent_id IS NULL
             DO UPDATE SET updated_at = now()
             RETURNING id
             """,
@@ -240,7 +240,8 @@ async def fetch_documents(
         )
         row = await db.fetch_one("SELECT * FROM tender_documents WHERE id = %s", (doc_id,))
         assert row is not None
-        stored = bool(row["storage_key"]) and storage.exists(row["storage_key"])
+        shared = row["tenant_id"] is None
+        stored = bool(row["storage_key"]) and storage.exists(row["storage_key"], shared=shared)
         if row["status"] in ("parsed", "external") and not force:
             continue
         if row["resolved_by"] is not None and not force:
@@ -249,7 +250,7 @@ async def fetch_documents(
             continue  # we hold the bytes and they will not parse any better; a human decides
 
         if stored and force:
-            data = await asyncio.to_thread(storage.get, row["storage_key"])
+            data = await asyncio.to_thread(storage.get, row["storage_key"], shared=shared)
             await _store_and_parse(db, rfp_id, doc_id, data, row["name"], settings, depth=0)
             continue
 
@@ -315,7 +316,7 @@ async def add_upload(
         """
         INSERT INTO tender_documents (rfp_id, origin, source_url, name, host)
         VALUES (%s, 'upload', %s, %s, 'upload')
-        ON CONFLICT (rfp_id, source_url) WHERE parent_id IS NULL
+        ON CONFLICT (rfp_id, source_url, tenant_key(tenant_id)) WHERE parent_id IS NULL
         DO UPDATE SET updated_at = now()
         RETURNING id
         """,

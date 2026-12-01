@@ -154,12 +154,15 @@ async def download_document(document_id: str):
     except NotFound:
         raise HTTPException(status_code=404, detail="Document not found") from None
     row = await get_db().fetch_one(
-        "SELECT name, storage_key FROM tender_documents WHERE id = %s", (did,)
+        "SELECT name, storage_key, tenant_id FROM tender_documents WHERE id = %s", (did,)
     )
     if row is None or not row["storage_key"]:
         raise HTTPException(status_code=404, detail="No stored copy of this document")
     try:
-        data = await asyncio.to_thread(storage.get, row["storage_key"])
+        # a shared tender document lives in the shared store; a business's own upload in its own
+        data = await asyncio.to_thread(
+            storage.get, row["storage_key"], shared=row["tenant_id"] is None
+        )
     except storage.StorageError:
         raise HTTPException(
             status_code=500, detail="The stored copy is missing or damaged"

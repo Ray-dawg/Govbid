@@ -1,10 +1,15 @@
-"""System controls: kill switch, global dry-run, unattended value cap, token/spend budgets.
+"""System controls at two levels.
 
-All controls live in the single-row ``system_controls`` table. Every default is the safe one:
-the kill switch is off but a MISSING row counts as engaged, dry-run is ON, the unattended value
-cap is 0 (nothing may act unattended), and budgets are 0 (nothing may be spent until an operator
-sets one). No agent tool can reach this table; only the authenticated admin API changes it, and
-the database records every change in the append-only audit log.
+Each tenant has its own row in ``system_controls``: kill switch, dry-run, unattended value cap,
+autonomous channels and token / spend budgets. Every default is the safe one: the kill switch is off but a
+MISSING row counts as engaged, dry-run is ON, the unattended value cap is 0 (nothing may act unattended),
+and budgets are 0 (nothing may be spent until an owner sets one).
+
+Above them sits the platform's own ``platform_controls``: a global kill switch and a global daily budget
+ceiling that override every tenant. A suspended tenant is halted the same way. What the rest of the code
+asks (``Controls.kill_switch``) is therefore the EFFECTIVE answer: halted if the tenant's own switch, the
+platform's switch, or the tenant's suspension says so. No agent tool can reach any of these tables; only
+the authenticated API changes them, and the database records every change in the append-only audit log.
 """
 
 from __future__ import annotations
@@ -47,10 +52,17 @@ class Controls:
     per_bid_spend_budget_usd: float
     updated_at: Any = None
     updated_by: str | None = None
+    # Why it is halted, when it is: the effective kill_switch is the OR of these three.
+    tenant_kill_switch: bool = False
+    platform_kill_switch: bool = False
+    tenant_suspended: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "kill_switch": self.kill_switch,
+            "tenant_kill_switch": self.tenant_kill_switch,
+            "platform_kill_switch": self.platform_kill_switch,
+            "tenant_suspended": self.tenant_suspended,
             "dry_run": self.dry_run,
             "unattended_value_cap": self.unattended_value_cap,
             "autonomous_channels": list(self.autonomous_channels),
@@ -77,14 +89,19 @@ EDITABLE_FIELDS: dict[str, type] = {
 
 
 async def get_controls(*, db: Database | None = None) -> Controls:
-    row = await (db or get_db()).fetch_one("SELECT * FROM system_controls WHERE singleton")
+    db = db or get_db()
+    row = await db.fetch_one("SELECT * FROM system_controls")  # row-level security: this tenant's
     if row is None:
-        # Fail closed: without a controls row nothing is allowed to run.
+        # Fail closed: without a controls row (or without a tenant) nothing is allowed to run.
         raise KillSwitchEngaged(
-            "system_controls row is missing; treating the kill switch as engaged"
+            "this tenant's controls row is missing; treating the kill switch as engaged"
         )
+    platform = await db.fetch_one("SELECT kill_switch FROM platform_controls WHERE singleton")
+    tenant = await db.fetch_one("SELECT status FROM tenants WHERE id = %s", (row["tenant_id"],))
+    platform_kill = True if platform is None else bool(platform["kill_switch"])
+    suspended = tenant is None or tenant["status"] != "active"
     return Controls(
-        kill_switch=row["kill_switch"],
+        kill_switch=bool(row["kill_switch"]) or platform_kill or suspended,
         dry_run=row["dry_run"],
         unattended_value_cap=float(row["unattended_value_cap"]),
         autonomous_channels=tuple(row["autonomous_channels"] or ()),
@@ -94,6 +111,9 @@ async def get_controls(*, db: Database | None = None) -> Controls:
         per_bid_spend_budget_usd=float(row["per_bid_spend_budget_usd"]),
         updated_at=row["updated_at"],
         updated_by=row["updated_by"],
+        tenant_kill_switch=bool(row["kill_switch"]),
+        platform_kill_switch=platform_kill,
+        tenant_suspended=suspended,
     )
 
 
@@ -125,7 +145,8 @@ async def update_controls(
     assignments.append("updated_by = %s")
     params.append(updated_by)
     await (db or get_db()).execute(
-        f"UPDATE system_controls SET {', '.join(assignments)} WHERE singleton", params
+        f"UPDATE system_controls SET {', '.join(assignments)} WHERE tenant_id = app_tenant()",
+        params,
     )
     return await get_controls(db=db)
 
@@ -134,6 +155,12 @@ async def assert_running(*, db: Database | None = None) -> Controls:
     """Raise :class:`KillSwitchEngaged` if the kill switch is on. Call before any autonomous work."""
     controls = await get_controls(db=db)
     if controls.kill_switch:
+        if controls.platform_kill_switch:
+            raise KillSwitchEngaged(
+                "the platform kill switch is engaged; autonomous work is halted"
+            )
+        if controls.tenant_suspended:
+            raise KillSwitchEngaged("this tenant is suspended; autonomous work is halted")
         raise KillSwitchEngaged("kill switch is engaged; autonomous work is halted")
     return controls
 
@@ -246,6 +273,10 @@ async def assert_can_spend(rfp_id: Any = None, *, db: Database | None = None) ->
     when set (> 0) and require the per-token prices to be configured; otherwise they refuse.
     """
     controls = await assert_running(db=db)
+    # The platform's own ceiling over every tenant (it says whether it is reached, never anyone's numbers).
+    refusal = await (db or get_db()).fetch_val("SELECT platform_budget_refusal(%s)", (day_start(),))
+    if refusal:
+        raise BudgetExceeded(str(refusal))
     today = await usage_today(db=db)
     if today["tokens"] >= controls.daily_token_budget:
         raise BudgetExceeded(

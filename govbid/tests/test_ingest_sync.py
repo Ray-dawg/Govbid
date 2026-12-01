@@ -612,9 +612,9 @@ async def test_an_unreachable_feed_fails_the_run_and_changes_nothing(db: Databas
     assert ok.status == "succeeded"
 
 
-async def test_a_failure_while_applying_rolls_the_whole_feed_back(db: Database):
+async def test_a_failure_while_applying_rolls_the_whole_feed_back(db: Database, owner_db: Database):
     """A real database error half way through leaves no tender, version, event or bid behind."""
-    await db.execute("ALTER TABLE rfps ADD CONSTRAINT boom CHECK (title <> 'EXPLODE')")
+    await owner_db.execute("ALTER TABLE rfps ADD CONSTRAINT boom CHECK (title <> 'EXPLODE')")
     rows = list(SNAPSHOT)
     rows[40] = edited(rows[40], title="EXPLODE")
     [summary] = await ingest(db, host_for(rows), reconcile=False)

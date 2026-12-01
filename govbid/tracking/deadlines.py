@@ -23,8 +23,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from govbid.config import Settings, get_settings
+from govbid.config import Settings
 from govbid.db import Database, get_db
+from govbid.tenancy.effective import effective_settings
 from govbid.tracking import notify
 from govbid.tracking.notify import Draft
 
@@ -164,7 +165,7 @@ def reminder_draft(t: Tracked, now: datetime, settings: Settings) -> Draft | Non
 async def scan(
     *, db: Database | None = None, settings: Settings | None = None, now: datetime | None = None
 ) -> list[Draft]:
-    settings = settings or get_settings()
+    settings = settings or await effective_settings(db)
     now = now or datetime.now(UTC)
     drafts = []
     for t in await tracked_bids(db=db):
@@ -178,7 +179,7 @@ async def upcoming(
     *, db: Database | None = None, settings: Settings | None = None, now: datetime | None = None
 ) -> list[dict[str, Any]]:
     """Every tracked bid with its closing time, how long is left, and what it is waiting on (for the app)."""
-    settings = settings or get_settings()
+    settings = settings or await effective_settings(db)
     now = now or datetime.now(UTC)
     out = []
     for t in await tracked_bids(db=db):

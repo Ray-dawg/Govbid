@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 import httpx
+import psycopg
 import pymupdf
 import pytest
 from starlette.testclient import TestClient
@@ -43,7 +44,8 @@ async def test_health_reports_unhealthy_when_the_database_is_gone(
 async def test_health_reports_degraded_when_migrations_are_pending(
     client: httpx.AsyncClient, db: Database
 ):
-    await db.execute("DELETE FROM schema_migrations WHERE version = '010_reconcile_schema'")
+    with psycopg.connect(db.owner_dsn, autocommit=True) as owner:  # type: ignore[attr-defined]
+        owner.execute("DELETE FROM schema_migrations WHERE version = '010_reconcile_schema'")
     r = await client.get("/api/health")
     assert r.status_code == 503
     assert r.json()["status"] == "degraded"

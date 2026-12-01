@@ -41,7 +41,7 @@ async def record_step(
         """
         INSERT INTO bid_steps (rfp_id, stage_seq, stage, agent_name, result, tokens_used)
         VALUES (%s, %s, %s, %s, %s, %s)
-        ON CONFLICT (rfp_id, stage_seq, agent_name) DO NOTHING
+        ON CONFLICT (tenant_id, rfp_id, stage_seq, agent_name) DO NOTHING
         """,
         (
             as_uuid(rfp_id),

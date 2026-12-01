@@ -14,7 +14,8 @@ _BID_COLUMNS = """
     r.estimated_value, r.closing_date, r.published_date, r.source, r.source_url,
     r.status AS rfp_status, r.created_at,
     b.current_stage AS stage, b.priority, b.qualification_score AS score,
-    b.go_no_go, b.assigned_to, b.stage_entered_at, b.autodrive, r.scope_status, r.notice_type
+    b.go_no_go, b.assigned_to, b.stage_entered_at, b.autodrive,
+    COALESCE(b.scope_decision, r.scope_status) AS scope_status, r.notice_type
 """
 _FROM = "FROM rfps r JOIN bid_state b ON b.rfp_id = r.id"
 

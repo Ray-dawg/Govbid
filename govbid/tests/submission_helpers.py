@@ -11,10 +11,11 @@ import asyncio
 import json
 import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from aiosmtpd.controller import Controller
 
 from govbid.config import get_settings
@@ -23,6 +24,7 @@ from govbid.kb import service as kb
 from govbid.repo import approvals
 from govbid.safety import controls
 
+from .channel_helpers import set_channels
 from .conftest import force_stage, make_biddable_bid, make_priced
 
 HUMAN = "ray@example.test"
@@ -63,18 +65,23 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture
-def smtp_sink(monkeypatch: pytest.MonkeyPatch) -> Iterator[SinkHandler]:
+@pytest_asyncio.fixture
+async def smtp_sink(db: Database, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SinkHandler]:
+    """A loopback mail server, and THIS test's business pointed at it as its own bid mailbox."""
     handler = SinkHandler()
     port = _free_port()
     controller = Controller(handler, hostname="127.0.0.1", port=port)
     controller.start()
-    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
-    monkeypatch.setenv("SMTP_PORT", str(port))
-    monkeypatch.setenv("SMTP_SECURITY", "none")
     monkeypatch.setenv("SMTP_TIMEOUT_SECONDS", "2")
-    monkeypatch.setenv("SUBMISSION_FROM", "bids@company.example")
     get_settings.cache_clear()
+    await set_channels(
+        db,
+        SMTP_HOST="127.0.0.1",
+        SMTP_PORT=port,
+        SMTP_SECURITY="none",
+        SUBMISSION_FROM="bids@company.example",
+        SUBMISSION_LEGAL_NAME=LEGAL_NAME,
+    )
     try:
         yield handler
     finally:

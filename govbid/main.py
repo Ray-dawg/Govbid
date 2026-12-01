@@ -113,12 +113,15 @@ _ROUTER_MODULES = (
     "routes_kb",
     "routes_submission",
     "routes_tracking",
+    "routes_tenant",
+    "routes_platform",
     "routes_whatsapp",
 )
 
 # Modules that do NOT get the blanket session requirement. Keep this list short and reviewed:
 # the test suite asserts that every other route answers 401 without a valid session.
-_PUBLIC_MODULES = frozenset({"routes_health", "routes_auth", "routes_whatsapp"})
+# (routes_platform authenticates its own staff, a separate kind of account, route by route.)
+_PUBLIC_MODULES = frozenset({"routes_health", "routes_auth", "routes_whatsapp", "routes_platform"})
 
 
 def create_app() -> FastAPI:
@@ -140,7 +143,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=[o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
         allow_credentials=False,
     )
 

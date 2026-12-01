@@ -4,6 +4,11 @@ Rows written here (origin ``rules`` or ``model``) always carry the verbatim quot
 the document and page it was in; the database refuses them otherwise. Every extraction is recorded in
 ``requirement_extractions`` with whether it is COMPLETE: every document read, and (when the model stage
 is on) every window processed with every item verified. Anything less is INCOMPLETE and says why.
+
+Extraction is a pure function of the tender: it reads the notice and its documents and nothing about any
+company. The rules part of a SHARED tender is therefore stored once, as platform work, and is every
+tenant's to read. The model stage costs money and belongs to the tenant that asked for it: its items are
+that tenant's own rows, and are never visible to another.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from govbid.classification import rules as R
 from govbid.classification.service import build_sources, current_documents, load_rfp
 from govbid.config import Settings, get_settings
 from govbid.db import Database
+from govbid.db.scope import current_scope, platform_scope
 from govbid.documents.service import completeness, digest_of
 from govbid.repo.bids import as_uuid
 from govbid.safety import audit
@@ -91,6 +97,16 @@ async def extract_requirements(
     settings = settings or get_settings()
     use_model = settings.REQUIREMENTS_LLM_ENABLED if use_model is None else use_model
     rfp = await load_rfp(db, rfp_id)
+    model_only = False
+    if rfp["tenant_id"] is None and current_scope().tenant_id is not None:
+        # a shared tender asked about by a tenant: the rules part is everyone's (make sure it is there)
+        with platform_scope(actor=requested_by):
+            shared = await extract_requirements(
+                db, rfp_id, use_model=False, settings=settings, requested_by=requested_by
+            )
+        if not use_model:
+            return shared
+        model_only = True
     docs = await current_documents(db, rfp)
     done = await completeness(db, rfp)
     version = await db.fetch_one(
@@ -127,7 +143,7 @@ async def extract_requirements(
         row = _fact_row(f)
         if row:
             rows.append(row)
-    rules_count = len(rows)
+    rules_count = len(rows) if not model_only else 0
 
     problems: list[str] = []
     if not done.complete:
@@ -162,6 +178,11 @@ async def extract_requirements(
         problems.append(
             "rules only: the model stage is off, so unnumbered requirements are not extracted"
         )
+
+    if model_only:
+        rows = [
+            r for r in rows if r["origin"] != "rules"
+        ]  # the shared rules rows are already stored
 
     # "complete" means nothing was missed that this run set out to read; rules-only is complete for what
     # rules can do, provided every document was read.

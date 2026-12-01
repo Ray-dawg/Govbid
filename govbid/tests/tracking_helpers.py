@@ -22,6 +22,7 @@ from govbid.db import Database
 from govbid.safety import controls
 from govbid.tracking import notify
 
+from .channel_helpers import set_channels
 from .conftest import force_stage, make_bid
 
 OPERATOR_EMAIL = "operator@company.example"
@@ -71,7 +72,9 @@ class WhatsAppSink:
 
 
 @pytest.fixture
-async def whatsapp_sink(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[WhatsAppSink]:
+async def whatsapp_sink(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[WhatsAppSink]:
     sink = WhatsAppSink()
     app = web.Application()
     app.router.add_post("/v21.0/{phone}/messages", sink.handle)
@@ -82,8 +85,10 @@ async def whatsapp_sink(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[WhatsA
     monkeypatch.setenv("WHATSAPP_API_BASE", f"http://127.0.0.1:{sink.port}/v21.0")
     monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "PHONE1")
     monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "test-token-not-real")
-    monkeypatch.setenv("WHATSAPP_ALLOWED_SENDERS", OPERATOR_WA)
     get_settings.cache_clear()
+    await set_channels(
+        db, WHATSAPP_ALLOWED_SENDERS=OPERATOR_WA
+    )  # the business registered this number
     try:
         yield sink
     finally:
@@ -94,17 +99,25 @@ async def whatsapp_sink(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[WhatsA
 # ----------------------------------------------------------------------------- configuration
 
 
-def alert_email(monkeypatch: pytest.MonkeyPatch, **extra: str) -> None:
-    """Alerts by email to the operator (the SMTP settings come from the ``smtp_sink`` fixture)."""
-    monkeypatch.setenv("NOTIFY_EMAIL_TO", OPERATOR_EMAIL)
-    for k, v in extra.items():
-        monkeypatch.setenv(k, v)
-    get_settings.cache_clear()
+async def alert_email(db: Database, **extra: str) -> None:
+    """Alerts by email to the operator (the SMTP settings come from the ``smtp_sink`` fixture).
+
+    ``NOTIFY_EXTERNAL_MIN_SEVERITY`` / ``NOTIFY_MAX_EXTERNAL_PER_DAY`` are the business's own, stricter-than-
+    the-platform choices (its settings), as they were the operator's before there were businesses."""
+    from govbid.tenancy import settings as tenant_settings
+
+    mine: dict[str, Any] = {}
+    if "NOTIFY_EXTERNAL_MIN_SEVERITY" in extra:
+        mine["notify_min_severity"] = extra.pop("NOTIFY_EXTERNAL_MIN_SEVERITY")
+    if "NOTIFY_MAX_EXTERNAL_PER_DAY" in extra:
+        mine["notify_max_per_day"] = int(extra.pop("NOTIFY_MAX_EXTERNAL_PER_DAY"))
+    if mine:
+        await tenant_settings.put(mine, updated_by="test-setup", db=db)
+    await set_channels(db, NOTIFY_EMAIL_TO=OPERATOR_EMAIL, **extra)
 
 
-def alert_whatsapp(monkeypatch: pytest.MonkeyPatch, to: str = OPERATOR_WA) -> None:
-    monkeypatch.setenv("NOTIFY_WHATSAPP_TO", to)
-    get_settings.cache_clear()
+async def alert_whatsapp(db: Database, to: str = OPERATOR_WA) -> None:
+    await set_channels(db, NOTIFY_WHATSAPP_TO=to)
 
 
 async def go_live(db: Database) -> None:

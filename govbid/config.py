@@ -129,31 +129,15 @@ class Settings(BaseSettings):
     SUBMISSION_MAX_FILE_MB: float = Field(default=8.0, gt=0, le=100)
     # A bid is never sent in the last minutes before closing: it may not arrive in time.
     SUBMISSION_MIN_MINUTES_BEFORE_CLOSE: int = Field(default=15, ge=1)
-    # The email channel. With no host configured it cannot send at all. Credentials are the owner's;
-    # nothing here has a default that works.
-    SMTP_HOST: str = ""
-    SMTP_PORT: int = Field(default=587, ge=1, le=65535)
-    SMTP_USERNAME: str = ""
-    SMTP_PASSWORD: str = ""
-    # "starttls" (port 587), "ssl" (port 465) or "none". "none" is refused for any host that is not this
-    # machine: a bid is never sent unencrypted.
-    SMTP_SECURITY: Literal["starttls", "ssl", "none"] = "starttls"
+    # The email channel is NOT configured here any more: each tenant has its own bid mailbox, sending
+    # address and credentials (stored encrypted, never returned by the API; see ``tenant_channels``).
+    # Only the timeout is a platform setting.
     SMTP_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
-    # The envelope sender and From header of a submission (the company's own bid mailbox).
-    SUBMISSION_FROM: str = ""
-    # A copy of every sent bid goes here too (the company's own mailbox), so there is a record outside
-    # the system. Optional.
-    SUBMISSION_COPY_TO: str = ""
 
     # --- Deadlines, notifications and tracking (Phase 8) -----------------------------
-    # Every notification is always kept in the in-app inbox. It is ALSO sent by email and/or WhatsApp
-    # only when a recipient below is set, dry-run is off and the kill switch is off. Recipients come
-    # from these settings alone, never from tender text or the database.
-    NOTIFY_EMAIL_TO: str = ""
-    # The WhatsApp number (wa_id) alerts go to. It must also be in WHATSAPP_ALLOWED_SENDERS.
-    NOTIFY_WHATSAPP_TO: str = ""
-    # The sender of alert emails; empty uses SUBMISSION_FROM. Uses the SMTP_* settings above.
-    NOTIFY_FROM: str = ""
+    # Every notification is always kept in the tenant's in-app inbox. It is ALSO sent by email and/or
+    # WhatsApp only when the TENANT has configured a recipient (its own settings), dry-run is off and its
+    # kill switch is off. Recipients never come from tender text or from another tenant.
     # Only notifications at or above this severity leave the system ("info" < "attention" < "urgent").
     NOTIFY_EXTERNAL_MIN_SEVERITY: Literal["info", "attention", "urgent"] = "attention"
     # At most this many alerts per channel in 24 hours leave the system; the rest stay in the inbox.
@@ -178,9 +162,30 @@ class Settings(BaseSettings):
     # --- Database ----------------------------------------------------------
     # Direct PostgreSQL connection string (Supabase, RDS, local... any Postgres with
     # the pgvector extension). Required for the API/worker; there is no default.
+    # The application connects as the ``govbid_app`` role: not a table owner, no BYPASSRLS, so the
+    # database enforces tenant isolation whatever the application code does. The API and the worker
+    # REFUSE TO START as a superuser, a table owner or a role with BYPASSRLS (see DB_ALLOW_PRIVILEGED_ROLE).
     DATABASE_URL: str = ""
+    # The connection string migrations run under (a role that owns the tables). Empty = DATABASE_URL.
+    DATABASE_MIGRATION_URL: str = ""
     DATABASE_POOL_MIN: int = Field(default=1, ge=1)
     DATABASE_POOL_MAX: int = Field(default=10, ge=1)
+    # Local development only: let the application run as a privileged role (row-level security is then NOT
+    # enforced on that connection). Refused when APP_ENV is production.
+    DB_ALLOW_PRIVILEGED_ROLE: bool = False
+
+    # --- Tenants (Phase 9M) ------------------------------------------------------------
+    # The key that encrypts a tenant's mailbox password at rest (a Fernet key: 32 url-safe base64 bytes;
+    # ``python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"``).
+    # Empty = a mailbox password cannot be stored at all (fail closed).
+    CREDENTIAL_ENCRYPTION_KEY: str = ""
+    # The session cookie. HttpOnly and SameSite=Strict always; Secure unless this is turned off for plain-http
+    # local development.
+    SESSION_COOKIE_SECURE: bool = True
+    # Platform staff sessions are shorter than a tenant's.
+    PLATFORM_SESSION_TTL_HOURS: int = Field(default=8, ge=1, le=24 * 7)
+    # The longest a tenant may let platform staff look at its data in one grant.
+    SUPPORT_GRANT_MAX_HOURS: int = Field(default=72, ge=1, le=24 * 7)
 
     # --- Authentication and abuse protection ----------------------------------
     # Users and sessions live in the database (see govbid.auth). There is NO shared key and no
@@ -229,8 +234,8 @@ class Settings(BaseSettings):
     WHATSAPP_VERIFY_TOKEN: str = ""
     # Meta app secret: the HMAC key for X-Hub-Signature-256. Empty = the webhook refuses everything.
     WHATSAPP_APP_SECRET: str = ""
-    # Comma-separated sender ids (wa_id) allowed to talk to the system. Empty = nobody.
-    WHATSAPP_ALLOWED_SENDERS: str = ""
+    # Numbers allowed to talk to the system are registered per tenant (its own ``whatsapp`` channel);
+    # one number belongs to at most one tenant, and a message from any other number is ignored.
 
     @field_validator("BUDGET_TIMEZONE")
     @classmethod
@@ -275,13 +280,17 @@ class Settings(BaseSettings):
             )
         )
 
-    def whatsapp_allowed_senders(self) -> frozenset[str]:
-        return frozenset(s.strip() for s in self.WHATSAPP_ALLOWED_SENDERS.split(",") if s.strip())
-
     def require_database_url(self) -> str:
         if not self.DATABASE_URL:
             raise ConfigError("DATABASE_URL is not set.")
         return self.DATABASE_URL
+
+    def migration_database_url(self) -> str:
+        """The owner connection migrations run under (falls back to DATABASE_URL)."""
+        url = self.DATABASE_MIGRATION_URL or self.DATABASE_URL
+        if not url:
+            raise ConfigError("DATABASE_MIGRATION_URL (or DATABASE_URL) is not set.")
+        return url
 
     def require_llm(self) -> tuple[str, str]:
         """Return ``(api_key, model)`` or raise. Never substitutes a default model."""

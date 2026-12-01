@@ -528,7 +528,7 @@ async def _save_rfp_chunks(i: SaveRfpChunksInput) -> dict[str, Any]:
                 INSERT INTO rfp_chunks (rfp_id, chunk_index, content, section, page_start,
                                         page_end, token_estimate, embedding)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
-                ON CONFLICT (rfp_id, chunk_index) DO UPDATE SET
+                ON CONFLICT (tenant_id, rfp_id, chunk_index) DO UPDATE SET
                     content = EXCLUDED.content, section = EXCLUDED.section,
                     page_start = EXCLUDED.page_start, page_end = EXCLUDED.page_end,
                     token_estimate = EXCLUDED.token_estimate, embedding = EXCLUDED.embedding

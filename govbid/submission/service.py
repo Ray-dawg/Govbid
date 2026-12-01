@@ -25,8 +25,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from govbid.config import Settings, get_settings
+from govbid.config import get_settings
 from govbid.db import Database, Jsonb, get_db
+from govbid.db.scope import require_tenant_id
 from govbid.repo import approvals as approvals_repo
 from govbid.repo import escalations as esc
 from govbid.repo.bids import as_uuid
@@ -35,6 +36,7 @@ from govbid.safety import artifacts, audit, controls
 from govbid.submission import DRY_RUN, EMAIL, LIVE, MANUAL, POLICY_ACTOR, package
 from govbid.submission.adapters import get_adapter
 from govbid.submission.adapters.base import (
+    MailboxMismatch,
     NotSent,
     OutboundMessage,
     Receipt,
@@ -43,6 +45,8 @@ from govbid.submission.adapters.base import (
     issue,
 )
 from govbid.submission.plan import Plan, make_plan
+from govbid.tenancy.channels import ChannelView
+from govbid.tenancy.channels import load as load_channels
 
 logger = logging.getLogger(__name__)
 
@@ -80,15 +84,27 @@ class Prepared:
         }
 
 
-def channel_problems(s: Settings, plan: Plan) -> list[str]:
-    """Why a LIVE send over this channel could not be made right now (empty if it could)."""
+def channel_problems(s: ChannelView, plan: Plan, company: str | None = None) -> list[str]:
+    """Why a LIVE send over this channel could not be made right now (empty if it could).
+
+    ``s`` is the CURRENT business's own channels: it has no mailbox but its own. ``company`` is the legal
+    name on the package; the mailbox must belong to that entity."""
     if plan.channel != EMAIL:
         return []
     out = []
     if not s.SMTP_HOST:
-        out.append("SMTP_HOST is not set")
+        out.append("the bid mailbox has no mail server set")
     if not s.SUBMISSION_FROM:
-        out.append("SUBMISSION_FROM is not set")
+        out.append("the bid mailbox has no sending address")
+    if company is not None and s.SUBMISSION_FROM:
+        if (
+            " ".join(s.SUBMISSION_LEGAL_NAME.split()).casefold()
+            != " ".join(company.split()).casefold()
+        ):
+            out.append(
+                f"the bid mailbox belongs to {s.SUBMISSION_LEGAL_NAME or 'no stated entity'!r}, "
+                f"not to {company!r}, whose name is on the package"
+            )
     return out
 
 
@@ -101,7 +117,10 @@ async def prepare(db: Database, rfp_id: Any, *, created_by: str = package.ACTOR)
     blockers = [f"{i['detail']}" for i in pkg["issues"]]
     if pkg["status"] == "ready" and plan.mode == LIVE:
         blockers += [
-            f"the email channel cannot send: {p}" for p in channel_problems(get_settings(), plan)
+            f"the email channel cannot send: {p}"
+            for p in channel_problems(
+                await load_channels(db=db, with_secret=False), plan, pkg["manifest"].get("company")
+            )
         ]
     prepared = Prepared(pkg, plan, blockers)
     async with db.transaction() as conn:
@@ -194,7 +213,7 @@ async def _consume(conn: Any, approval: dict[str, Any], note: str) -> None:
 
 
 def _message_for(
-    pkg: dict[str, Any], plan: Plan, submission_id: str, s: Settings
+    pkg: dict[str, Any], plan: Plan, submission_id: str, s: ChannelView
 ) -> OutboundMessage | None:
     """The one email this package would be: built once, and every adapter is handed these exact bytes."""
     if plan.channel != EMAIL or plan.destination is None:
@@ -232,6 +251,9 @@ async def release(rfp_id: Any, *, lease: Any = None, db: Database | None = None)
     db = db or get_db()
     rid = as_uuid(rfp_id)
     s = get_settings()
+    ch = await load_channels(
+        db=db, with_secret=False
+    )  # this business's own mailbox, never another's
     try:
         ctl = await controls.assert_running(db=db)
     except controls.ControlsError as exc:
@@ -316,7 +338,7 @@ async def release(rfp_id: Any, *, lease: Any = None, db: Database | None = None)
         submission_id = str(
             (await (await conn.execute("SELECT gen_random_uuid() AS g")).fetchone())["g"]
         )
-        message = _message_for(pkg, plan, submission_id, s)
+        message = _message_for(pkg, plan, submission_id, ch)
         limit = pkg["manifest"]["limits"]["max_message_bytes"]
         if message is not None and len(message.raw) > limit:
             # the size estimate at assembly can fall a little short of the real encoded message: never
@@ -339,7 +361,7 @@ async def release(rfp_id: Any, *, lease: Any = None, db: Database | None = None)
             detail = {
                 **receipt.detail,
                 "message_evidence": eml_key,
-                "would_send_live": not channel_problems(s, plan),
+                "would_send_live": not channel_problems(ch, plan, pkg["manifest"].get("company")),
             }
             await conn.execute(
                 "INSERT INTO submissions (id, rfp_id, package_id, approval_id, channel, destination, "
@@ -394,6 +416,22 @@ async def release(rfp_id: Any, *, lease: Any = None, db: Database | None = None)
         # the owner may have pressed the kill switch (or turned dry-run on) since the attempt was
         # recorded: look again at the last moment, and if so, do not send
         controls.assert_live_allowed(await controls.get_controls(db=db), "send a bid")
+        # ...and that the mailbox still belongs to the business whose name is on the package, and that the
+        # name is still the one this business has VERIFIED
+        mismatch = channel_problems(
+            await load_channels(db=db, with_secret=False), plan, pkg["manifest"].get("company")
+        )
+        verified = await package.legal_name(db)
+        if (
+            verified is None
+            or " ".join(verified.split()).casefold()
+            != " ".join(str(pkg["manifest"].get("company") or "").split()).casefold()
+        ):
+            mismatch.append(
+                "the legal name on the package is no longer this business's verified name"
+            )
+        if mismatch:
+            raise MailboxMismatch("; ".join(mismatch))
     except Exception as exc:  # noqa: BLE001 - a lost lease, a stop, a control: nothing was handed over
         failure = ("failed", f"stopped before sending: {exc}")
     if failure is None:
@@ -419,6 +457,8 @@ def _auth(common: tuple[Any, ...], plan: Plan, pkg: dict[str, Any], mode: str) -
         mode=mode,
         destination=plan.destination,
         package_sha256=pkg["sha256"],
+        tenant_id=str(require_tenant_id()),
+        legal_name=str(pkg["manifest"].get("company") or ""),
     )
 
 

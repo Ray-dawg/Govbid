@@ -92,9 +92,11 @@ async def test_nothing_scraped_is_reported_not_silently_ok(db: Database, fake_so
     assert out["stored"] == 0 and out["errors"]
 
 
-async def test_storage_failure_is_reported_and_stores_nothing(db: Database, fake_sources):
+async def test_storage_failure_is_reported_and_stores_nothing(
+    db: Database, owner_db: Database, fake_sources
+):
     fake_sources["pspc"] = [award()]
-    await db.execute("ALTER TABLE awards ADD CONSTRAINT never CHECK (false) NOT VALID")
+    await owner_db.execute("ALTER TABLE awards ADD CONSTRAINT never CHECK (false) NOT VALID")
     out = await ingest_awards(source="pspc")
     assert out["stored"] == 0 and out["errors"] and "failed" in out["errors"][0]
 

@@ -94,8 +94,12 @@ async def status(dsn: str) -> list[tuple[str, str]]:
     return result
 
 
-async def migrate_up(dsn: str, *, seeds: bool = True) -> list[str]:
-    """Apply pending migrations (and reference seeds). Returns the versions applied."""
+async def migrate_up(dsn: str, *, seeds: bool = True, stop_after: str | None = None) -> list[str]:
+    """Apply pending migrations (and reference seeds). Returns the versions applied.
+
+    ``stop_after`` (a version such as ``'018_tracking_notifications'``) applies migrations up to and
+    including it and stops, without seeds: used to build the older schema a migration test starts from.
+    """
     applied_now: list[str] = []
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
         await conn.execute("SELECT pg_advisory_lock(%s)", (_LOCK_KEY,))
@@ -105,6 +109,8 @@ async def migrate_up(dsn: str, *, seeds: bool = True) -> list[str]:
             applied = {r[0]: r[1] for r in await cur.fetchall()}
 
             for m in discover():
+                if stop_after is not None and m.version > stop_after:
+                    break
                 if m.version in applied:
                     if applied[m.version] != m.checksum:
                         raise MigrationError(
@@ -122,7 +128,7 @@ async def migrate_up(dsn: str, *, seeds: bool = True) -> list[str]:
                     )
                 applied_now.append(m.version)
 
-            if seeds:
+            if seeds and stop_after is None:
                 for seed in sorted(SEEDS_DIR.glob("*.sql")):
                     logger.info("applying reference seed %s", seed.name)
                     async with conn.transaction():
@@ -142,7 +148,7 @@ def _main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
-        dsn = get_settings().require_database_url()
+        dsn = get_settings().migration_database_url()
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

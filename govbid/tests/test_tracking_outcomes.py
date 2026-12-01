@@ -18,6 +18,7 @@ from govbid.db import Database
 from govbid.repo.errors import Conflict, NotFound
 from govbid.tracking import outcomes
 
+from .conftest import shared_execute
 from .submission_helpers import LEGAL_NAME, add_legal_name
 from .tracking_helpers import submitted_bid, tracked_bid
 
@@ -27,7 +28,8 @@ RAY = "ray@example.test"
 
 
 async def award(db: Database, solicitation: str, vendor: str = "Another Vendor Inc.", **kw) -> None:
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO awards (solicitation_number, vendor_name, award_value, award_date, source, source_url, title) "
         "VALUES (%s, %s, %s, %s, 'canadabuys', %s, 'Some award')",
         (
@@ -179,7 +181,8 @@ async def test_a_system_fact_without_a_key_is_refused(db: Database):
 
 async def test_a_cancellation_in_the_feed_is_recorded_once_as_a_fact(db: Database):
     bid = await submitted_bid(db)
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO tender_events (rfp_id, kind, detail) VALUES (%s, 'cancelled', '{}')",
         (bid["id"],),
     )
@@ -196,7 +199,8 @@ async def test_a_cancellation_in_the_feed_is_recorded_once_as_a_fact(db: Databas
 
 async def test_a_cancellation_before_submission_is_not_an_outcome(db: Database):
     bid = await tracked_bid(db, hours=50)
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO tender_events (rfp_id, kind, detail) VALUES (%s, 'cancelled', '{}')",
         (bid["id"],),
     )

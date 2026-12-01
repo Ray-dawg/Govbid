@@ -62,10 +62,16 @@ async def add_form(db: Database, bid: dict, *, kind: str = "form") -> dict:
 
 async def age_the_attempt(db: Database) -> None:
     """Test SETUP: make the recorded attempt look old (its creation time is immutable in production)."""
-    async with db.transaction() as conn:
-        await conn.execute("ALTER TABLE submissions DISABLE TRIGGER trg_submissions_guard")
-        await conn.execute("UPDATE submissions SET created_at = now() - interval '2 hours'")
-        await conn.execute("ALTER TABLE submissions ENABLE TRIGGER trg_submissions_guard")
+    from govbid.db import Database as _Database
+
+    owner = await _Database.connect(db.owner_dsn, min_size=1, max_size=1)  # type: ignore[attr-defined]
+    try:
+        async with owner.transaction() as conn:
+            await conn.execute("ALTER TABLE submissions DISABLE TRIGGER trg_submissions_guard")
+            await conn.execute("UPDATE submissions SET created_at = now() - interval '2 hours'")
+            await conn.execute("ALTER TABLE submissions ENABLE TRIGGER trg_submissions_guard")
+    finally:
+        await owner.close()
 
 
 # ============================================================================== inputs of the package

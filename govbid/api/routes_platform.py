@@ -1,0 +1,378 @@
+"""The platform's own administration: tenants, platform controls, usage, health, support access.
+
+This is a different door from a business's: separate staff accounts, separate sessions (and cookies), and a
+separate scope. Platform staff can create, suspend and export tenants, see counts and usage, run the shared
+tender ingestion, and change the platform's own switches. They cannot read any business's bids, drafts,
+prices or facts: the platform scope sees no tenant-owned row at all. The one way in is a SUPPORT GRANT the
+business itself gave, which is time-limited and read-only, and every use is written to the business's audit
+trail and to the platform's.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field
+
+from govbid.api.deps import SAFE_METHODS, client_ip, rate_limit
+from govbid.auth.passwords import WeakPassword
+from govbid.auth.service import InvalidCredentials, token_hash
+from govbid.config import get_settings
+from govbid.db import get_db
+from govbid.db.scope import platform_scope, tenant_scope
+from govbid.safety import audit
+from govbid.tenancy import platform_auth, support
+from govbid.tenancy import service as tenants
+from govbid.tenancy.platform_auth import StaffPrincipal
+
+logger = logging.getLogger(__name__)
+
+PLATFORM_COOKIE = "govbid_platform_session"
+PLATFORM_CSRF_COOKIE = "govbid_platform_csrf"
+
+router = APIRouter(prefix="/platform")
+protected = APIRouter()
+
+
+# ------------------------------------------------------------------------------ staff sign-in
+
+
+_staff_bearer = HTTPBearer(
+    auto_error=False, scheme_name="PlatformStaffBearer", description="Staff session token"
+)
+
+
+async def require_staff(
+    request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(_staff_bearer)
+):
+    """Authenticate platform staff and run the request as platform work (no tenant)."""
+    via_cookie = False
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        token = credentials.credentials
+    else:
+        token = request.cookies.get(PLATFORM_COOKIE, "")
+        via_cookie = bool(token)
+    staff = await platform_auth.staff_for_token(token) if token else None
+    if staff is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if via_cookie and request.method not in SAFE_METHODS:
+        sent = request.headers.get("x-csrf-token", "")
+        if not sent or not staff.csrf_hash or token_hash(sent) != staff.csrf_hash:
+            raise HTTPException(status_code=403, detail="CSRF check failed")
+    request.state.staff = staff
+    with platform_scope(actor=staff.actor):
+        yield staff
+
+
+class StaffLogin(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=1024)
+    transport: Literal["cookie", "bearer"] = "cookie"
+
+
+@router.post("/auth/login", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
+async def staff_login(body: StaffLogin, request: Request, response: Response):
+    try:
+        token, staff, expires_at, csrf = await platform_auth.login(
+            body.email, body.password, client_ip=client_ip(request)
+        )
+    except InvalidCredentials:
+        raise HTTPException(status_code=401, detail="Invalid email or password") from None
+    out: dict[str, Any] = {
+        "expires_at": expires_at,
+        "csrf_token": csrf,
+        "staff": {"id": staff.staff_id, "email": staff.email},
+    }
+    if body.transport == "bearer":
+        out["access_token"] = token
+    else:
+        s = get_settings()
+        age = s.PLATFORM_SESSION_TTL_HOURS * 3600
+        response.set_cookie(
+            PLATFORM_COOKIE, token, max_age=age, httponly=True, secure=s.SESSION_COOKIE_SECURE,
+            samesite="strict", path="/",
+        )  # fmt: skip
+        response.set_cookie(
+            PLATFORM_CSRF_COOKIE, csrf, max_age=age, httponly=False, secure=s.SESSION_COOKIE_SECURE,
+            samesite="strict", path="/",
+        )  # fmt: skip
+    return out
+
+
+@protected.post("/auth/logout")
+async def staff_logout(response: Response, staff: StaffPrincipal = Depends(require_staff)):
+    await platform_auth.logout(staff)
+    response.delete_cookie(PLATFORM_COOKIE, path="/")
+    response.delete_cookie(PLATFORM_CSRF_COOKIE, path="/")
+    return {"status": "logged_out"}
+
+
+@protected.get("/auth/me")
+async def staff_me(staff: StaffPrincipal = Depends(require_staff)):
+    return {"id": staff.staff_id, "email": staff.email}
+
+
+# ------------------------------------------------------------------------------ tenants
+
+
+class TenantCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=2, max_length=63)
+    name: str = Field(min_length=1, max_length=200)
+    owner_email: Optional[str] = Field(default=None, max_length=254)
+    owner_password: Optional[str] = Field(default=None, max_length=1024)
+
+
+class ReasonBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@protected.get("/tenants")
+async def list_tenants(_: StaffPrincipal = Depends(require_staff)):
+    return {"tenants": await tenants.list_tenants()}
+
+
+@protected.post("/tenants", status_code=201)
+async def create_tenant(body: TenantCreate, staff: StaffPrincipal = Depends(require_staff)):
+    try:
+        row = await tenants.create_tenant(
+            body.slug, body.name, created_by=staff.actor,
+            owner_email=body.owner_email, owner_password=body.owner_password,
+        )  # fmt: skip
+    except tenants.TenantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except WeakPassword as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"tenant": row}
+
+
+@protected.get("/tenants/{tenant_id}")
+async def get_tenant(tenant_id: str, _: StaffPrincipal = Depends(require_staff)):
+    try:
+        return {"tenant": await tenants.get_tenant(tenant_id)}
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+
+
+@protected.post("/tenants/{tenant_id}/suspend")
+async def suspend(tenant_id: str, body: ReasonBody, staff: StaffPrincipal = Depends(require_staff)):
+    try:
+        return {
+            "tenant": await tenants.suspend_tenant(tenant_id, by=staff.actor, reason=body.reason)
+        }
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+    except tenants.TenantError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@protected.post("/tenants/{tenant_id}/resume")
+async def resume(tenant_id: str, staff: StaffPrincipal = Depends(require_staff)):
+    try:
+        return {"tenant": await tenants.resume_tenant(tenant_id, by=staff.actor)}
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+    except tenants.TenantError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+# ------------------------------------------------------------------------------ usage, health
+
+
+@protected.get("/usage")
+async def usage(days: int = Query(1, ge=1, le=90), _: StaffPrincipal = Depends(require_staff)):
+    since = datetime.now(UTC) - timedelta(days=days)
+    return {"since": since, "usage": await tenants.usage(since)}
+
+
+@protected.get("/health")
+async def health(_: StaffPrincipal = Depends(require_staff)):
+    return {"tenants": await tenants.health()}
+
+
+@protected.get("/overlaps")
+async def overlaps(_: StaffPrincipal = Depends(require_staff)):
+    return {"overlaps": await tenants.overlaps()}
+
+
+# ------------------------------------------------------------------------------ platform controls
+
+
+class PlatformControlsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kill_switch: Optional[bool] = None
+    daily_token_ceiling: Optional[int] = Field(default=None, ge=0)
+    daily_spend_ceiling_usd: Optional[float] = Field(default=None, ge=0)
+
+
+@protected.get("/controls")
+async def get_controls(_: StaffPrincipal = Depends(require_staff)):
+    return {
+        "controls": await get_db().fetch_one(
+            "SELECT kill_switch, daily_token_ceiling, daily_spend_ceiling_usd, updated_at, updated_by "
+            "FROM platform_controls WHERE singleton"
+        )
+    }
+
+
+@protected.put("/controls")
+async def put_controls(body: PlatformControlsBody, staff: StaffPrincipal = Depends(require_staff)):
+    changes = body.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="No changes supplied")
+    sets = ", ".join(f"{k} = %s" for k in changes)  # keys come from the model's fixed fields
+    await get_db().execute(
+        f"UPDATE platform_controls SET {sets}, updated_by = %s WHERE singleton",  # noqa: S608
+        [*changes.values(), staff.actor],
+    )
+    return await get_controls(staff)
+
+
+# ------------------------------------------------------------------------------ audit
+
+
+@protected.get("/audit")
+async def platform_audit(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    tenant_id: Optional[str] = Query(None),
+    _: StaffPrincipal = Depends(require_staff),
+):
+    clauses, params = "", []
+    if tenant_id:
+        clauses, params = "WHERE tenant_id = %s", [tenant_id]
+    rows = await get_db().fetch_all(
+        f"SELECT seq, occurred_at, event_type, actor, tenant_id, subject, detail, row_hash "  # noqa: S608
+        f"FROM platform_audit_log {clauses} ORDER BY seq DESC LIMIT %s OFFSET %s",
+        [*params, limit, offset],
+    )
+    return {"events": rows, "count": len(rows)}
+
+
+@protected.get("/audit/verify")
+async def verify_platform_audit(_: StaffPrincipal = Depends(require_staff)):
+    problems = await get_db().fetch_all("SELECT bad_seq, reason FROM platform_audit_verify()")
+    return {"intact": not problems, "problems": problems}
+
+
+# ------------------------------------------------------------------------------ ingestion (shared)
+
+make_fetcher: Any = None  # a seam for tests; None = the real polite downloader
+
+
+@protected.get("/ingestion/runs")
+async def list_runs(
+    limit: int = Query(50, ge=1, le=200), _: StaffPrincipal = Depends(require_staff)
+):
+    rows = await get_db().fetch_all(
+        "SELECT id, feed, trigger, requested_by, status, started_at, finished_at, counts, error "
+        "FROM feed_runs ORDER BY started_at DESC LIMIT %s",
+        (limit,),
+    )
+    return {"runs": rows, "count": len(rows)}
+
+
+class RunBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    feed: Literal["open", "new"] = "open"
+
+
+@protected.post(
+    "/ingestion/runs", status_code=202, dependencies=[rate_limit("ingest", "RATE_LIMIT_EXPENSIVE")]
+)
+async def start_run(
+    request: Request, body: RunBody, staff: StaffPrincipal = Depends(require_staff)
+):
+    """Read the public feed now (platform work, in the background)."""
+    from govbid.ingestion.fetch import PoliteFetcher
+    from govbid.ingestion.runner import run_ingestion
+
+    running = await get_db().fetch_val(
+        "SELECT EXISTS (SELECT 1 FROM feed_runs WHERE feed = %s AND status = 'running')",
+        (body.feed,),
+    )
+    if running:
+        raise HTTPException(status_code=409, detail="A run of this feed is already in progress.")
+    await audit.record(
+        "ingestion", staff.actor, subject=body.feed, detail={"requested": True, "feed": body.feed}
+    )
+
+    async def _go() -> None:
+        fetcher = (make_fetcher or PoliteFetcher)()
+        try:
+            with platform_scope(actor=staff.actor):
+                await run_ingestion(
+                    feed=body.feed, trigger="manual", requested_by=staff.actor, fetcher=fetcher
+                )
+        except Exception:
+            logger.exception("[ingest] manual run crashed")
+        finally:
+            await fetcher.aclose()
+
+    tasks: set[asyncio.Task] = request.app.state.__dict__.setdefault("ingest_tasks", set())
+    task = asyncio.create_task(_go(), name=f"ingest-{body.feed}")
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return {"started": True, "feed": body.feed}
+
+
+# ------------------------------------------------------------------------------ support access
+# These are the only routes that read a business's own data, and only inside an active grant.
+
+
+async def _granted(tenant_id: str, staff: StaffPrincipal, what: str) -> dict[str, Any]:
+    try:
+        tenant = await tenants.get_tenant(tenant_id)
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+    grant = await support.active_grant(tenant["id"], staff.staff_id)
+    if grant is None:
+        raise HTTPException(
+            status_code=403,
+            detail="This business has not given the platform access to its data (no active support grant).",
+        )
+    await support.record_access(grant, staff_email=staff.email, what=what)
+    return grant
+
+
+@protected.get("/support/{tenant_id}/bids")
+async def support_bids(tenant_id: str, staff: StaffPrincipal = Depends(require_staff)):
+    grant = await _granted(tenant_id, staff, "list bids")
+    from govbid.repo import bids
+
+    with tenant_scope(grant["tenant_id"], actor=staff.actor):
+        return {"bids": await bids.list_bids(limit=200), "support_grant": str(grant["id"])}
+
+
+@protected.get("/support/{tenant_id}/audit")
+async def support_audit(tenant_id: str, staff: StaffPrincipal = Depends(require_staff)):
+    grant = await _granted(tenant_id, staff, "read audit log")
+    with tenant_scope(grant["tenant_id"], actor=staff.actor):
+        return {"events": await audit.list_events(limit=200), "support_grant": str(grant["id"])}
+
+
+@protected.get("/tenants/{tenant_id}/export")
+async def export_tenant(tenant_id: str, staff: StaffPrincipal = Depends(require_staff)):
+    """A full export of a business's data: only with its support grant (the business can also export itself)."""
+    grant = await _granted(tenant_id, staff, "export")
+    bundle = await tenants.export_tenant(grant["tenant_id"])
+    return bundle
+
+
+router.include_router(protected, dependencies=[])

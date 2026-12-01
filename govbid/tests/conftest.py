@@ -14,6 +14,12 @@ Where the database comes from:
 
 Isolation: the schema is migrated ONCE into a template database; every test gets its own
 database cloned from the template (``CREATE DATABASE ... TEMPLATE``) and dropped afterwards.
+
+Tenancy (Phase 9M): the application connects as ``govbid_app`` (not the owner, no BYPASSRLS), exactly as
+in production, so every test runs under row-level security. A test gets one tenant of its own and works
+"as" it: the process-wide default scope is that tenant (tests that exercise scoping enter their own).
+Setup that genuinely needs the table owner (disabling a trigger, platform settings) goes through
+``owner_execute``.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ import govbid.db as govbid_db
 from govbid.config import Settings, get_settings
 from govbid.db import Database
 from govbid.db.migrate import migrate_up
+from govbid.db.scope import Scope, platform_scope, set_ambient_scope_for_tests
 from govbid.tests.pdf_fixtures import (  # noqa: F401  (re-exported fixtures)
     sample_text_with_page_markers,
     test_pdf_base64,
@@ -45,6 +52,8 @@ from govbid.tests.pdf_fixtures import (  # noqa: F401  (re-exported fixtures)
 )
 
 TEMPLATE_DB = "govbid_template"
+APP_ROLE = "govbid_app"
+APP_PASSWORD = "govbid-app-test-password"
 
 # --------------------------------------------------------------------------- environment
 
@@ -109,6 +118,11 @@ def dsn_for(admin: str, dbname: str) -> str:
     return make_conninfo(admin, dbname=dbname)
 
 
+def app_dsn_for(admin: str, dbname: str) -> str:
+    """The connection string the application uses: the unprivileged role, never the superuser."""
+    return make_conninfo(admin, dbname=dbname, user=APP_ROLE, password=APP_PASSWORD)
+
+
 def _admin_exec(admin: str, statement: sql.Composable) -> None:
     with psycopg.connect(admin, autocommit=True) as conn:
         conn.execute(statement)
@@ -124,6 +138,13 @@ def template_dsn(admin_dsn: str) -> str:
     _admin_exec(admin_dsn, sql.SQL("CREATE DATABASE {}").format(sql.Identifier(TEMPLATE_DB)))
     dsn = dsn_for(admin_dsn, TEMPLATE_DB)
     asyncio.run(migrate_up(dsn))
+    # The migration creates the application role without a login; the test cluster gives it one.
+    _admin_exec(
+        admin_dsn,
+        sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
+            sql.Identifier(APP_ROLE), sql.Literal(APP_PASSWORD)
+        ),
+    )
     return dsn
 
 
@@ -146,24 +167,66 @@ def db_name(admin_dsn: str, template_dsn: str) -> Iterator[str]:
 
 
 @pytest.fixture
+def owner_dsn(admin_dsn: str, db_name: str) -> str:
+    """The table owner's connection to this test's database (setup that row security would refuse)."""
+    return dsn_for(admin_dsn, db_name)
+
+
+@pytest.fixture
 def db_dsn(admin_dsn: str, db_name: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    dsn = dsn_for(admin_dsn, db_name)
+    """What the application connects with: the unprivileged ``govbid_app`` role."""
+    dsn = app_dsn_for(admin_dsn, db_name)
     monkeypatch.setenv("DATABASE_URL", dsn)
+    monkeypatch.setenv("DATABASE_MIGRATION_URL", dsn_for(admin_dsn, db_name))
     get_settings.cache_clear()
     return dsn
 
 
+def owner_execute(dsn: str, statement: str, params: Any = None) -> None:
+    """Run one statement as the table owner (test SETUP only)."""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(statement, params)
+
+
+@pytest.fixture
+def tenant_one() -> SimpleNamespace:
+    """The tenant every ordinary test works as (filled in by the ``db`` fixture)."""
+    return SimpleNamespace(id=None, slug="tenant-one", name="Tenant One Ltd.")
+
+
 @pytest_asyncio.fixture
-async def db(db_dsn: str, request: pytest.FixtureRequest) -> AsyncIterator[Database]:
+async def db(
+    db_dsn: str,
+    owner_dsn: str,
+    request: pytest.FixtureRequest,
+    tenant_one: SimpleNamespace,
+) -> AsyncIterator[Database]:
     """A fresh, fully migrated database for this test, installed as the process-wide db.
 
     The shipped defaults are deliberately restrictive (budgets 0: nothing may spend). Tests get
     generous budgets so agents can run; mark a test ``@pytest.mark.default_controls`` to keep the
     shipped defaults (used by the tests that prove them).
+
+    The test works as ``tenant_one``, a business created the way the platform creates one.
     """
+    from govbid.tenancy import service as tenants
+
     database = await Database.connect(db_dsn, min_size=1, max_size=5)
+    database.owner_dsn = owner_dsn  # type: ignore[attr-defined]
     govbid_db.set_db(database)
-    if request.node.get_closest_marker("default_controls") is None:
+    default_controls = request.node.get_closest_marker("default_controls") is not None
+    if not default_controls:
+        # the platform's own ceiling sits above every tenant's budget; open it for the test
+        owner_execute(
+            owner_dsn,
+            "UPDATE platform_controls SET daily_token_ceiling = 10000000000, updated_by = 'test-fixture'",
+        )
+    row = await tenants.create_tenant(
+        tenant_one.slug, tenant_one.name, created_by="test-fixture", db=database
+    )
+    tenant_one.id = row["id"]
+    set_ambient_scope_for_tests(Scope(tenant_id=row["id"], actor="test"))
+    if not default_controls:
         await database.execute(
             "UPDATE system_controls SET daily_token_budget = 10000000, "
             "per_bid_token_budget = 10000000, updated_by = 'test-fixture'"
@@ -171,8 +234,20 @@ async def db(db_dsn: str, request: pytest.FixtureRequest) -> AsyncIterator[Datab
     try:
         yield database
     finally:
+        set_ambient_scope_for_tests(None)
         govbid_db.set_db(None)
         await database.close()
+
+
+@pytest_asyncio.fixture
+async def owner_db(db: Database) -> AsyncIterator[Database]:
+    """The same database, connected as the TABLE OWNER: for the few tests that play an attacker with
+    owner rights (disabling a guard) or need DDL. Everything else goes through ``db``."""
+    owner = await Database.connect(db.owner_dsn, min_size=1, max_size=2)  # type: ignore[attr-defined]
+    try:
+        yield owner
+    finally:
+        await owner.close()
 
 
 ADMIN_EMAIL = "operator@example.test"
@@ -198,27 +273,43 @@ async def client(db: Database) -> AsyncIterator[httpx.AsyncClient]:
     """In-process client already logged in as the test administrator (real login, real session)."""
     from govbid.auth import service
 
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="admin", db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     transport = httpx.ASGITransport(app=make_app(), raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.post("/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD})
+        r = await c.post(
+            "/api/auth/login",
+            json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
+        )
         assert r.status_code == 200, r.text
         c.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
         yield c
+
+
+async def shared_execute(db: Database, sql: str, params: Any = None) -> int:
+    """Test SETUP for SHARED tender data (feed events, award notices, tender versions): only platform work
+    writes it, exactly as in production."""
+    with platform_scope():
+        return await db.execute(sql, params)
 
 
 async def force_stage(db: Database, rfp_id: Any, stage: str) -> None:
     """Test SETUP only: put a bid in ``stage`` bypassing the stage guard.
 
     Production code cannot do this (the guard is a database trigger); tests that need a bid
-    to start in a later stage use this instead of walking it through real approvals.
+    to start in a later stage use this instead of walking it through real approvals. It needs the table
+    owner (the application role may not switch a trigger off, which is the point of the guard).
     """
-    async with db.transaction() as conn:
-        await conn.execute("ALTER TABLE bid_state DISABLE TRIGGER trg_bid_state_guard_stage")
-        await conn.execute(
-            "UPDATE bid_state SET current_stage = %s WHERE rfp_id = %s", (stage, rfp_id)
-        )
-        await conn.execute("ALTER TABLE bid_state ENABLE TRIGGER trg_bid_state_guard_stage")
+    from govbid.db.scope import current_scope
+
+    tenant = current_scope().tenant_id
+    with psycopg.connect(db.owner_dsn, autocommit=True) as conn:  # type: ignore[attr-defined]
+        with conn.transaction():
+            conn.execute("ALTER TABLE bid_state DISABLE TRIGGER trg_bid_state_guard_stage")
+            conn.execute(
+                "UPDATE bid_state SET current_stage = %s WHERE rfp_id = %s AND tenant_id = %s",
+                (stage, rfp_id, tenant),
+            )
+            conn.execute("ALTER TABLE bid_state ENABLE TRIGGER trg_bid_state_guard_stage")
 
 
 async def make_biddable(db: Database, rfp_id: Any) -> None:

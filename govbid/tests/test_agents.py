@@ -180,9 +180,9 @@ async def test_non_retryable_api_error_fails_immediately(llm_env, db: Database):
     assert result.status == AgentStatus.ERROR and len(agent.client.messages.calls) == 1
 
 
-async def test_audit_failure_is_not_silent(llm_env, db: Database):
+async def test_audit_failure_is_not_silent(llm_env, db: Database, owner_db: Database):
     """A run that cannot be audited must not look like it succeeded."""
-    await db.execute("DROP TABLE agent_logs CASCADE")
+    await owner_db.execute("DROP TABLE agent_logs CASCADE")
     agent = agent_with([text_message("hi")])
     with pytest.raises(psycopg.errors.UndefinedTable):
         await agent.run("", {})

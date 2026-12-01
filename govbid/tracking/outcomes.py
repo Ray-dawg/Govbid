@@ -285,7 +285,7 @@ async def _insert_fact(
                 INSERT INTO bid_outcomes (rfp_id, kind, source, recorded_by, note, detail, dedupe_key,
                                           occurred_at)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()))
-                ON CONFLICT (dedupe_key) DO NOTHING
+                ON CONFLICT (tenant_id, dedupe_key) DO NOTHING
                 RETURNING id
                 """,
                 (rfp_id, kind, source, by, note, Jsonb(detail), key, occurred_at),

@@ -62,7 +62,7 @@ async def raise_escalation(
         """
         INSERT INTO escalations (rfp_id, kind, reason, detail, raised_by)
         VALUES (%s, %s, %s, %s, %s)
-        ON CONFLICT (rfp_id, kind) WHERE resolved_at IS NULL DO NOTHING
+        ON CONFLICT (tenant_id, rfp_id, kind) WHERE resolved_at IS NULL DO NOTHING
         RETURNING id
         """,
         (as_uuid(rfp_id), kind, reason[:2000], Jsonb(detail or {}), raised_by),

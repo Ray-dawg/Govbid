@@ -9,6 +9,11 @@ Each ``tick`` does, in order:
   3. sweep: queue every drivable bid that has no active job (the safety net);
   4. claim at most one job and run it.
 
+Tenants: a worker serves every tenant but never mixes them. Steps 1, 3 and the tracking sweep run once
+per active tenant, each inside that tenant's scope; a claimed job runs inside the scope of the tenant it
+belongs to (``tenant_scope(job.tenant_id)``), so the agents and every query it makes are that tenant's. A
+suspended tenant's work is not offered, is not driven, and is halted at its next checkpoint.
+
 What a worker will NOT do, by construction:
   * run anything while the kill switch is on or a budget is spent (the engine checks before every
     agent; such jobs are put back without consuming an attempt);
@@ -34,12 +39,14 @@ from dataclasses import dataclass
 
 from govbid.config import get_settings
 from govbid.db import Database, get_db
+from govbid.db.scope import tenant_scope
 from govbid.orchestrator import driver, queue
 from govbid.orchestrator.engine import BidOrchestrator, Outcome, StageOutcome
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import escalations
 from govbid.repo.bids import as_uuid
 from govbid.safety import controls
+from govbid.tenancy import fanout
 
 logger = logging.getLogger(__name__)
 
@@ -95,9 +102,15 @@ class Worker:
     # ------------------------------------------------------------------------- one tick
 
     async def reconcile(self) -> None:
-        """Steps 1-3 of a tick. Each is idempotent and safe to run from any number of workers."""
-        await HITLManager(self.db).apply_all_approved()
+        """Steps 1-3 of a tick, once for every active tenant, each under its own scope. Each is idempotent
+        and safe to run from any number of workers."""
+        await fanout.for_each_tenant(
+            self._reconcile_tenant, actor=f"worker:{self.worker_id}", db=self.db
+        )
         await queue.reap_expired(db=self.db)
+
+    async def _reconcile_tenant(self) -> None:
+        await HITLManager(self.db).apply_all_approved()
         try:
             await controls.assert_running(db=self.db)
         except controls.ControlsError:
@@ -111,9 +124,12 @@ class Worker:
         await driver.sweep(db=self.db)
 
     async def track(self, *, force: bool = False) -> None:
-        """Phase 8: deadlines, notifications, deliveries, outcomes. Throttled (it asks the database
-        a dozen questions) and independent of the kill switch: the inbox keeps filling while the system
-        is halted; ``deliver`` itself refuses to send anything outside while it is."""
+        """Phase 8: deadlines, notifications, deliveries, outcomes, once for every tenant. Throttled (it
+        asks the database a dozen questions) and independent of the kill switch: the inbox keeps filling
+        while the system is halted; ``deliver`` itself refuses to send anything outside while it is.
+
+        Also each tenant's matching of new tenders, its reaction to tender changes and the settling of its
+        human queue (all level-triggered)."""
         s = get_settings()
         now = time.monotonic()
         if (
@@ -123,11 +139,25 @@ class Worker:
         ):
             return
         self._last_tracking_sweep = now
+        from govbid.documents.prepare import settle_pending
+        from govbid.ingestion import reactions
         from govbid.tracking import sweep
 
-        report = await sweep.run(db=self.db)
-        if report.errors:
-            logger.warning("tracking sweep had errors: %s", "; ".join(report.errors))
+        async def one() -> list[str]:
+            await reactions.match_tenders(db=self.db)
+            await reactions.react(db=self.db)
+            await settle_pending(db=self.db)
+            return (await sweep.run(db=self.db)).errors
+
+        for tid, errors in (
+            await fanout.for_each_tenant(one, actor=f"worker:{self.worker_id}", db=self.db)
+        ).items():
+            if isinstance(errors, BaseException):
+                logger.warning("tracking sweep for tenant %s failed: %s", tid, errors)
+            elif errors:
+                logger.warning(
+                    "tracking sweep for tenant %s had errors: %s", tid, "; ".join(errors)
+                )
 
     async def tick(self) -> JobReport | None:
         await self.reconcile()
@@ -143,6 +173,11 @@ class Worker:
     # ----------------------------------------------------------------------- one job
 
     async def execute(self, job: queue.Job) -> JobReport:
+        """Run one claimed job, inside the scope of the tenant it belongs to and nowhere else."""
+        with tenant_scope(job.tenant_id, actor=f"worker:{self.worker_id}"):
+            return await self._execute(job)
+
+    async def _execute(self, job: queue.Job) -> JobReport:
         heartbeat = asyncio.create_task(self._keep_lease(job), name=f"heartbeat-{job.id}")
         lease = JobLease(job, self.db)
         try:

@@ -10,9 +10,12 @@ The rules, in the order they matter:
 * **Cancellations and closings are explicit.** ``Cancelled`` / ``Expired`` statuses come from the
   per-fiscal-year status files; a tender that merely vanishes from the open snapshot is *missing*,
   not cancelled, until a status file or its closing time says what happened.
-* **A change under an in-flight bid stops it.** If the tender behind a bid that is past
-  ``discovered`` (or opted in, or waiting on an approval or a job) is amended, cancelled, closed or
-  goes missing, unattended driving is switched off and an escalation puts it in front of a human.
+* **A change under an in-flight bid stops it** (``govbid.ingestion.reactions``). This module only
+  writes the shared tender data, as platform work, and records what happened in ``tender_events``. Each
+  tenant then reacts to those events for ITS OWN bids: if the tender behind a bid that is past
+  ``discovered`` (or opted in, or waiting on an approval or a job) is amended, cancelled, closed or goes
+  missing, that tenant's unattended driving is switched off and an escalation puts it in front of its own
+  people. Ingestion never reads or writes a tenant's bid.
 * **Fail closed.** A damaged or suspicious file (bad structure, too many rejected rows, far fewer
   rows than last time) is refused whole and nothing is applied; a failure while applying rolls the
   whole feed back.
@@ -31,9 +34,9 @@ from psycopg import AsyncConnection, errors
 
 from govbid.config import Settings, get_settings
 from govbid.db import Database, Jsonb, get_db
+from govbid.db.scope import platform_scope
 from govbid.ingestion import fetch as fetch_mod
 from govbid.ingestion.feed import (
-    SCOPE_OUT,
     STATUS_CANCELLED,
     STATUS_EXPIRED,
     STATUS_OPEN,
@@ -44,7 +47,6 @@ from govbid.ingestion.feed import (
     parse_feed,
 )
 from govbid.ingestion.fetch import FetchError, PoliteFetcher
-from govbid.repo import escalations
 from govbid.safety import audit
 
 logger = logging.getLogger(__name__)
@@ -123,10 +125,6 @@ class Existing:
     closing_date: datetime | None
     scope_status: str
     feed_state: str | None
-    stage: str | None
-    autodrive: bool
-    has_bid: bool
-    inflight: bool
 
 
 # ------------------------------------------------------------------------------ run records
@@ -205,48 +203,18 @@ def diff_records(old: dict[str, Any] | None, new: dict[str, Any]) -> list[str]:
 
 _EXISTING_SELECT = """
 SELECT r.id, r.reference_number, r.amendment_number, r.content_hash, r.status, r.closing_date,
-       r.scope_status, r.feed_state,
-       b.current_stage AS stage, COALESCE(b.autodrive, false) AS autodrive,
-       (b.rfp_id IS NOT NULL) AS has_bid,
-       (b.rfp_id IS NOT NULL AND (
-            b.current_stage <> 'discovered' OR b.autodrive
-            OR EXISTS (SELECT 1 FROM approval_queue a WHERE a.rfp_id = r.id AND a.status = 'pending')
-            OR EXISTS (SELECT 1 FROM jobs j
-                        WHERE j.rfp_id = r.id AND j.status IN ('queued', 'running'))
-       )) AS inflight
-  FROM rfps r LEFT JOIN bid_state b ON b.rfp_id = r.id
+       r.scope_status, r.feed_state
+  FROM rfps r
 """
 
 
 async def fetch_existing(conn: AsyncConnection, where: str, params: Any) -> list[Existing]:
-    """Tenders we hold, with whether a bid is in flight on each. ``where`` is fixed SQL text."""
-    cur = await conn.execute(_EXISTING_SELECT + " WHERE " + where, params)  # noqa: S608
-    return [Existing(**row) for row in await cur.fetchall()]
-
-
-async def halt_bid(
-    conn: AsyncConnection, ex: Existing, kind: str, reason: str, detail: dict[str, Any]
-) -> bool:
-    """Stop unattended driving and put the bid in front of a human. In-flight bids only.
-
-    Returns True when a new escalation was opened (an open one of this kind is not duplicated).
-    """
-    if not ex.inflight:
-        return False
-    if ex.autodrive:
-        await conn.execute("UPDATE bid_state SET autodrive = false WHERE rfp_id = %s", (ex.id,))
-        await audit.record(
-            "decision",
-            ACTOR,
-            rfp_id=ex.id,
-            subject="autodrive",
-            detail={"enabled": False, "because": reason},
-            conn=conn,
-        )
-    opened = await escalations.raise_escalation(
-        conn, rfp_id=ex.id, kind=kind, reason=reason, raised_by=ACTOR, detail=detail
+    """The SHARED tenders we hold (a tenant's own private tender is never touched here)."""
+    cur = await conn.execute(
+        _EXISTING_SELECT + " WHERE r.tenant_id IS NULL AND (" + where + ")",
+        params,  # noqa: S608
     )
-    return opened is not None
+    return [Existing(**row) for row in await cur.fetchall()]
 
 
 class Applier:
@@ -287,17 +255,6 @@ class Applier:
         )
         return {str(r["rfp_id"]): r["record"] for r in rows}
 
-    async def _ensure_bid(self, rfp_id: Any) -> bool:
-        cur = await self.conn.execute(
-            "INSERT INTO bid_state (rfp_id, current_stage, priority) "
-            "VALUES (%s, 'discovered', 'MEDIUM') ON CONFLICT (rfp_id) DO NOTHING RETURNING 1",
-            (rfp_id,),
-        )
-        created = await cur.fetchone() is not None
-        if created:
-            self.counts["bids_created"] += 1
-        return created
-
     async def _add_version(self, rfp_id: Any, t: Tender) -> None:
         await self.conn.execute(
             """
@@ -314,10 +271,6 @@ class Applier:
                 self.run_id,
             ),
         )
-
-    async def halt_bid(self, ex: Existing, kind: str, reason: str, detail: dict[str, Any]) -> None:
-        if await halt_bid(self.conn, ex, kind, reason, detail):
-            self.counts["escalations"] += 1
 
     # -- one tender ---------------------------------------------------------------------
 
@@ -380,8 +333,6 @@ class Applier:
             "new",
             {"reference_number": t.reference_number, "scope_status": t.scope_status},
         )
-        if t.scope_status != SCOPE_OUT:
-            await self._ensure_bid(rfp_id)
 
     def _row_values(
         self, t: Tender, *, status: str, first_seen: datetime | None
@@ -441,14 +392,6 @@ class Applier:
             (status, status, self.now, status, status, self.now, status, ex.id),
         )
         await self.event(ex.id, kind, {"was": ex.status, **detail})
-        escalation_kind = {
-            "cancelled": escalations.TENDER_CANCELLED,
-            "closed": escalations.TENDER_CLOSED,
-            "active": escalations.TENDER_AMENDED,
-        }[status]
-        await self.halt_bid(
-            ex, escalation_kind, f"the tender is now {status} (was {ex.status})", detail
-        )
 
     async def _update(self, ex: Existing, t: Tender, previous: dict[str, Any] | None) -> None:
         # Never move backwards: an older amendment than the one we hold is a stale copy.
@@ -528,6 +471,7 @@ class Applier:
                 "to_amendment": t.amendment_number,
                 "changed_fields": changed,
                 "material": bool(material),
+                "material_fields": material,
             },
         )
 
@@ -549,18 +493,9 @@ class Applier:
                 "scope_changed",
                 {"from": ex.scope_status, "to": t.scope_status, "reason": t.scope_reason},
             )
-        if t.scope_status != SCOPE_OUT and target == "active":
-            await self._ensure_bid(ex.id)
 
         if target != ex.status:
             await self._set_status(ex, target, {"feed_status": t.status})
-        elif material:
-            await self.halt_bid(
-                ex,
-                escalations.TENDER_AMENDED,
-                f"the tender was amended ({', '.join(material)})",
-                {"changed_fields": material, "amendment": t.amendment_number},
-            )
 
     # -- tenders that are no longer listed ------------------------------------------------
 
@@ -634,7 +569,41 @@ async def run_feed(
     now: datetime | None = None,
     settings: Settings | None = None,
 ) -> RunSummary:
-    """Fetch one feed and apply it. Never raises for a bad file: the outcome is the summary."""
+    """Fetch one feed and apply it. Never raises for a bad file: the outcome is the summary.
+
+    The feed is applied as PLATFORM work (shared tender data, no tenant). Once it has been committed,
+    every active tenant is told: each runs its own matching and its own reaction to the tender changes,
+    under its own scope (``govbid.ingestion.reactions``).
+    """
+    with platform_scope(actor=requested_by):
+        summary = await _run_feed(
+            feed,
+            db=db,
+            fetcher=fetcher,
+            trigger=trigger,
+            requested_by=requested_by,
+            only_references=only_references,
+            now=now,
+            settings=settings,
+        )
+    if summary.status == "succeeded":
+        from govbid.ingestion import reactions
+
+        summary.counts.update(await reactions.after_feed(db=db))
+    return summary
+
+
+async def _run_feed(
+    feed: str,
+    *,
+    db: Database | None,
+    fetcher: PoliteFetcher | None,
+    trigger: str,
+    requested_by: str,
+    only_references: frozenset[str] | None,
+    now: datetime | None,
+    settings: Settings | None,
+) -> RunSummary:
     db = db or get_db()
     settings = settings or get_settings()
     url = fetch_mod.FEED_URLS.get(feed)
@@ -749,8 +718,33 @@ async def reconcile_missing(
 
     The per-fiscal-year status files say Cancelled or Expired. They are large, so they are read
     only when something is unexplained and not more often than ``STATUS_RECHECK``. Whatever is
-    still unexplained afterwards and sits under an in-flight bid goes to a human.
+    still unexplained afterwards is recorded as such; each tenant with an in-flight bid on it then
+    puts it in front of its own people.
     """
+    with platform_scope(actor=requested_by):
+        summaries = await _reconcile_missing(
+            db=db,
+            fetcher=fetcher,
+            requested_by=requested_by,
+            now=now,
+            settings=settings,
+            force=force,
+        )
+    from govbid.ingestion import reactions
+
+    await reactions.after_feed(db=db)
+    return summaries
+
+
+async def _reconcile_missing(
+    *,
+    db: Database | None,
+    fetcher: PoliteFetcher | None,
+    requested_by: str,
+    now: datetime | None,
+    settings: Settings | None,
+    force: bool,
+) -> list[RunSummary]:
     db = db or get_db()
     settings = settings or get_settings()
     now = now or datetime.now(UTC)
@@ -782,24 +776,26 @@ async def reconcile_missing(
             if not wanted:
                 break
 
-    await _escalate_unexplained(db, now)
+    await _record_unexplained(db)
     return summaries
 
 
-async def _escalate_unexplained(db: Database, now: datetime) -> None:
-    """Tenders still unexplained after the status files: a human looks at any that are in flight."""
+async def _record_unexplained(db: Database) -> None:
+    """Tenders still unexplained after the status files get one ``unexplained`` event (not one per
+    pass). Each tenant with an in-flight bid on one puts it in front of its own people."""
     async with db.transaction() as conn:
         rows = await fetch_existing(
-            conn,
-            "r.source = %s AND r.status = 'active' AND r.feed_state = 'missing'",
-            (SOURCE,),
+            conn, "r.source = %s AND r.status = 'active' AND r.feed_state = 'missing'", (SOURCE,)
         )
         for ex in rows:
-            await halt_bid(
-                conn,
-                ex,
-                escalations.TENDER_MISSING,
-                "the tender is no longer in the open-tender feed and no cancelled or expired "
-                "status explains it",
-                {"reference_number": ex.reference_number},
+            cur = await conn.execute(
+                "SELECT kind FROM tender_events WHERE rfp_id = %s ORDER BY id DESC LIMIT 1",
+                (ex.id,),
+            )
+            last = await cur.fetchone()
+            if last is not None and last["kind"] == "unexplained":
+                continue
+            await conn.execute(
+                "INSERT INTO tender_events (rfp_id, kind, detail) VALUES (%s, 'unexplained', %s)",
+                (ex.id, Jsonb({"reference_number": ex.reference_number})),
             )

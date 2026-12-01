@@ -225,7 +225,7 @@ async def list_opportunities(
     rows = await db.fetch_all(
         f"""
         SELECT r.id, r.title, r.solicitation_number, r.department, r.estimated_value, r.closing_date,
-               r.status AS rfp_status, r.source, r.scope_status, r.notice_type,
+               r.status AS rfp_status, r.source, COALESCE(b.scope_decision, r.scope_status) AS scope_status, r.notice_type,
                b.current_stage AS stage, b.priority, b.go_no_go, b.qualification_score AS score,
                b.autodrive,
                c.label AS classification, c.autonomous_eligible, c.documents_complete, c.language,

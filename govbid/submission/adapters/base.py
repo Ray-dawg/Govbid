@@ -35,6 +35,12 @@ class NotSent(SubmissionError):
     """Delivery definitely did not happen: nothing reached the destination. Safe to report as failed."""
 
 
+class MailboxMismatch(NotSent, Unauthorized):
+    """The mailbox is not the one of the business whose legal name is on the package. A hard failure:
+    nothing is sent, ever, from a mailbox that belongs to another business. It is both "not authorised"
+    (the adapter refuses) and "not sent" (nothing left, so the attempt is recorded as failed, not unknown)."""
+
+
 class Uncertain(SubmissionError):
     """Delivery may or may not have happened (a timeout or a dropped connection after the message was
     handed over). It is NEVER retried by the system: a person checks and says what happened."""
@@ -48,6 +54,10 @@ class Authorization:
     mode: str  # dry_run | live
     destination: str | None
     package_sha256: str
+    # The business this send is for, and the legal name on the package: an adapter refuses to act unless
+    # the mailbox it would use belongs to exactly this business.
+    tenant_id: str = ""
+    legal_name: str = ""
     _key: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -63,11 +73,14 @@ def issue(
     mode: str,
     destination: str | None,
     package_sha256: str,
+    tenant_id: str = "",
+    legal_name: str = "",
 ) -> Authorization:
     """Called by ``govbid.submission.service`` after every check has passed, and by nothing else."""
     return Authorization(
-        submission_id, rfp_id, channel, mode, destination, package_sha256, _key=_KEY
-    )
+        submission_id, rfp_id, channel, mode, destination, package_sha256, tenant_id, legal_name,
+        _key=_KEY,
+    )  # fmt: skip
 
 
 @dataclass(frozen=True)

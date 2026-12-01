@@ -21,10 +21,11 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from govbid.config import Settings, get_settings
+from govbid.config import Settings
 from govbid.db import Database, Jsonb, get_db
 from govbid.repo.bids import as_uuid, as_uuid_or_none
 from govbid.repo.errors import NotFound
+from govbid.tenancy.effective import effective_settings
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +159,7 @@ async def _insert(conn: AsyncConnection, draft: Draft, settings: Settings) -> st
         """
         INSERT INTO notifications (dedupe_key, kind, severity, rfp_id, title, body, detail)
         VALUES (%s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (dedupe_key) DO NOTHING
+        ON CONFLICT (tenant_id, dedupe_key) DO NOTHING
         RETURNING id
         """,
         (
@@ -200,7 +201,7 @@ async def publish(
     passed a list, so the caller can say so instead of reporting a clean run.
     """
     db = db or get_db()
-    settings = settings or get_settings()
+    settings = settings or await effective_settings(db)
     created: list[str] = []
     if not drafts:
         return created

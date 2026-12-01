@@ -20,6 +20,7 @@ from govbid.db import get_db
 from govbid.repo.bids import as_uuid
 from govbid.repo.errors import Conflict, NotFound
 from govbid.safety import controls
+from govbid.tenancy.effective import effective_settings
 from govbid.tracking import deadlines, deliver, intel, notify, outcomes, sweep
 
 router = APIRouter()
@@ -74,7 +75,7 @@ async def list_notifications(
 @router.get("/notifications/channels")
 async def channels():
     """How alerts would leave the system right now, and why they would not. Never shows a full address."""
-    s = get_settings()
+    s = await effective_settings()  # THIS business's recipients and mailbox
     c = await controls.get_controls()
     email_problem = (
         "no recipient is configured (NOTIFY_EMAIL_TO)"

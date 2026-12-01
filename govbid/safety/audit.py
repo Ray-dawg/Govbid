@@ -4,6 +4,10 @@ Every tool call, decision, approval and control change is recorded here. The tab
 append-only (the database refuses UPDATE/DELETE/TRUNCATE) and hash-chained, so tampering is
 detectable with :func:`verify_chain`.
 
+There is one chain per tenant (``audit_log``) and one for the platform (``platform_audit_log``). Where an
+event goes is decided by the scope the code runs in, never by an argument: work done for a tenant is that
+tenant's, work done by the platform (ingestion, tenant administration, support access) is the platform's.
+
 Fail closed: :func:`record` RAISES if the event cannot be written. Callers that cannot audit
 an action must not perform it.
 """
@@ -16,6 +20,7 @@ from typing import Any
 from psycopg import AsyncConnection
 
 from govbid.db import Database, Jsonb, get_db
+from govbid.db.scope import ScopeError, current_scope
 from govbid.repo.bids import as_uuid_or_none
 
 EVENT_TYPES = frozenset(
@@ -39,6 +44,24 @@ EVENT_TYPES = frozenset(
         "draft",
         "pricing",
         "submission",
+        "support",
+        "tenant",
+    }
+)
+
+# The platform's own chain accepts a smaller set of event types.
+PLATFORM_EVENT_TYPES = frozenset(
+    {
+        "tenant",
+        "support",
+        "platform_control",
+        "auth",
+        "ingestion",
+        "job",
+        "overlap",
+        "document",
+        "classification",
+        "system",
     }
 )
 
@@ -67,21 +90,50 @@ async def record(
     detail: dict[str, Any] | None = None,
     db: Database | None = None,
     conn: AsyncConnection | None = None,
+    about_tenant: Any = None,
 ) -> None:
-    """Append one event. Pass ``conn`` to write inside the caller's transaction."""
+    """Append one event. Pass ``conn`` to write inside the caller's transaction.
+
+    Inside a tenant scope the event goes on that tenant's chain; inside a platform scope, on the
+    platform's (``about_tenant`` names the tenant an administrative event is about). With neither,
+    nothing can be recorded and this raises: an unauditable action must not be taken.
+    """
     if event_type not in EVENT_TYPES:
         raise ValueError(f"unknown audit event type {event_type!r}")
-    params = (
-        event_type,
-        actor,
-        as_uuid_or_none(rfp_id),
-        subject,
-        Jsonb(clip(detail or {})),
-    )
-    sql = (
-        "INSERT INTO audit_log (event_type, actor, rfp_id, subject, detail) "
-        "VALUES (%s, %s, %s, %s, %s)"
-    )
+    scope = current_scope()
+    if scope.tenant_id is not None:
+        params = (
+            event_type,
+            actor,
+            as_uuid_or_none(rfp_id),
+            subject,
+            Jsonb(clip(detail or {})),
+        )
+        sql = (
+            "INSERT INTO audit_log (event_type, actor, rfp_id, subject, detail) "
+            "VALUES (%s, %s, %s, %s, %s)"
+        )
+    elif scope.platform:
+        if event_type not in PLATFORM_EVENT_TYPES:
+            raise ValueError(f"{event_type!r} is not an event the platform records")
+        body = dict(detail or {})
+        if rfp_id is not None:
+            body["rfp_id"] = str(rfp_id)
+        params = (
+            event_type,
+            actor,
+            as_uuid_or_none(about_tenant),
+            subject,
+            Jsonb(clip(body)),
+        )
+        sql = (
+            "INSERT INTO platform_audit_log (event_type, actor, tenant_id, subject, detail) "
+            "VALUES (%s, %s, %s, %s, %s)"
+        )
+    else:
+        raise ScopeError(
+            f"cannot record a {event_type!r} event: the work belongs to no tenant and is not platform work"
+        )
     if conn is not None:
         await conn.execute(sql, params)
     else:

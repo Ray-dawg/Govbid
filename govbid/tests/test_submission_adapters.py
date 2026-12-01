@@ -17,7 +17,8 @@ from email import policy
 
 import pytest
 
-from govbid.config import get_settings
+from govbid.db import Database
+from govbid.db.scope import current_tenant_id
 from govbid.submission import DRY_RUN, EMAIL, LIVE, MANUAL
 from govbid.submission.adapters import (
     EmailAdapter,
@@ -36,7 +37,8 @@ from govbid.submission.adapters.base import (
     valid_address,
 )
 
-from .submission_helpers import SinkHandler
+from .channel_helpers import set_channels
+from .submission_helpers import LEGAL_NAME, SinkHandler
 
 TO = "bids@dept.gc.ca"
 FROM = "bids@company.example"
@@ -57,10 +59,10 @@ def message(**over) -> OutboundMessage:
     return build_message(**args)
 
 
-def auth(channel=EMAIL, mode=LIVE, destination=TO) -> Authorization:
+def auth(channel=EMAIL, mode=LIVE, destination=TO, legal_name=LEGAL_NAME) -> Authorization:
     return issue(
         submission_id="s1", rfp_id="r1", channel=channel, mode=mode, destination=destination,
-        package_sha256="p" * 64,
+        package_sha256="p" * 64, tenant_id=str(current_tenant_id()), legal_name=legal_name,
     )  # fmt: skip
 
 
@@ -173,22 +175,21 @@ def test_nothing_in_the_product_can_drive_a_portal():
 # ============================================================================== rehearsal and manual
 
 
-async def test_a_rehearsal_opens_no_connection_at_all(monkeypatch: pytest.MonkeyPatch):
+async def test_a_rehearsal_opens_no_connection_at_all(db: Database):
     """The SMTP host is a port nobody listens on; a rehearsal succeeds because it never dials."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
-    monkeypatch.setenv("SMTP_PORT", str(port))
-    get_settings.cache_clear()
+    await set_channels(
+        db, SMTP_HOST="127.0.0.1", SMTP_PORT=port, SMTP_SECURITY="none", SUBMISSION_FROM=FROM,
+        SUBMISSION_LEGAL_NAME=LEGAL_NAME,
+    )  # fmt: skip
     m = message()
     receipt = await RehearsalAdapter(EMAIL).deliver(auth(mode=DRY_RUN), m)
     assert receipt.kind == "rehearsal" and receipt.detail["rehearsal"] is True
     assert receipt.detail["to"] == TO and receipt.detail["attachments"] == ["a_proposal.pdf"]
     assert receipt.detail["message_sha256"] == hashlib.sha256(m.raw).hexdigest()
     with pytest.raises(NotSent):  # the same destination, live, really is unreachable
-        monkeypatch.setenv("SUBMISSION_FROM", FROM)
-        get_settings.cache_clear()
         await EmailAdapter().deliver(auth(), m)
 
 
@@ -232,23 +233,22 @@ async def test_the_sender_must_be_the_configured_one(smtp_sink: SinkHandler):
     assert smtp_sink.messages == []
 
 
-async def test_an_unconfigured_channel_cannot_send(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("SMTP_HOST", "")
-    get_settings.cache_clear()
+async def test_an_unconfigured_channel_cannot_send(db: Database):
+    with pytest.raises(NotSent, match="not configured"):  # no mailbox at all
+        await EmailAdapter().deliver(auth(), message())
+    await set_channels(db, SMTP_HOST="", SUBMISSION_FROM="bids@company.example")
     with pytest.raises(NotSent, match="not configured"):
         await EmailAdapter().deliver(auth(), message())
-    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
-    monkeypatch.setenv("SUBMISSION_FROM", "")
-    get_settings.cache_clear()
+    await set_channels(db, SMTP_HOST="127.0.0.1", SUBMISSION_FROM="")
     with pytest.raises(NotSent, match="not configured"):
         await EmailAdapter().deliver(auth(), message())
 
 
-async def test_a_bid_is_never_sent_unencrypted_to_another_machine(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("SMTP_HOST", "mail.company.example")
-    monkeypatch.setenv("SMTP_SECURITY", "none")
-    monkeypatch.setenv("SUBMISSION_FROM", FROM)
-    get_settings.cache_clear()
+async def test_a_bid_is_never_sent_unencrypted_to_another_machine(db: Database):
+    await set_channels(
+        db, SMTP_HOST="mail.company.example", SMTP_SECURITY="none", SUBMISSION_FROM=FROM,
+        SUBMISSION_LEGAL_NAME=LEGAL_NAME,
+    )  # fmt: skip
     with pytest.raises(NotSent, match="unencrypted"):
         await EmailAdapter().deliver(auth(), message())
 
@@ -276,14 +276,13 @@ async def test_a_dropped_connection_after_the_message_is_uncertain_not_failed(
     assert len(smtp_sink.messages) == 1  # and indeed it did arrive
 
 
-async def test_a_server_that_is_not_there_is_not_sent(monkeypatch: pytest.MonkeyPatch):
+async def test_a_server_that_is_not_there_is_not_sent(db: Database):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
-    monkeypatch.setenv("SMTP_PORT", str(port))
-    monkeypatch.setenv("SMTP_SECURITY", "none")
-    monkeypatch.setenv("SUBMISSION_FROM", FROM)
-    get_settings.cache_clear()
+    await set_channels(
+        db, SMTP_HOST="127.0.0.1", SMTP_PORT=port, SMTP_SECURITY="none", SUBMISSION_FROM=FROM,
+        SUBMISSION_LEGAL_NAME=LEGAL_NAME,
+    )  # fmt: skip
     with pytest.raises(NotSent, match="could not connect"):
         await EmailAdapter().deliver(auth(), message())

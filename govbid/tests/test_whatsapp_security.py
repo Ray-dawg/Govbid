@@ -9,12 +9,15 @@ from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from govbid.api.routes_whatsapp import signature_is_valid
 from govbid.config import get_settings
 from govbid.db import Database
+from govbid.db.scope import platform_scope
 from govbid.safety import controls
 
+from .channel_helpers import set_channels
 from .conftest import make_app
 
 SECRET = "meta-app-secret-for-tests"
@@ -56,12 +59,13 @@ def payload(
     ).encode()
 
 
-@pytest.fixture
-def configured(monkeypatch: pytest.MonkeyPatch):
+@pytest_asyncio.fixture
+async def configured(db, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WHATSAPP_APP_SECRET", SECRET)
     monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "verify-me")
-    monkeypatch.setenv("WHATSAPP_ALLOWED_SENDERS", f" {ALLOWED} , 15145550101 ")
     get_settings.cache_clear()
+    # this business registered these two numbers as its own
+    await set_channels(db, WHATSAPP_ALLOWED_SENDERS=f" {ALLOWED} , 15145550101 ")
 
 
 @pytest.fixture
@@ -156,9 +160,11 @@ async def test_missing_or_invalid_signatures_are_rejected_and_nothing_runs(
         r = await post(c, payload(), header)
     assert r.status_code == 403
     assert copilot_calls == [] and sent == []
-    ev = await db.fetch_one(
-        "SELECT * FROM audit_log WHERE event_type = 'webhook' ORDER BY seq DESC"
-    )
+    # nobody is identified yet, so it goes on the PLATFORM's trail, not any business's
+    with platform_scope():
+        ev = await db.fetch_one(
+            "SELECT * FROM platform_audit_log WHERE subject = 'whatsapp_bad_signature' ORDER BY seq DESC"
+        )
     assert ev["detail"]["outcome"] == "bad_signature"
 
 
@@ -192,7 +198,14 @@ async def test_only_allowlisted_senders_are_served(configured, copilot_calls, se
             "SELECT detail FROM audit_log WHERE event_type = 'webhook' ORDER BY seq"
         )
     ]
-    assert "sender_not_allowed" in outcomes and "accepted" in outcomes
+    assert "accepted" in outcomes  # the business's own trail has the message it served
+    with (
+        platform_scope()
+    ):  # the stranger belongs to no business: the platform's trail has the refusal
+        refused = await db.fetch_all(
+            "SELECT detail FROM platform_audit_log WHERE subject = 'whatsapp_sender_not_allowed'"
+        )
+    assert [r["detail"]["outcome"] for r in refused] == ["sender_not_allowed"]
 
 
 async def test_an_empty_allowlist_serves_nobody(monkeypatch, copilot_calls, db: Database):

@@ -94,10 +94,5 @@ INSERT INTO department_reference (code, full_name, abbreviation) VALUES
     ('OPC',   'Office of the Privacy Commissioner of Canada', 'OPC')
 ON CONFLICT (code) DO NOTHING;
 
--- The bidding entity row. Everything about the company is UNVERIFIED until a human enters
--- verified facts through the knowledge base (Phase 6). Only the legal name is supplied by
--- the owner decision record; business number and the rest are intentionally NULL.
-INSERT INTO company_profile (company_name, legal_name, verified, verification_source)
-SELECT 'Ray''s G-contracting Service Corp', 'Ray''s G-contracting Service Corp', false,
-       'owner decision (legal name only); all other fields unset'
-WHERE NOT EXISTS (SELECT 1 FROM company_profile);
+-- No bidding entity is seeded. Each tenant is its own business with its own legal name, entered
+-- and verified through its knowledge base; reference seeds are platform data and belong to no tenant.

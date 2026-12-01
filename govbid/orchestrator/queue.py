@@ -10,6 +10,11 @@ Guarantees (each has a test):
   * Every completion is FENCED by the lease holder (``locked_by``): a worker that lost its lease
     cannot mark the job finished, retry it, or fail it. Its writes simply do not apply.
   * Lifecycle changes are audited, in the same transaction as the change.
+
+Every job belongs to ONE tenant and is only ever touched inside that tenant's scope. A worker finds which
+tenants have runnable work (a narrow, platform-only database function that returns tenant ids and nothing
+else) and then claims, runs and finishes each job under that tenant's own scope, so it can never read or
+write another tenant's rows while doing so. A suspended tenant's jobs are not offered at all.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from psycopg import AsyncConnection
 
 from govbid.config import get_settings
 from govbid.db import Database, Jsonb, get_db
+from govbid.db.scope import tenant_scope
 from govbid.repo import escalations
 from govbid.repo.bids import as_uuid
 from govbid.repo.errors import Conflict, NotFound
@@ -58,6 +64,7 @@ class Job:
     max_attempts: int
     worker_id: str
     requested_by: str = ""
+    tenant_id: str = ""
 
     @property
     def needs_autodrive(self) -> bool:
@@ -77,6 +84,7 @@ class Job:
             max_attempts=row["max_attempts"],
             worker_id=row["locked_by"],
             requested_by=row["requested_by"],
+            tenant_id=str(row["tenant_id"]),
         )
 
 
@@ -121,7 +129,7 @@ async def _enqueue(
         """
         INSERT INTO jobs (kind, rfp_id, requested_by, max_attempts, run_after)
         VALUES (%s, %s, %s, %s, now() + make_interval(secs => %s))
-        ON CONFLICT (rfp_id, kind) WHERE status IN ('queued', 'running') DO NOTHING
+        ON CONFLICT (tenant_id, rfp_id, kind) WHERE status IN ('queued', 'running') DO NOTHING
         RETURNING id
         """,
         (kind, rid, requested_by, attempts_allowed, delay_seconds),
@@ -154,8 +162,21 @@ async def _enqueue(
 async def claim_next(
     worker_id: str, *, lease_seconds: int | None = None, db: Database | None = None
 ) -> Job | None:
-    """Take the oldest runnable job under a lease. Counts the attempt."""
+    """Take the oldest runnable job of any tenant under a lease. Counts the attempt.
+
+    The returned job carries its tenant: the caller runs it inside ``tenant_scope(job.tenant_id)``."""
+    from govbid.tenancy import fanout
+
     db = db or get_db()
+    for tid in await fanout.tenants_with_runnable_jobs(db=db):
+        with tenant_scope(tid, actor=f"worker:{worker_id}"):
+            job = await _claim_in_scope(worker_id, lease_seconds, db)
+        if job is not None:
+            return job
+    return None
+
+
+async def _claim_in_scope(worker_id: str, lease_seconds: int | None, db: Database) -> Job | None:
     lease = lease_seconds or get_settings().JOB_LEASE_SECONDS
     async with db.transaction() as conn:
         cur = await conn.execute(
@@ -337,8 +358,28 @@ def backoff_seconds(attempt: int) -> int:
 
 
 async def reap_expired(*, db: Database | None = None) -> dict[str, list[str]]:
-    """Recover jobs whose worker died. Re-queue them, or fail+escalate once attempts are spent."""
+    """Recover jobs whose worker died, for every tenant (a suspended tenant's too: a lease must not
+    stay held for ever). Re-queue them, or fail+escalate once attempts are spent."""
+    from govbid.tenancy import fanout
+
     db = db or get_db()
+    requeued: list[str] = []
+    failed: list[str] = []
+
+    async def one() -> dict[str, list[str]]:
+        return await _reap_in_scope(db)
+
+    for result in (
+        await fanout.for_each_tenant(one, actor="system:reaper", active_only=False, db=db)
+    ).values():
+        if isinstance(result, BaseException):
+            continue
+        requeued += result["requeued"]
+        failed += result["failed"]
+    return {"requeued": requeued, "failed": failed}
+
+
+async def _reap_in_scope(db: Database) -> dict[str, list[str]]:
     requeued: list[str] = []
     failed: list[str] = []
     async with db.transaction() as conn:
@@ -388,8 +429,6 @@ async def reap_expired(*, db: Database | None = None) -> dict[str, list[str]]:
                 detail={"event": event, "lost_worker": dead_worker, "attempts": row["attempts"]},
                 conn=conn,
             )
-    if requeued or failed:
-        logger.warning("reaped expired jobs: requeued=%s failed=%s", requeued, failed)
     return {"requeued": requeued, "failed": failed}
 
 

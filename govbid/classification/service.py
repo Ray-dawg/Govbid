@@ -5,6 +5,11 @@ at all and it is switched on, the verified model stage), writes an append-only `
 and makes sure a tender the system will not bid on by itself has exactly one open item in the human
 queue saying why.
 
+Who does what (Phase 9M): the DECISION about a shared tender (what the notice and its documents say) is
+platform work and is stored once for every tenant (``classifications`` with no tenant). The human queue
+(``escalations``), a person's own classification and the model's second opinion belong to a tenant and
+only run inside its scope. A private tender (one a tenant uploaded) is entirely that tenant's.
+
 Eligibility for the autonomous path is computed here and nowhere else:
 
     DIRECT  and  every document read  and  not French-only  and  an ordinary request for proposal
@@ -23,6 +28,7 @@ from govbid.classification import ARIBA, CONNECT_BRU, DIRECT, LABELS, OTHER, THI
 from govbid.classification import rules as R
 from govbid.config import Settings, get_settings
 from govbid.db import Database, Jsonb
+from govbid.db.scope import current_scope
 from govbid.documents import language
 from govbid.documents.service import Completeness, completeness, digest_of
 from govbid.repo import escalations as esc
@@ -67,7 +73,7 @@ async def load_rfp(db: Database, rfp_id: Any) -> dict[str, Any]:
         "SELECT id, title, solicitation_number, reference_number, notice_type, notice_url, "
         "attachment_urls, feed, description, content_hash, scope_status, status, closing_date, "
         "estimated_value, "
-        "department, source FROM rfps WHERE id = %s",
+        "department, source, tenant_id FROM rfps WHERE id = %s",
         (as_uuid(rfp_id),),
     )
     if row is None:
@@ -205,7 +211,12 @@ async def classify(
     decision = R.decide(evidence, documents_complete=done.complete, notice_label=notice_label)
     method = "rules"
     note_llm = ""
-    if decision.needs_llm and settings.CLASSIFY_LLM_ENABLED:
+    # The model stage is paid for by a tenant: it never runs as platform work (there is nobody to bill).
+    if (
+        decision.needs_llm
+        and settings.CLASSIFY_LLM_ENABLED
+        and current_scope().tenant_id is not None
+    ):
         from govbid.classification import llm as llm_stage
 
         verdict = await llm_stage.second_opinion(rfp, sources, settings=settings, agent=llm)
@@ -264,7 +275,12 @@ async def classify(
         )
 
     assert row is not None
-    kind = await sync_queue(db, rfp, row, done, lang)
+    # The human queue is a tenant's own: platform work decides, a tenant's scope settles its queue.
+    kind = (
+        await sync_queue(db, rfp, row, done, lang)
+        if current_scope().tenant_id is not None
+        else None
+    )
     return Outcome(row, created, done, kind)
 
 

@@ -315,6 +315,10 @@ async def test_nothing_that_decides_or_builds_a_bid_reads_the_intelligence():
             "tracking/intel.py",
             "tracking/events.py",
             "api/routes_tracking.py",
+            # these two only LIST every table (the policy registry) and copy every tenant table into an
+            # export; neither reads the package to decide or build anything
+            "tenancy/registry.py",
+            "tenancy/service.py",
         ):
             continue
         if re.search(r"\bbid_intel\b|\bintel\.latest\b", path.read_text("utf-8")):

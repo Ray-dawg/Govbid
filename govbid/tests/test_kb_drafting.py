@@ -171,11 +171,12 @@ async def test_the_service_records_every_change_and_edits_are_visible_in_the_his
 
 async def test_an_expired_or_retired_record_is_not_usable_and_a_retired_one_cannot_be_verified(
     db: Database,
+    owner_db: Database,
 ):
     f = await new_fact(db, verified=True, expires_at=date.today() + timedelta(days=5))
     assert await db.fetch_val("SELECT count(*) FROM kb_usable_facts") == 1
     async with (
-        db.transaction() as conn
+        owner_db.transaction() as conn
     ):  # simulate the calendar: only the date moves, not a person's edit
         await conn.execute("ALTER TABLE kb_facts DISABLE TRIGGER trg_kb_facts_unverify")
         await conn.execute(
@@ -356,11 +357,13 @@ async def test_a_section_with_open_issues_is_a_draft_whatever_was_asked_and_the_
 # ================================================================================ agent tools
 
 
-async def test_the_agents_see_only_usable_facts_and_rates_and_cannot_write_either(db: Database):
+async def test_the_agents_see_only_usable_facts_and_rates_and_cannot_write_either(
+    db: Database, owner_db: Database
+):
     v = await new_fact(db, verified=True)
     await new_fact(db, "Unverified claim.", key="u", title="U")
     stale = await new_fact(db, "Expired claim.", key="e", title="E", verified=True)
-    async with db.transaction() as conn:
+    async with owner_db.transaction() as conn:
         await conn.execute("ALTER TABLE kb_facts DISABLE TRIGGER trg_kb_facts_unverify")
         await conn.execute(
             "UPDATE kb_facts SET expires_at = current_date - 1 WHERE id = %s", (stale["id"],)
@@ -890,6 +893,7 @@ async def test_a_citation_does_not_launder_the_words_around_it(db: Database):
 
 async def test_what_the_cited_facts_and_priced_rates_are_today_is_part_of_what_a_person_approves(
     db: Database,
+    owner_db: Database,
 ):
     bid = await make_bid(db)
     built = await make_ready(db, bid)
@@ -902,7 +906,7 @@ async def test_what_the_cited_facts_and_priced_rates_are_today_is_part_of_what_a
     assert artifacts.canonical(await artifacts.live_snapshot(bid["id"], "review", db=db)) == before
 
     # an expiry arriving by the calendar (the trigger is off only to simulate time passing)
-    async with db.transaction() as conn:
+    async with owner_db.transaction() as conn:
         await conn.execute("ALTER TABLE rate_card DISABLE TRIGGER trg_rate_card_unverify")
         await conn.execute(
             "UPDATE rate_card SET expires_at = current_date - 1 WHERE id = %s",

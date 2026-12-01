@@ -19,7 +19,7 @@ from govbid.orchestrator.worker import Worker
 from govbid.repo import escalations
 from govbid.tracking import events, notify, outcomes, sweep
 
-from .conftest import make_bid
+from .conftest import make_bid, shared_execute
 from .submission_helpers import SinkHandler, approve, ask_for_release, make_ready_bid
 from .tracking_helpers import (
     alert_email,
@@ -102,7 +102,8 @@ async def test_a_pending_approval_is_an_alert_and_urgent_near_closing(db: Databa
 
 
 async def add_event(db: Database, bid, kind: str, detail: dict | None = None, age_hours: float = 0):
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO tender_events (rfp_id, kind, detail, created_at) VALUES (%s, %s, %s, %s)",
         (bid["id"], kind, Jsonb(detail or {}), datetime.now(UTC) - timedelta(hours=age_hours)),
     )
@@ -297,9 +298,10 @@ async def test_a_follow_up_after_a_month_without_an_outcome(db: Database):
 
 async def test_a_system_found_fact_is_an_alert_a_persons_own_entry_is_not(db: Database):
     bid = await submitted_bid(db, solicitation_number="SOL-1")
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO awards (solicitation_number, vendor_name, award_value, source) "
-        "VALUES ('SOL-1', 'Rival Ltd.', 5000, 'pspc')"
+        "VALUES ('SOL-1', 'Rival Ltd.', 5000, 'pspc')",
     )
     await outcomes.detect(db=db)
     await outcomes.record(bid["id"], kind="note", recorded_by=RAY, note="I looked", db=db)
@@ -346,7 +348,7 @@ async def test_the_sweep_tells_you_each_thing_once(db: Database):
 async def test_the_inbox_keeps_filling_while_the_kill_switch_is_on_but_nothing_leaves(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await kill(db)
     bid = await tracked_bid(db, hours=2)
@@ -375,7 +377,7 @@ async def test_a_scan_that_breaks_does_not_silence_the_others(db: Database, monk
 async def test_dry_run_sweeps_record_what_would_have_been_sent(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     bid = await tracked_bid(db, hours=2)
     report = await sweep.run(db=db)
     assert report.delivery.would_send >= 1 and report.delivery.sent == 0
@@ -387,7 +389,7 @@ async def test_dry_run_sweeps_record_what_would_have_been_sent(
 async def test_live_sweeps_send_each_alert_exactly_once(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await tracked_bid(db, hours=2)
     first = await sweep.run(db=db)

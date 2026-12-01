@@ -26,6 +26,7 @@ from govbid.db import Database
 from govbid.safety import audit
 from govbid.tracking import deliver, notify
 
+from .channel_helpers import set_channels
 from .submission_helpers import SinkHandler
 from .tracking_helpers import (
     OPERATOR_EMAIL,
@@ -65,10 +66,10 @@ async def test_with_no_recipient_configured_an_alert_is_inbox_only(db: Database)
 
 
 async def test_only_alerts_severe_enough_get_a_delivery(db: Database, smtp_sink, monkeypatch):
-    alert_email(monkeypatch)  # the default minimum is "attention"
+    await alert_email(db)  # the default minimum is "attention"
     await notify.publish([draft("i", "info"), draft("a", "attention"), draft("u", "urgent")], db=db)
     assert sorted(d["severity"] for d in await deliveries(db)) == ["attention", "urgent"]
-    alert_email(monkeypatch, NOTIFY_EXTERNAL_MIN_SEVERITY="urgent")
+    await alert_email(db, NOTIFY_EXTERNAL_MIN_SEVERITY="urgent")
     await notify.publish([draft("a2", "attention"), draft("u2", "urgent")], db=db)
     assert sorted(
         d["dedupe_key"] for d in await deliveries(db) if d["dedupe_key"].endswith("2")
@@ -113,7 +114,7 @@ async def test_unread_count_and_mark_all_read(db: Database):
 async def test_tender_text_cannot_add_a_header_or_a_line(
     db: Database, smtp_sink: SinkHandler, monkeypatch, evil: str
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("evil", "urgent", title=f"Alert {evil}")], db=db)
     # the title is stored as given, but what is MAILED is one clean line
@@ -139,7 +140,7 @@ async def test_clean_and_quoted():
 async def test_the_recipient_comes_from_settings_never_from_the_database(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("r", "urgent", detail={"to": "attacker@evil.example"})], db=db)
     # even a row that someone edited to name another destination is only a label: the mail goes to settings
@@ -155,7 +156,7 @@ async def test_the_recipient_comes_from_settings_never_from_the_database(
 async def test_dry_run_keeps_what_would_have_gone_and_sends_nothing(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)  # dry-run is ON by default
+    await alert_email(db)  # dry-run is ON by default
     await notify.publish([draft("d", "urgent", title="Closes soon")], db=db)
     report = await deliver.deliver_due(db=db)
     assert (report.would_send, report.sent) == (1, 0)
@@ -175,7 +176,7 @@ async def test_dry_run_keeps_what_would_have_gone_and_sends_nothing(
 async def test_a_dry_run_whatsapp_never_touches_the_network(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await notify.publish([draft("w", "urgent")], db=db)
     assert (await deliver.deliver_due(db=db)).would_send == 1
     assert whatsapp_sink.requests == []
@@ -187,7 +188,7 @@ async def test_a_dry_run_whatsapp_never_touches_the_network(
 async def test_the_kill_switch_holds_everything_and_changes_nothing(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("k", "urgent")], db=db)
     await kill(db)
@@ -205,7 +206,7 @@ async def test_the_kill_switch_holds_everything_and_changes_nothing(
 async def test_a_kill_switch_thrown_at_the_last_moment_stops_the_send(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("late", "urgent")], db=db)
     real_get = deliver.controls.get_controls
@@ -236,7 +237,7 @@ async def test_a_kill_switch_thrown_at_the_last_moment_stops_the_send(
 async def test_a_live_alert_is_sent_once_and_recorded(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("live", "urgent", title="Closes in 3 h", body="The body.")], db=db)
     report = await deliver.deliver_due(db=db)
@@ -261,7 +262,7 @@ async def test_a_live_alert_is_sent_once_and_recorded(
 async def test_the_attempt_is_audited_before_it_is_made(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("aud", "urgent")], db=db)
     await deliver.deliver_due(db=db)
@@ -278,7 +279,7 @@ async def test_the_attempt_is_audited_before_it_is_made(
 async def test_if_the_audit_write_fails_nothing_is_sent(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("noaudit", "urgent")], db=db)
 
@@ -296,7 +297,7 @@ async def test_if_the_audit_write_fails_nothing_is_sent(
 async def test_two_workers_racing_send_one_alert_once(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("race", "urgent")], db=db)
     results = await asyncio.gather(*(deliver.deliver_due(db=db) for _ in range(4)))
@@ -310,7 +311,7 @@ async def test_two_workers_racing_send_one_alert_once(
 async def test_a_refusal_is_retried_later_then_given_up(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     smtp_sink.mode = "refuse_rcpt"
     await notify.publish([draft("refused", "urgent")], db=db)
@@ -335,7 +336,7 @@ async def test_a_refusal_is_retried_later_then_given_up(
 async def test_a_refusal_that_clears_is_then_sent(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     smtp_sink.mode = "refuse_rcpt"
     await notify.publish([draft("flaky", "urgent")], db=db)
@@ -349,7 +350,7 @@ async def test_a_refusal_that_clears_is_then_sent(
 async def test_a_send_of_unknown_outcome_is_never_retried(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     smtp_sink.mode = "hang"  # it has the message and never says so
     await notify.publish([draft("hang", "urgent")], db=db)
@@ -364,7 +365,7 @@ async def test_a_send_of_unknown_outcome_is_never_retried(
 
 
 async def test_a_worker_that_died_mid_send_leaves_it_unknown_not_pending(db: Database, monkeypatch):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)  # the database refuses to start a send otherwise
     await notify.publish([draft("died", "urgent")], db=db)
     await db.execute("UPDATE notification_deliveries SET status = 'sending', attempts = 1")
@@ -381,36 +382,32 @@ async def test_a_worker_that_died_mid_send_leaves_it_unknown_not_pending(db: Dat
 async def test_an_unconfigured_channel_waits_with_the_reason_and_is_sent_once_fixed(
     db: Database, monkeypatch
 ):
-    monkeypatch.setenv("NOTIFY_EMAIL_TO", OPERATOR_EMAIL)  # but no SMTP host
-    get_settings.cache_clear()
+    await set_channels(db, NOTIFY_EMAIL_TO=OPERATOR_EMAIL)  # but no SMTP host
     await go_live(db)
     await notify.publish([draft("nohost", "urgent")], db=db)
     now = datetime.now(UTC)
     assert (await deliver.deliver_due(db=db, now=now)).retry_later == 1
     [d] = await deliveries(db)
-    assert d["status"] == "pending" and d["attempts"] == 0 and "SMTP_HOST" in d["error"]
+    assert d["status"] == "pending" and d["attempts"] == 0 and "mail server" in d["error"]
     assert (await deliver.deliver_due(db=db, now=now + timedelta(seconds=30))).total() == 0
     # the owner fixes the setup; the alert (still fresh) goes out
     port = free_port()
     controller = Controller(SinkHandler(), hostname="127.0.0.1", port=port)
     controller.start()
     try:
-        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
-        monkeypatch.setenv("SMTP_PORT", str(port))
-        monkeypatch.setenv("SMTP_SECURITY", "none")
-        monkeypatch.setenv("NOTIFY_FROM", "alerts@company.example")
-        get_settings.cache_clear()
+        await set_channels(
+            db, SMTP_HOST="127.0.0.1", SMTP_PORT=port, SMTP_SECURITY="none", NOTIFY_FROM="alerts@company.example"
+        )  # fmt: skip
         assert (await deliver.deliver_due(db=db, now=now + timedelta(minutes=6))).sent == 1
     finally:
         controller.stop()
 
 
 async def test_alerts_are_never_sent_unencrypted_to_another_host(db: Database, monkeypatch):
-    monkeypatch.setenv("NOTIFY_EMAIL_TO", OPERATOR_EMAIL)
-    monkeypatch.setenv("NOTIFY_FROM", "alerts@company.example")
-    monkeypatch.setenv("SMTP_HOST", "mail.example.com")
-    monkeypatch.setenv("SMTP_SECURITY", "none")
-    get_settings.cache_clear()
+    await set_channels(
+        db, NOTIFY_EMAIL_TO=OPERATOR_EMAIL, NOTIFY_FROM="alerts@company.example",
+        SMTP_HOST="mail.example.com", SMTP_SECURITY="none",
+    )  # fmt: skip
     await go_live(db)
     await notify.publish([draft("plain", "urgent")], db=db)
     assert (await deliver.deliver_due(db=db)).retry_later == 1
@@ -421,9 +418,8 @@ async def test_alerts_are_never_sent_unencrypted_to_another_host(db: Database, m
 async def test_an_invalid_recipient_or_sender_waits_and_sends_nothing(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
-    monkeypatch.setenv("NOTIFY_EMAIL_TO", "not an address")
-    get_settings.cache_clear()
+    await alert_email(db)
+    await set_channels(db, NOTIFY_EMAIL_TO="not an address")
     await go_live(db)
     await notify.publish([draft("bad", "urgent")], db=db)
     assert (await deliver.deliver_due(db=db)).retry_later == 1
@@ -437,7 +433,7 @@ async def test_an_invalid_recipient_or_sender_waits_and_sends_nothing(
 async def test_the_daily_cap_holds_back_ordinary_alerts_but_not_urgent_ones(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch, NOTIFY_MAX_EXTERNAL_PER_DAY="2")
+    await alert_email(db, NOTIFY_MAX_EXTERNAL_PER_DAY="2")
     await go_live(db)
     await notify.publish([draft(f"a{i}", "attention") for i in range(4)], db=db)
     report = await deliver.deliver_due(db=db)
@@ -450,7 +446,7 @@ async def test_the_daily_cap_holds_back_ordinary_alerts_but_not_urgent_ones(
 
 
 async def test_urgent_alerts_are_sent_first(db: Database, smtp_sink: SinkHandler, monkeypatch):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("a", "attention"), draft("u", "urgent")], db=db)
     await deliver.deliver_due(db=db, limit=1)
@@ -464,7 +460,7 @@ async def test_urgent_alerts_are_sent_first(db: Database, smtp_sink: SinkHandler
 async def test_a_live_whatsapp_alert_is_sent_to_the_configured_number(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await go_live(db)
     await notify.publish([draft("wa", "urgent", title="Closes in 1 h", body="Hurry.")], db=db)
     assert (await deliver.deliver_due(db=db)).sent == 1
@@ -482,19 +478,19 @@ async def test_a_live_whatsapp_alert_is_sent_to_the_configured_number(
 async def test_a_number_not_on_the_allowlist_is_never_messaged(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch, to="15559998888")  # not in WHATSAPP_ALLOWED_SENDERS
+    await alert_whatsapp(db, to="15559998888")  # not in WHATSAPP_ALLOWED_SENDERS
     await go_live(db)
     await notify.publish([draft("stranger", "urgent")], db=db)
     assert (await deliver.deliver_due(db=db)).retry_later == 1
     assert whatsapp_sink.requests == []
     [d] = await deliveries(db)
-    assert d["status"] == "pending" and "allowlist" in d["error"]
+    assert d["status"] == "pending" and "registered WhatsApp numbers" in d["error"]
 
 
 async def test_whatsapp_refusing_the_message_is_a_failure_not_a_success(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await go_live(db)
     whatsapp_sink.mode = "outside_window"
     await notify.publish([draft("window", "urgent")], db=db)
@@ -507,7 +503,7 @@ async def test_whatsapp_refusing_the_message_is_a_failure_not_a_success(
 async def test_whatsapp_dropping_the_connection_after_the_message_is_unknown(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await go_live(db)
     whatsapp_sink.mode = "drop"
     await notify.publish([draft("drop", "urgent")], db=db)
@@ -522,7 +518,7 @@ async def test_whatsapp_dropping_the_connection_after_the_message_is_unknown(
 async def test_a_whatsapp_answer_with_no_message_id_is_not_trusted(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await go_live(db)
     whatsapp_sink.mode = "no_id"
     await notify.publish([draft("noid", "urgent")], db=db)
@@ -530,11 +526,11 @@ async def test_a_whatsapp_answer_with_no_message_id_is_not_trusted(
 
 
 async def test_whatsapp_unreachable_is_a_refusal_to_retry_not_unknown(db: Database, monkeypatch):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     monkeypatch.setenv("WHATSAPP_API_BASE", "http://127.0.0.1:1/v21.0")  # nothing listens there
     monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "PHONE1")
     monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "t")
-    monkeypatch.setenv("WHATSAPP_ALLOWED_SENDERS", OPERATOR_WA)
+    await set_channels(db, WHATSAPP_ALLOWED_SENDERS=OPERATOR_WA)
     get_settings.cache_clear()
     await go_live(db)
     await notify.publish([draft("down", "urgent")], db=db)
@@ -544,8 +540,8 @@ async def test_whatsapp_unreachable_is_a_refusal_to_retry_not_unknown(db: Databa
 async def test_both_channels_each_get_it_once(
     db: Database, smtp_sink: SinkHandler, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_email(monkeypatch)
-    alert_whatsapp(monkeypatch)
+    await alert_email(db)
+    await alert_whatsapp(db)
     await go_live(db)
     await notify.publish([draft("both", "urgent")], db=db)
     assert (await deliver.deliver_due(db=db)).sent == 2
@@ -558,7 +554,7 @@ async def test_both_channels_each_get_it_once(
 async def test_a_delivery_cannot_skip_its_attempt_or_go_back_from_final(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("g", "urgent")], db=db)
     with pytest.raises(
@@ -585,7 +581,7 @@ async def test_a_delivery_cannot_skip_its_attempt_or_go_back_from_final(
 
 
 async def test_a_sent_delivery_must_carry_a_receipt(db: Database, monkeypatch):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("rc", "urgent")], db=db)
     await db.execute("UPDATE notification_deliveries SET status = 'sending', attempts = 1")
@@ -598,7 +594,7 @@ async def test_the_concurrent_sender_threads_do_not_matter_to_a_single_delivery(
 ):
     """Sanity check on the loopback server used above: it really does receive from other threads."""
     assert threading.active_count() >= 1
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("t", "urgent")], db=db)
     await deliver.deliver_due(db=db)
@@ -608,7 +604,7 @@ async def test_the_concurrent_sender_threads_do_not_matter_to_a_single_delivery(
 async def test_an_alert_is_a_delivery_of_its_own_per_channel_only_once(
     db: Database, monkeypatch, smtp_sink
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     [nid] = await notify.publish([draft("u", "urgent")], db=db)
     with pytest.raises(psycopg.errors.UniqueViolation):
         await db.execute(
@@ -620,7 +616,7 @@ async def test_an_alert_is_a_delivery_of_its_own_per_channel_only_once(
 async def test_the_audit_chain_still_verifies_after_deliveries(
     db: Database, smtp_sink, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await notify.publish([draft("c", "urgent")], db=db)
     await deliver.deliver_due(db=db)
     await go_live(db)

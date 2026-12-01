@@ -23,11 +23,13 @@ import ssl
 from datetime import UTC, datetime
 from ipaddress import ip_address
 
-from govbid.config import Settings, get_settings
+from govbid.config import get_settings
+from govbid.db.scope import current_tenant_id
 from govbid.submission import EMAIL, LIVE
 from govbid.submission.adapters.base import (
     Adapter,
     Authorization,
+    MailboxMismatch,
     NotSent,
     OutboundMessage,
     Receipt,
@@ -35,6 +37,8 @@ from govbid.submission.adapters.base import (
     Uncertain,
     valid_address,
 )
+from govbid.tenancy.channels import ChannelView
+from govbid.tenancy.channels import load as load_channels
 
 _LOCAL = {"localhost"}
 
@@ -52,12 +56,8 @@ class EmailAdapter(Adapter):
     channel = EMAIL
     mode = LIVE
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self._settings = settings
-
-    @property
-    def settings(self) -> Settings:
-        return self._settings or get_settings()
+    def __init__(self, channels: ChannelView | None = None) -> None:
+        self._channels = channels
 
     async def _deliver(self, auth: Authorization, message: OutboundMessage | None) -> Receipt:
         if message is None:
@@ -66,18 +66,27 @@ class EmailAdapter(Adapter):
             raise Unauthorized(
                 "the message is addressed to someone the authorisation does not name"
             )
-        s = self.settings
+        # A tenant sends only from its OWN mailbox, and only for the business whose legal name is on the
+        # package. Anything else is refused before a connection is made.
+        tenant = current_tenant_id()
+        if tenant is None or auth.tenant_id != str(tenant):
+            raise MailboxMismatch("this send is not for the business that is asking to send it")
+        s = self._channels or await load_channels()
         if not s.SMTP_HOST or not valid_address(s.SUBMISSION_FROM):
-            raise NotSent("the email channel is not configured (SMTP_HOST and SUBMISSION_FROM)")
+            raise NotSent("the email channel is not configured (the bid mailbox is not set up)")
+        if not auth.legal_name or _norm(s.SUBMISSION_LEGAL_NAME) != _norm(auth.legal_name):
+            raise MailboxMismatch(
+                "the bid mailbox belongs to a different legal entity than the one named on the package"
+            )
         if s.SMTP_SECURITY == "none" and not _is_local(s.SMTP_HOST):
             raise NotSent("a bid is never sent unencrypted to a host other than this machine")
         if message.sender != s.SUBMISSION_FROM:
-            raise Unauthorized("the message is not from the configured sender")
+            raise MailboxMismatch("the message is not from this business's own mailbox")
         recipients = [message.to] + ([message.copy_to] if message.copy_to else [])
         return await asyncio.to_thread(self._send, s, message, recipients)
 
     @staticmethod
-    def _send(s: Settings, message: OutboundMessage, recipients: list[str]) -> Receipt:
+    def _send(s: ChannelView, message: OutboundMessage, recipients: list[str]) -> Receipt:
         code, reply = smtp_transfer(s, message.sender, recipients, message.raw)
         return Receipt(
             "smtp",
@@ -96,7 +105,13 @@ class EmailAdapter(Adapter):
         )
 
 
-def smtp_transfer(s: Settings, sender: str, recipients: list[str], raw: bytes) -> tuple[int, str]:
+def _norm(name: str) -> str:
+    return " ".join((name or "").split()).casefold()
+
+
+def smtp_transfer(
+    s: ChannelView, sender: str, recipients: list[str], raw: bytes
+) -> tuple[int, str]:
     """Hand one message to the configured mail server. Returns ``(code, reply)`` once it is accepted.
 
     Raises ``NotSent`` when the server refused before accepting the message (nothing was delivered) and
@@ -104,16 +119,17 @@ def smtp_transfer(s: Settings, sender: str, recipients: list[str], raw: bytes) -
     Used for bids and for alerts alike, so both get the same two-way distinction.
     """
     smtp: smtplib.SMTP
+    timeout = get_settings().SMTP_TIMEOUT_SECONDS
     try:
         if s.SMTP_SECURITY == "ssl":
             smtp = smtplib.SMTP_SSL(
                 s.SMTP_HOST,
                 s.SMTP_PORT,
-                timeout=s.SMTP_TIMEOUT_SECONDS,
+                timeout=timeout,
                 context=ssl.create_default_context(),
             )
         else:
-            smtp = smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=s.SMTP_TIMEOUT_SECONDS)
+            smtp = smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=timeout)
     except (OSError, smtplib.SMTPException) as exc:
         raise NotSent(f"could not connect to the mail server: {exc}") from None
     try:

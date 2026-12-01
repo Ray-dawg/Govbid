@@ -30,7 +30,7 @@ from govbid.repo import approvals, escalations
 from govbid.tools import registry  # noqa: F401  (the tool table the intel agent is built from)
 from govbid.tracking import deliver, intel, notify, outcomes, sweep
 
-from .conftest import FakeAnthropic, tool_use_message
+from .conftest import FakeAnthropic, shared_execute, tool_use_message
 from .submission_helpers import SinkHandler
 from .tracking_helpers import (
     WhatsAppSink,
@@ -58,7 +58,7 @@ def alerts(sink: SinkHandler) -> list:
 async def test_a_rehearsed_alert_is_sent_when_the_owner_goes_live(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await notify.publish([draft("standing", "urgent", title="Still open")], db=db)
     assert (await deliver.deliver_due(db=db)).would_send == 1
     await go_live(db)
@@ -72,7 +72,7 @@ async def test_an_alert_raised_before_a_recipient_was_set_is_sent_once_one_is(
     await go_live(db)
     await notify.publish([draft("early", "urgent")], db=db)  # no NOTIFY_EMAIL_TO yet: inbox only
     assert await deliveries(db) == []
-    alert_email(monkeypatch)
+    await alert_email(db)
     assert (await deliver.deliver_due(db=db)).sent == 1
     assert len(alerts(smtp_sink)) == 1
     # and a lesser one is still held to the minimum severity
@@ -83,7 +83,7 @@ async def test_an_alert_raised_before_a_recipient_was_set_is_sent_once_one_is(
 async def test_only_alerts_fresh_enough_to_matter_are_brought_back(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await notify.publish([draft("old", "urgent")], db=db)
     await deliver.deliver_due(db=db)  # rehearsed
     await go_live(db)
@@ -98,7 +98,7 @@ async def test_only_alerts_fresh_enough_to_matter_are_brought_back(
 async def test_alerts_held_by_the_kill_switch_are_not_flushed_when_it_lifts_if_they_are_old(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await kill(db)
     await notify.publish([draft("held", "urgent")], db=db)
@@ -113,7 +113,7 @@ async def test_alerts_held_by_the_kill_switch_are_not_flushed_when_it_lifts_if_t
 async def test_a_warning_about_a_closing_time_is_not_sent_after_it_has_passed(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     bid = await tracked_bid(db, hours=3)
     await kill(db)
@@ -129,7 +129,7 @@ async def test_a_warning_about_a_closing_time_is_not_sent_after_it_has_passed(
 async def test_alerts_about_resolved_or_decided_items_are_not_sent_late(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await kill(db)
     esc_bid = await tracked_bid(db, hours=100)
@@ -165,7 +165,7 @@ async def test_alerts_about_resolved_or_decided_items_are_not_sent_late(
 async def test_a_whatsapp_server_error_is_unknown_and_never_retried(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await go_live(db)
     await notify.publish([draft("five", "urgent")], db=db)
 
@@ -209,7 +209,7 @@ async def _deliver_with_status(sink: WhatsAppSink, status: int, db: Database):
 async def test_a_whatsapp_client_error_is_still_a_refusal_that_may_be_retried(
     db: Database, whatsapp_sink: WhatsAppSink, monkeypatch
 ):
-    alert_whatsapp(monkeypatch)
+    await alert_whatsapp(db)
     await go_live(db)
     await notify.publish([draft("four", "urgent")], db=db)
     assert (await _deliver_with_status(whatsapp_sink, 400, db)).retry_later == 1
@@ -221,7 +221,7 @@ async def test_a_whatsapp_client_error_is_still_a_refusal_that_may_be_retried(
 async def test_a_source_of_endless_urgent_events_is_bounded(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
-    alert_email(monkeypatch, NOTIFY_MAX_EXTERNAL_PER_DAY="2")
+    await alert_email(db, NOTIFY_MAX_EXTERNAL_PER_DAY="2")
     await go_live(db)
     await notify.publish([draft(f"u{i}", "urgent") for i in range(14)], db=db)
     report = await deliver.deliver_due(db=db, limit=50)
@@ -283,7 +283,8 @@ async def test_a_persons_verdict_outranks_a_feed_cancellation_whatever_the_dates
         occurred_at=datetime.now(UTC) - timedelta(days=3),
         db=db,
     )
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO tender_events (rfp_id, kind, detail) VALUES (%s, 'cancelled', '{}')",
         (bid["id"],),
     )
@@ -303,7 +304,7 @@ async def test_outcomes_cannot_be_deleted(db: Database):
 async def test_the_database_itself_refuses_to_start_sending_while_dry_run_or_killed(
     db: Database, monkeypatch, smtp_sink
 ):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await notify.publish([draft("db", "urgent")], db=db)
     start = "UPDATE notification_deliveries SET status = 'sending', attempts = attempts + 1"
     with pytest.raises(psycopg.errors.InsufficientPrivilege, match="dry-run"):
@@ -318,7 +319,7 @@ async def test_the_database_itself_refuses_to_start_sending_while_dry_run_or_kil
 
 
 async def test_only_a_rehearsal_can_be_queued_again(db: Database, monkeypatch, smtp_sink):
-    alert_email(monkeypatch)
+    await alert_email(db)
     await notify.publish([draft("re", "urgent")], db=db)
     await deliver.deliver_due(db=db)  # would_send
     await db.execute("UPDATE notification_deliveries SET status = 'pending'")  # allowed
@@ -331,7 +332,8 @@ async def test_only_a_rehearsal_can_be_queued_again(db: Database, monkeypatch, s
 
 
 async def award(db: Database, solicitation: str, value: str = "5000") -> None:
-    await db.execute(
+    await shared_execute(
+        db,
         "INSERT INTO awards (solicitation_number, vendor_name, award_value, source) "
         "VALUES (%s, 'V Ltd', %s::numeric, 'pspc')",
         (solicitation, value),
@@ -451,7 +453,7 @@ async def test_the_claim_itself_rereads_the_kill_switch(
     db: Database, smtp_sink: SinkHandler, monkeypatch
 ):
     """Between the loop looking and a delivery being claimed the switch can be thrown. The claim must see it."""
-    alert_email(monkeypatch)
+    await alert_email(db)
     await go_live(db)
     await notify.publish([draft("race", "urgent")], db=db)
     await kill(db)

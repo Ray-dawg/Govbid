@@ -27,6 +27,7 @@ from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, make_app, make_bid
 PUBLIC = {
     ("GET", "/api/health"),
     ("POST", "/api/auth/login"),
+    ("POST", "/api/platform/auth/login"),  # platform staff sign in (a separate kind of account)
     ("GET", "/api/whatsapp/webhook"),  # Meta handshake: verify token
     ("POST", "/api/whatsapp/webhook"),  # HMAC signature + sender allowlist
 }
@@ -94,7 +95,7 @@ async def test_invalid_credentials_are_rejected(anon_client: httpx.AsyncClient, 
 async def test_a_valid_session_works_and_me_reports_the_user(client: httpx.AsyncClient):
     assert (await client.get("/api/bids")).status_code == 200
     me = (await client.get("/api/auth/me")).json()
-    assert me["email"] == ADMIN_EMAIL and me["role"] == "admin"
+    assert me["email"] == ADMIN_EMAIL and me["role"] == "owner"
 
 
 async def test_logout_revokes_the_session(client: httpx.AsyncClient):
@@ -117,9 +118,10 @@ async def test_deactivated_user_loses_access_immediately(client: httpx.AsyncClie
 
 
 async def test_login_stores_only_a_hash_of_the_token(anon_client, db: Database):
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     r = await anon_client.post(
-        "/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
     )
     token = r.json()["access_token"]
     stored = await db.fetch_val("SELECT token_hash FROM sessions")
@@ -128,7 +130,7 @@ async def test_login_stores_only_a_hash_of_the_token(anon_client, db: Database):
 
 
 async def test_login_failures_are_indistinguishable(anon_client, db: Database):
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     wrong_pw = await anon_client.post(
         "/api/auth/login", json={"email": ADMIN_EMAIL, "password": "nope-nope-nope"}
     )
@@ -145,7 +147,7 @@ async def test_account_locks_after_repeated_failures_even_for_the_right_password
     monkeypatch.setenv("LOGIN_MAX_FAILURES", "3")
     monkeypatch.setenv("RATE_LIMIT_LOGIN", "100/minute")
     get_settings.cache_clear()
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     app_client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=make_app()), base_url="http://t"
     )
@@ -157,24 +159,27 @@ async def test_account_locks_after_repeated_failures_even_for_the_right_password
                 )
             ).status_code == 401
         good = await c.post(
-            "/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
+            "/api/auth/login",
+            json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
         )
         assert good.status_code == 401  # locked
         await db.execute("UPDATE users SET locked_until = now() - interval '1 second'")
         good = await c.post(
-            "/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
+            "/api/auth/login",
+            json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
         )
         assert good.status_code == 200
         assert await db.fetch_val("SELECT failed_attempts FROM users") == 0
 
 
 async def test_logins_are_audited_and_the_password_never_is(anon_client, db: Database):
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     await anon_client.post(
         "/api/auth/login", json={"email": ADMIN_EMAIL, "password": "wrong-wrong-1"}
     )
     await anon_client.post(
-        "/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
     )
     rows = await db.fetch_all(
         "SELECT subject, detail::text AS d FROM audit_log WHERE event_type = 'auth'"
@@ -207,31 +212,60 @@ def test_weak_passwords_are_refused(weak):
 
 
 async def test_duplicate_and_invalid_users_are_refused(db: Database):
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     with pytest.raises(service.UserExists):
         await service.create_user(ADMIN_EMAIL.upper(), ADMIN_PASSWORD, db=db)
     with pytest.raises(ValueError):
         await service.create_user("not-an-email", ADMIN_PASSWORD, db=db)
-    with pytest.raises(
-        psycopg.errors.CheckViolation
-    ):  # only the admin role exists (owner decision)
-        await service.create_user("b@example.test", ADMIN_PASSWORD, role="viewer", db=db)
+    # a business has three roles (owner, approver, viewer); any other is refused
+    with pytest.raises(ValueError):
+        await service.create_user("b@example.test", ADMIN_PASSWORD, role="admin", db=db)
+    created = await service.create_user("b@example.test", ADMIN_PASSWORD, role="viewer", db=db)
+    assert created["role"] == "viewer"
 
 
 def test_create_admin_cli_reads_the_password_from_stdin(
-    db_dsn: str, monkeypatch: pytest.MonkeyPatch
+    db, db_dsn: str, owner_dsn: str, monkeypatch: pytest.MonkeyPatch, tenant_one
 ):
     from govbid.auth.__main__ import main
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("a cli password that is long 1\n"))
-    assert main(["create-admin", "--email", "cli@example.test", "--password-stdin"]) == 0
-    with psycopg.connect(db_dsn) as conn:
-        row = conn.execute("SELECT email, role, password_hash FROM users").fetchone()
-    assert row[0] == "cli@example.test" and row[1] == "admin"
+    args = [
+        "create-admin",
+        "--tenant",
+        tenant_one.slug,
+        "--email",
+        "cli@example.test",
+        "--password-stdin",
+    ]
+    assert main(args) == 0
+    with psycopg.connect(
+        owner_dsn
+    ) as conn:  # the owner reads it back (the app role needs a tenant)
+        row = conn.execute("SELECT email, role, password_hash, tenant_id FROM users").fetchone()
+    assert row[0] == "cli@example.test" and row[1] == "owner" and row[3] == tenant_one.id
     assert "cli password" not in row[2] and row[2].startswith("scrypt$")
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("weak\n"))
-    assert main(["create-admin", "--email", "weak@example.test", "--password-stdin"]) == 1
+    weak = [
+        "create-admin",
+        "--tenant",
+        tenant_one.slug,
+        "--email",
+        "weak@example.test",
+        "--password-stdin",
+    ]
+    assert main(weak) == 1
+    monkeypatch.setattr(sys, "stdin", io.StringIO("a cli password that is long 1\n"))
+    nobody = [
+        "create-admin",
+        "--tenant",
+        "no-such-business",
+        "--email",
+        "x@example.test",
+        "--password-stdin",
+    ]
+    assert main(nobody) == 1  # a user belongs to a business that exists
 
 
 # ----------------------------------------------------------------------------- rate limits
@@ -252,12 +286,13 @@ async def test_global_rate_limit_is_enforced(db: Database, monkeypatch: pytest.M
 
 
 async def test_login_has_its_own_stricter_limit(db: Database, monkeypatch: pytest.MonkeyPatch):
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     async with await _client(monkeypatch, RATE_LIMIT_LOGIN="3/minute") as c:
         body = {"email": ADMIN_EMAIL, "password": "wrong-wrong-1"}
         codes = [(await c.post("/api/auth/login", json=body)).status_code for _ in range(5)]
         good = await c.post(
-            "/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
+            "/api/auth/login",
+            json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
         )
     assert codes == [401, 401, 401, 429, 429]
     assert good.status_code == 429  # even the right password is throttled
@@ -266,11 +301,14 @@ async def test_login_has_its_own_stricter_limit(db: Database, monkeypatch: pytes
 async def test_llm_starting_endpoints_have_a_strict_limit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ):
-    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, db=db)
+    await service.create_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="owner", db=db)
     bid = await make_bid(db)
     async with await _client(monkeypatch, RATE_LIMIT_EXPENSIVE="2/minute") as c:
         tok = (
-            await c.post("/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD})
+            await c.post(
+                "/api/auth/login",
+                json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "transport": "bearer"},
+            )
         ).json()["access_token"]
         h = {"Authorization": f"Bearer {tok}"}
         advance = [

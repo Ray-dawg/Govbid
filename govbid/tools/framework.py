@@ -4,9 +4,11 @@ A :class:`Tool` couples a name, a pydantic input model (``extra="forbid"``), an 
 (``read`` or ``write``) and a handler. What makes a tool *narrow*:
 
   * its input is validated before the handler runs; unknown fields are rejected;
-  * tools never accept an ``rfp_id`` for the bid being worked on. The bid is bound by the
-    orchestrator through :class:`RunContext` (a context variable set by ``BaseAgent.run``),
-    so an agent cannot read or write another bid's data by being told to;
+  * tools never accept an ``rfp_id`` for the bid being worked on, and NEVER a tenant. The bid and
+    the tenant are bound by the orchestrator through :class:`RunContext` (a context variable set by
+    ``BaseAgent.run``, built from the scope the run was started in), so an agent cannot read or write
+    another bid's or another business's data by being told to. Every tool call also checks that the
+    scope it runs in is still the tenant the run was built for;
   * the handler can only touch the tables it is written for. There is no generic "write to
     table X" tool anywhere, and no tool touches approvals, stage state, budgets, controls,
     users, or audit tables.
@@ -53,6 +55,7 @@ class RunContext:
     agent_name: str
     rfp_id: str | None
     run_id: str
+    tenant_id: str = ""  # the one business this run (and every tool in it) works for
 
 
 _current_run: ContextVar[RunContext | None] = ContextVar("govbid_run_context", default=None)
@@ -68,11 +71,17 @@ def run_scope(ctx: RunContext) -> Iterator[RunContext]:
 
 
 def new_run_context(agent_name: str, rfp_id: str | None) -> RunContext:
+    from govbid.db.scope import require_tenant_id
     from govbid.repo.bids import as_uuid_or_none
 
     rid = as_uuid_or_none(rfp_id)
     return RunContext(
-        agent_name=agent_name, rfp_id=str(rid) if rid else None, run_id=uuid.uuid4().hex
+        agent_name=agent_name,
+        rfp_id=str(rid) if rid else None,
+        run_id=uuid.uuid4().hex,
+        tenant_id=str(
+            require_tenant_id()
+        ),  # no tenant, no run: the tools would have nothing to bind to
     )
 
 
@@ -115,6 +124,14 @@ class Tool:
                 f"{'.'.join(str(p) for p in e['loc']) or 'input'}: {e['msg']}" for e in exc.errors()
             )
             raise ToolInputError(f"invalid input for {self.name}: {problems}") from None
+        ctx = _current_run.get()
+        if ctx is not None:
+            from govbid.db.scope import current_tenant_id
+
+            if str(current_tenant_id()) != ctx.tenant_id:
+                raise ToolExecutionError(
+                    f"tool {self.name} was called outside the business its run was built for"
+                )
         result = await self.handler(validated)
         if not isinstance(result, dict):
             raise ToolExecutionError(f"tool {self.name} returned a non-object result")

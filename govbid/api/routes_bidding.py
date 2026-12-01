@@ -136,9 +136,12 @@ async def decide_scope(bid_id: str, body: ScopeBody, principal: Principal = Depe
     rid = _bid_id(bid_id)
     await _require_bid(rid)
     db = get_db()
+    # A business's decision about a tender is its own: it is kept on ITS bid and never changes the
+    # shared notice other businesses read.
     await db.execute(
-        "UPDATE rfps SET scope_status = %s, scope_reason = %s WHERE id = %s",
-        (body.scope, f"decided by {principal.email}: {body.reason}", rid),
+        "UPDATE bid_state SET scope_decision = %s, scope_decision_reason = %s, scope_decided_by = %s, "
+        "scope_decided_at = now() WHERE rfp_id = %s",
+        (body.scope, body.reason, principal.email, rid),
     )
     await audit.record(
         "decision",

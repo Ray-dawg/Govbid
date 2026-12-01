@@ -46,8 +46,8 @@ async def test_loading_unknown_user_returns_defaults(db: Database):
     assert (await prefs.load_preferences_from_db("+1999"))["auto_bid_keywords"] == []
 
 
-async def test_save_failure_is_not_swallowed(db: Database):
-    await db.execute("DROP TABLE user_preferences")
+async def test_save_failure_is_not_swallowed(db: Database, owner_db: Database):
+    await owner_db.execute("DROP TABLE user_preferences")
     prefs.update_preference("+1", "min_bid_value", 1)
     with pytest.raises(psycopg.errors.UndefinedTable):
         await prefs.save_preferences_to_db("+1")

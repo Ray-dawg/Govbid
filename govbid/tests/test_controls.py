@@ -123,8 +123,8 @@ async def test_kill_switch_halts_scheduled_jobs_that_reach_outside(db: Database,
     assert called == ["scraped"]
 
 
-async def test_a_missing_controls_row_counts_as_the_kill_switch(db: Database):
-    async with db.transaction() as conn:
+async def test_a_missing_controls_row_counts_as_the_kill_switch(db: Database, owner_db: Database):
+    async with owner_db.transaction() as conn:
         await conn.execute(
             "ALTER TABLE system_controls DISABLE TRIGGER trg_system_controls_no_delete"
         )
@@ -133,15 +133,20 @@ async def test_a_missing_controls_row_counts_as_the_kill_switch(db: Database):
         await controls.get_controls(db=db)
 
 
-async def test_controls_row_is_a_protected_singleton(db: Database):
+async def test_controls_row_is_a_protected_singleton(db: Database, tenant_one):
+    """One controls row PER TENANT: it cannot be deleted, duplicated, or written for another tenant."""
+    import uuid
+
     import psycopg
 
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         await db.execute("DELETE FROM system_controls")
     with pytest.raises(psycopg.errors.UniqueViolation):
-        await db.execute("INSERT INTO system_controls (singleton) VALUES (true)")
-    with pytest.raises(psycopg.errors.CheckViolation):
-        await db.execute("INSERT INTO system_controls (singleton) VALUES (false)")
+        await db.execute("INSERT INTO system_controls (tenant_id) VALUES (%s)", (tenant_one.id,))
+    with pytest.raises(
+        psycopg.errors.InsufficientPrivilege
+    ):  # another business's row: refused by row security
+        await db.execute("INSERT INTO system_controls (tenant_id) VALUES (%s)", (uuid.uuid4(),))
 
 
 # ----------------------------------------------------------------------------- budgets
@@ -301,7 +306,9 @@ async def test_outbound_whatsapp_when_live_audits_first_then_sends(db: Database,
     assert len(sent) == 1
 
 
-async def test_a_failed_audit_write_prevents_the_send(db: Database, monkeypatch):
+async def test_a_failed_audit_write_prevents_the_send(
+    db: Database, owner_db: Database, monkeypatch
+):
     sent: list[Any] = []
 
     async def fake_send(**kw: Any) -> dict:
@@ -310,7 +317,7 @@ async def test_a_failed_audit_write_prevents_the_send(db: Database, monkeypatch)
 
     monkeypatch.setattr("govbid.services.whatsapp_service.send_text_message", fake_send)
     await set_controls(db, dry_run=False)
-    await db.execute("DROP TABLE audit_log CASCADE")
+    await owner_db.execute("DROP TABLE audit_log CASCADE")
     with pytest.raises(Exception, match="audit_log"):
         await outbound.send_whatsapp_text("15551234567", "hi")
     assert sent == []

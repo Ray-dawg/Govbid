@@ -11,45 +11,34 @@ from govbid.db.migrate import MigrationError, discover, migrate_up, status
 from .conftest import force_stage, make_bid
 
 
-async def test_all_migrations_applied_on_fresh_database(db: Database):
-    applied = {r["version"] for r in await db.fetch_all("SELECT version FROM schema_migrations")}
+async def test_all_migrations_applied_on_fresh_database(owner_db: Database):
+    applied = {
+        r["version"] for r in await owner_db.fetch_all("SELECT version FROM schema_migrations")
+    }
     assert applied == {m.version for m in discover()}
     assert len(applied) >= 11
 
 
-async def test_second_run_is_a_noop(db_dsn: str, db: Database):
-    assert await migrate_up(db_dsn) == []
-    states = {state for _, state in await status(db_dsn)}
+async def test_second_run_is_a_noop(owner_dsn: str, db: Database):
+    assert await migrate_up(owner_dsn) == []
+    states = {state for _, state in await status(owner_dsn)}
     assert states == {"applied"}
 
 
-async def test_reference_seeds_are_idempotent(db_dsn: str, db: Database):
-    tables = ("naics_reference", "department_reference", "company_profile")
+async def test_reference_seeds_are_idempotent(owner_dsn: str, db: Database):
+    tables = ("naics_reference", "department_reference")
     before = {t: await db.fetch_val(f"SELECT count(*) FROM {t}") for t in tables}
-    await migrate_up(db_dsn)
-    await migrate_up(db_dsn)
+    await migrate_up(owner_dsn)
+    await migrate_up(owner_dsn)
     after = {t: await db.fetch_val(f"SELECT count(*) FROM {t}") for t in tables}
     assert before == after
     assert before["naics_reference"] > 30 and before["department_reference"] > 30
-    assert before["company_profile"] == 1
 
 
-async def test_seed_company_row_is_unverified_and_carries_only_the_legal_name(db: Database):
-    row = await db.fetch_one("SELECT * FROM company_profile")
-    assert row["legal_name"] == "Ray's G-contracting Service Corp"
-    assert row["verified"] is False
-    for empty in (
-        "business_number",
-        "duns_number",
-        "cage_code",
-        "capabilities_statement",
-        "certifications",
-        "naics_codes",
-        "address",
-        "website",
-    ):
-        assert row[empty] is None, empty
-    assert row["key_personnel"] == [] and row["past_contracts"] == []
+async def test_no_company_is_seeded_because_every_business_is_a_tenant(owner_db: Database):
+    """Reference seeds are platform data. A bidding entity belongs to a tenant and is entered, and verified,
+    through that tenant's own knowledge base; the one-company seed row of the single-operator system is gone."""
+    assert await owner_db.fetch_val("SELECT count(*) FROM company_profile") == 0
 
 
 async def test_no_unverified_fixture_content_is_seeded(db: Database):
@@ -61,17 +50,17 @@ async def test_no_unverified_fixture_content_is_seeded(db: Database):
     assert leaked == 0
 
 
-async def test_checksum_drift_is_refused(db_dsn: str, db: Database):
-    await db.execute(
+async def test_checksum_drift_is_refused(owner_dsn: str, owner_db: Database):
+    await owner_db.execute(
         "UPDATE schema_migrations SET checksum = 'deadbeef' WHERE version = '001_core_schema'"
     )
-    states = dict(await status(db_dsn))
+    states = dict(await status(owner_dsn))
     assert states["001_core_schema"] == "DRIFT"
     with pytest.raises(MigrationError, match="modified after being applied"):
-        await migrate_up(db_dsn)
+        await migrate_up(owner_dsn)
 
 
-async def test_every_expected_table_exists(db: Database):
+async def test_every_expected_table_exists(db: Database):  # (the app role sees the catalog)
     expected = {
         "rfps",
         "requirements",
@@ -151,10 +140,13 @@ async def test_only_one_pending_approval_per_gate(db: Database):
 
 
 async def test_awards_dedupe_key_is_unique(db: Database):
+    from govbid.db.scope import platform_scope
+
     ins = "INSERT INTO awards (title, dedupe_key) VALUES ('a', %s)"
-    await db.execute(ins, ("k1",))
-    with pytest.raises(psycopg.errors.UniqueViolation):
+    with platform_scope():  # award data is shared: only platform work writes it
         await db.execute(ins, ("k1",))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            await db.execute(ins, ("k1",))
 
 
 async def test_stage_change_trigger_writes_audit_row(db: Database):

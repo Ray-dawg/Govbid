@@ -39,7 +39,7 @@ async def health_check():
             await db.fetch_val("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
         )
         applied = {
-            r["version"] for r in await db.fetch_all("SELECT version FROM schema_migrations")
+            r["version"] for r in await db.fetch_all("SELECT applied_migrations() AS version")
         }
         body["migrations_pending"] = sorted(
             m.version for m in discover() if m.version not in applied

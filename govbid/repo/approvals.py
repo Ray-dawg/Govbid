@@ -40,7 +40,7 @@ async def request(
             INSERT INTO approval_queue
                 (rfp_id, checkpoint_type, requested_by, context, stage_from, stage_to)
             VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (rfp_id, checkpoint_type) WHERE status = 'pending'
+            ON CONFLICT (tenant_id, rfp_id, checkpoint_type) WHERE status = 'pending'
             DO UPDATE SET context = EXCLUDED.context, requested_by = EXCLUDED.requested_by
             RETURNING id, (xmax = 0) AS created, context::text AS context_text
             """,

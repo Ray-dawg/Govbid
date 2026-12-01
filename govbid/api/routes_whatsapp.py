@@ -5,8 +5,9 @@ Security (fail closed at every step):
   1. The webhook refuses everything (503) until ``WHATSAPP_APP_SECRET`` is configured.
   2. Every POST must carry a valid ``X-Hub-Signature-256`` (HMAC-SHA256 of the RAW body with the
      app secret), compared in constant time, BEFORE the body is parsed. Invalid -> 403.
-  3. Only senders listed in ``WHATSAPP_ALLOWED_SENDERS`` are served; everyone else is ignored
-     (and the attempt is audited). An empty list means nobody.
+  3. Only numbers a business has registered (its own ``whatsapp`` channel) are served, and each is served
+     AS THAT BUSINESS and nobody else; a number nobody registered, or two businesses claim, is ignored
+     (and the attempt is audited on the platform's trail). No registered number means nobody.
   4. Each message id is processed once (replayed deliveries are ignored).
   5. The kill switch stops all processing; replies go through ``services.outbound`` (dry-run
      records them instead of sending).
@@ -28,14 +29,15 @@ from fastapi.responses import PlainTextResponse
 from govbid.api.deps import rate_limit
 from govbid.config import get_settings
 from govbid.db import get_db
+from govbid.db.scope import current_tenant_id, platform_scope, tenant_scope
 from govbid.safety import audit, controls
 from govbid.services.outbound import send_whatsapp_text
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# In-memory conversation history per sender
-_conversation_history: dict[str, list[dict[str, str]]] = {}
+# In-memory conversation history per (tenant, sender): one business's chat is never another's
+_conversation_history: dict[tuple[str, str], list[dict[str, str]]] = {}
 _MAX_HISTORY = 10
 _MAX_BODY_BYTES = 1_000_000
 
@@ -88,9 +90,13 @@ async def handle_webhook(request: Request) -> dict[str, str]:
     if not signature_is_valid(
         settings.WHATSAPP_APP_SECRET, raw, request.headers.get("x-hub-signature-256", "")
     ):
-        await audit.record(
-            "webhook", "anonymous", subject="whatsapp", detail={"outcome": "bad_signature"}
-        )
+        with platform_scope(actor="system:webhook"):
+            await audit.record(
+                "system",
+                "anonymous",
+                subject="whatsapp_bad_signature",
+                detail={"outcome": "bad_signature"},
+            )
         raise HTTPException(status_code=403, detail="Invalid signature")
 
     try:
@@ -102,57 +108,67 @@ async def handle_webhook(request: Request) -> dict[str, str]:
     if not messages:
         return {"status": "ok"}
 
+    # Meta signs the webhook for the platform. WHICH business a message is for is decided by the number it
+    # came from: each business registers its own numbers, and a number belongs to at most one business. A
+    # number nobody registered (or two businesses claim) is ignored.
+    for msg in messages:
+        owners = await get_db().fetch_all("SELECT tenant_for_whatsapp(%s) AS t", (msg.sender,))
+        owners = [o["t"] for o in owners if o["t"] is not None]
+        if len(owners) != 1:
+            with platform_scope(actor="system:webhook"):
+                await audit.record(
+                    "system",
+                    f"whatsapp:{_last4(msg.sender)}",
+                    subject="whatsapp_sender_not_allowed",
+                    detail={"outcome": "sender_not_allowed" if not owners else "sender_ambiguous"},
+                )
+            continue
+        with tenant_scope(owners[0], actor=f"whatsapp:{_last4(msg.sender)}"):
+            await _handle_message(msg, settings)
+
+    return {"status": "ok"}
+
+
+async def _handle_message(msg, settings) -> None:
+    """One message from a number that belongs to the current business."""
     try:
         await controls.assert_running()
     except controls.ControlsError:
         await audit.record(
             "webhook", "system", subject="whatsapp", detail={"outcome": "halted_by_kill_switch"}
         )
-        return {"status": "ok"}
-
-    allowed = settings.whatsapp_allowed_senders()
-    for msg in messages:
-        if msg.sender not in allowed:
-            await audit.record(
-                "webhook",
-                f"whatsapp:{_last4(msg.sender)}",
-                subject="whatsapp",
-                detail={"outcome": "sender_not_allowed"},
-            )
-            continue
-        if not msg.message_id:
-            continue
-        first_time = await get_db().fetch_one(
-            "INSERT INTO whatsapp_seen (message_id) VALUES (%s) "
-            "ON CONFLICT (message_id) DO NOTHING RETURNING message_id",
-            (msg.message_id,),
-        )
-        if first_time is None:
-            await audit.record(
-                "webhook",
-                f"whatsapp:{_last4(msg.sender)}",
-                subject="whatsapp",
-                detail={"outcome": "replay_ignored", "message_id": msg.message_id},
-            )
-            continue
-
+        return
+    if not msg.message_id:
+        return
+    first_time = await get_db().fetch_one(
+        "INSERT INTO whatsapp_seen (message_id) VALUES (%s) "
+        "ON CONFLICT (tenant_id, message_id) DO NOTHING RETURNING message_id",
+        (msg.message_id,),
+    )
+    if first_time is None:
         await audit.record(
             "webhook",
             f"whatsapp:{_last4(msg.sender)}",
             subject="whatsapp",
-            detail={"outcome": "accepted", "type": msg.msg_type, "message_id": msg.message_id},
+            detail={"outcome": "replay_ignored", "message_id": msg.message_id},
         )
-        if msg.msg_type == "document":
-            response_text = await _handle_document(msg, settings)
-        else:
-            response_text = await _handle_text(msg)
+        return
 
-        try:
-            await send_whatsapp_text(msg.sender, response_text)
-        except controls.ControlsError:
-            logger.warning("reply not sent: controls refused")
+    await audit.record(
+        "webhook",
+        f"whatsapp:{_last4(msg.sender)}",
+        subject="whatsapp",
+        detail={"outcome": "accepted", "type": msg.msg_type, "message_id": msg.message_id},
+    )
+    if msg.msg_type == "document":
+        response_text = await _handle_document(msg, settings)
+    else:
+        response_text = await _handle_text(msg)
 
-    return {"status": "ok"}
+    try:
+        await send_whatsapp_text(msg.sender, response_text)
+    except controls.ControlsError:
+        logger.warning("reply not sent: controls refused")
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +192,7 @@ async def _handle_text(msg) -> str:
         return await _handle_settings_command(msg.sender, parsed)
 
     # Otherwise, route to CopilotAgent with preferences context
-    history = _conversation_history.get(msg.sender, [])
+    history = _conversation_history.get((str(current_tenant_id()), msg.sender), [])
     prefs = get_preferences(msg.sender)
 
     response_text = await _get_copilot_response(
@@ -189,7 +205,7 @@ async def _handle_text(msg) -> str:
     # Update conversation history
     history.append({"role": "user", "content": msg.text})
     history.append({"role": "assistant", "content": response_text})
-    _conversation_history[msg.sender] = history[-_MAX_HISTORY * 2 :]
+    _conversation_history[(str(current_tenant_id()), msg.sender)] = history[-_MAX_HISTORY * 2 :]
 
     return response_text
 

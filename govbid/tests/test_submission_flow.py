@@ -116,7 +116,7 @@ async def test_a_package_that_cannot_be_sent_live_is_not_offered(db: Database):
     bid = await make_ready_bid(db)
     await go_live(db)
     out = await BidOrchestrator().run_stage(str(bid["id"]))
-    assert out.outcome is Outcome.BLOCKED and "SMTP_HOST is not set" in out.reason
+    assert out.outcome is Outcome.BLOCKED and "the bid mailbox has no mail server set" in out.reason
 
 
 async def test_a_tender_that_is_not_direct_goes_to_a_person_with_the_finished_package(db: Database):
@@ -407,11 +407,14 @@ async def test_the_closing_time_is_the_earlier_of_the_column_and_the_feeds_recor
     assert await service._closing_time(db, bid["id"]) is not None
     await db.execute("UPDATE rfps SET closing_date = NULL WHERE id = %s", (bid["id"],))
     assert await service._closing_time(db, bid["id"]) is None  # unknown stays unknown, never "open"
-    await db.execute(
-        "INSERT INTO tender_versions (rfp_id, content_hash, record, raw) "
-        "VALUES (%s, 'h', %s::jsonb, '{}'::jsonb)",
-        (bid["id"], '{"closing_at": "2030-01-01T12:00:00+00:00"}'),
-    )
+    from govbid.db.scope import platform_scope
+
+    with platform_scope():  # a tender's version history is shared tender data
+        await db.execute(
+            "INSERT INTO tender_versions (rfp_id, content_hash, record, raw) "
+            "VALUES (%s, 'h', %s::jsonb, '{}'::jsonb)",
+            (bid["id"], '{"closing_at": "2030-01-01T12:00:00+00:00"}'),
+        )
     assert (await service._closing_time(db, bid["id"])).year == 2030
 
 

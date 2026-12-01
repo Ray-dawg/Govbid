@@ -73,13 +73,13 @@ async def test_audit_tables_are_append_only(db: Database, statement: str):
         await db.execute(statement)
 
 
-async def test_the_hash_chain_is_intact_and_detects_tampering(db: Database):
+async def test_the_hash_chain_is_intact_and_detects_tampering(db: Database, owner_db: Database):
     for i in range(6):
         await audit.record("system", "t", subject=f"e{i}", detail={"i": i}, db=db)
     assert await audit.verify_chain(db=db) == []
 
     # An attacker with table-owner rights disables the guard and edits history...
-    async with db.transaction() as conn:
+    async with owner_db.transaction() as conn:
         await conn.execute("ALTER TABLE audit_log DISABLE TRIGGER trg_audit_log_immutable")
         await conn.execute("UPDATE audit_log SET detail = '{\"i\": 99}' WHERE subject = 'e3'")
         await conn.execute("ALTER TABLE audit_log ENABLE TRIGGER trg_audit_log_immutable")
@@ -87,7 +87,7 @@ async def test_the_hash_chain_is_intact_and_detects_tampering(db: Database):
     assert "altered" in bad["reason"]
 
     # ...or deletes a row: the gap is detected too.
-    async with db.transaction() as conn:
+    async with owner_db.transaction() as conn:
         await conn.execute("ALTER TABLE audit_log DISABLE TRIGGER trg_audit_log_immutable")
         await conn.execute("UPDATE audit_log SET detail = '{\"i\": 3}' WHERE subject = 'e3'")
         await conn.execute("DELETE FROM audit_log WHERE subject = 'e1'")
@@ -102,8 +102,9 @@ async def test_concurrent_writers_keep_one_unbroken_chain(db: Database):
     )
     assert await audit.verify_chain(db=db) == []
     seqs = [r["seq"] for r in await db.fetch_all("SELECT seq FROM audit_log ORDER BY seq")]
-    # 25 concurrent writes + the control_change row the test fixture's budget update produced
-    assert seqs == list(range(1, 27))
+    # 25 concurrent writes + what the fixture wrote first (the tenant's creation and the control_change row
+    # its budget update produced): one chain, numbered without a gap
+    assert seqs == list(range(1, len(seqs) + 1)) and len(seqs) == 25 + 2
 
 
 async def test_audit_endpoints_are_admin_only_and_report_integrity(
@@ -143,7 +144,9 @@ async def test_every_tool_call_is_audited_before_and_after_it_runs(llm_env, db: 
     assert rows[0]["detail"]["run_id"] == rows[1]["detail"]["run_id"]
 
 
-async def test_if_the_audit_write_fails_the_tool_does_not_run(llm_env, db: Database):
+async def test_if_the_audit_write_fails_the_tool_does_not_run(
+    llm_env, db: Database, owner_db: Database
+):
     ran: list[int] = []
 
     async def side_effect(_: dict) -> dict:
@@ -152,7 +155,7 @@ async def test_if_the_audit_write_fails_the_tool_does_not_run(llm_env, db: Datab
 
     agent = BaseAgent(name="copilot", tools=[], executor_map={"t": side_effect})
     agent.client = FakeAnthropic([tool_use_message("t"), text_message("done")])
-    await db.execute("DROP TABLE audit_log CASCADE")
+    await owner_db.execute("DROP TABLE audit_log CASCADE")
     result = await agent.run("", {})
     assert result.status == AgentStatus.ERROR and ran == []
 

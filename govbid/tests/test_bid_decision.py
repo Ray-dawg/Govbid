@@ -158,7 +158,9 @@ async def test_the_unattended_cap_is_read_from_the_controls_each_time(db: Databa
     assert (await evaluate_bid(db, rfp["id"])).verdict.verdict == PROCEED
 
 
-async def test_only_verified_company_facts_are_used_and_a_person_can_verify_them(db: Database):
+async def test_only_verified_company_facts_are_used_and_a_person_can_verify_them(
+    db: Database, owner_db: Database
+):
     from govbid.kb import service as kb
 
     reserved = nrc_direct(
@@ -196,7 +198,7 @@ async def test_only_verified_company_facts_are_used_and_a_person_can_verify_them
     assert (await evaluate_bid(db, rfp["id"])).verdict.verdict == PROCEED
 
     # an expired record counts for nothing (the trigger is switched off only to simulate the calendar)
-    async with db.transaction() as conn:
+    async with owner_db.transaction() as conn:
         await conn.execute("ALTER TABLE kb_facts DISABLE TRIGGER trg_kb_facts_unverify")
         await conn.execute(
             "UPDATE kb_facts SET expires_at = current_date - 1 WHERE id = %s", (fact["id"],)

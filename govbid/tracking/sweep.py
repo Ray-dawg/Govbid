@@ -13,8 +13,9 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from govbid.config import Settings, get_settings
+from govbid.config import Settings
 from govbid.db import Database, get_db
+from govbid.tenancy.effective import effective_settings
 from govbid.tracking import deadlines, deliver, events, notify, outcomes
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ async def run(
     *, db: Database | None = None, settings: Settings | None = None, now: datetime | None = None
 ) -> SweepReport:
     db = db or get_db()
-    settings = settings or get_settings()
+    settings = settings or await effective_settings(db)
     # A caller that passes ``now`` is time-travelling (a test); otherwise every step reads the clock
     # when it runs, so an alert written a moment ago is due in this same pass, not the next one.
     pinned = now

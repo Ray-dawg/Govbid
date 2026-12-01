@@ -17,11 +17,18 @@ import logging
 from typing import Any
 
 from govbid.db import Jsonb, get_db
+from govbid.db.scope import current_tenant_id
 
 logger = logging.getLogger(__name__)
 
-# In-memory cache: phone_number -> preferences dict
-_preferences_cache: dict[str, dict[str, Any]] = {}
+# In-memory cache: (tenant, phone_number) -> preferences dict. The tenant is part of the key, so one
+# business's settings can never be served to another business that happens to share a number.
+_preferences_cache: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _key(phone: str) -> tuple[str, str]:
+    return (str(current_tenant_id()), phone)
+
 
 # Default preferences for new users
 _DEFAULTS: dict[str, Any] = {
@@ -48,8 +55,8 @@ _DEFAULTS: dict[str, Any] = {
 
 def get_preferences(phone: str) -> dict[str, Any]:
     """Get preferences for a user, returning defaults if not set."""
-    if phone in _preferences_cache:
-        return _preferences_cache[phone]
+    if _key(phone) in _preferences_cache:
+        return _preferences_cache[_key(phone)]
     # Deep copy: the defaults contain lists, and callers append to them in place.
     return copy.deepcopy(_DEFAULTS)
 
@@ -65,7 +72,7 @@ def update_preference(phone: str, key: str, value: Any) -> dict[str, Any]:
             f"Unknown preference '{key}'. Valid keys: {', '.join(sorted(_DEFAULTS.keys()))}"
         )
     prefs[key] = value
-    _preferences_cache[phone] = prefs
+    _preferences_cache[_key(phone)] = prefs
     logger.info("Updated preference for %s: %s = %s", phone, key, value)
     return prefs
 
@@ -76,7 +83,7 @@ async def save_preferences_to_db(phone: str) -> None:
     await get_db().execute(
         """
         INSERT INTO user_preferences (phone, preferences) VALUES (%s, %s)
-        ON CONFLICT (phone) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = now()
+        ON CONFLICT (tenant_id, phone) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = now()
         """,
         (phone, Jsonb(prefs)),
     )
@@ -90,7 +97,7 @@ async def load_preferences_from_db(phone: str) -> dict[str, Any]:
     merged = copy.deepcopy(_DEFAULTS)
     if row:
         merged.update(row["preferences"] or {})
-        _preferences_cache[phone] = merged
+        _preferences_cache[_key(phone)] = merged
     return merged
 
 

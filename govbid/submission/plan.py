@@ -130,6 +130,11 @@ async def make_plan(db: Database, rfp_id: Any) -> Plan:
                 reasons.append("the bid was not opted in to unattended driving")
             elif open_item:
                 reasons.append("the bid has an open item in the human queue")
+            elif await db.fetch_val("SELECT bid_overlap(%s)", (rid,)):
+                # Platform policy: when more than one business has a bid on a solicitation, none of them
+                # is released without a person. Deliberately worded without saying why, so a business
+                # learns nothing about any other.
+                reasons.append("platform policy: a person releases this bid")
             else:
                 unattended = True
     elif channel == EMAIL:

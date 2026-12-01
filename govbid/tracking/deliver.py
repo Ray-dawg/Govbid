@@ -29,12 +29,13 @@ from email.policy import SMTP
 from email.utils import format_datetime, make_msgid
 from typing import Any
 
-from govbid.config import Settings, get_settings
+from govbid.config import Settings
 from govbid.db import Database, Jsonb, get_db
 from govbid.safety import audit, controls
 from govbid.services import whatsapp_service
 from govbid.submission.adapters.base import NotSent, Uncertain, valid_address
 from govbid.submission.adapters.email import _is_local, smtp_transfer
+from govbid.tenancy.effective import effective_settings
 from govbid.tracking import notify
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ def render_whatsapp(row: dict[str, Any]) -> str:
 
 def smtp_problem(settings: Settings) -> str | None:
     if not settings.SMTP_HOST.strip():
-        return "the email channel is not configured (SMTP_HOST)"
+        return "the email channel is not configured: this business has no mail server set"
     if settings.SMTP_SECURITY == "none" and not _is_local(settings.SMTP_HOST):
         return "alerts are never sent unencrypted to a host other than this machine"
     return None
@@ -110,7 +111,7 @@ def whatsapp_problem(settings: Settings) -> str | None:
     if not (settings.WHATSAPP_PHONE_NUMBER_ID and settings.WHATSAPP_ACCESS_TOKEN):
         return "WhatsApp is not configured (WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN)"
     if to not in settings.whatsapp_allowed_senders():
-        return "NOTIFY_WHATSAPP_TO is not on the WhatsApp allowlist (WHATSAPP_ALLOWED_SENDERS)"
+        return "NOTIFY_WHATSAPP_TO is not one of this business's registered WhatsApp numbers"
     return None
 
 
@@ -148,7 +149,7 @@ async def deliver_due(
 ) -> DeliveryReport:
     """Make every delivery that is due (up to ``limit``). Safe to run from any number of workers."""
     db = db or get_db()
-    settings = settings or get_settings()
+    settings = settings or await effective_settings(db)
     # When the caller does not pin the time (a test time-travelling does), "due" is judged by the database's
     # own clock, the one that stamped the rows, so a row written a moment ago is never "not yet due".
     pinned = now
@@ -358,7 +359,10 @@ class _Gate:
 
 
 async def _controls_on(conn: Any) -> _Gate:
-    cur = await conn.execute("SELECT kill_switch, dry_run FROM system_controls WHERE singleton")
+    # "halted" is the tenant's own kill switch OR the platform's OR a suspension (row security: this tenant's row)
+    cur = await conn.execute(
+        "SELECT tenant_halted(tenant_id) AS kill_switch, dry_run FROM system_controls"
+    )
     row = await cur.fetchone()
     if row is None:  # fail closed, exactly as ``controls.get_controls`` does
         return _Gate(kill_switch=True, dry_run=True)
@@ -495,7 +499,7 @@ async def recover_stuck(
 ) -> int:
     """A delivery left ``sending`` by a worker that died is ``unknown``: it may have gone, so it is
     never sent again. Returns how many were marked."""
-    settings = settings or get_settings()
+    settings = settings or await effective_settings(db)
     now = now or datetime.now(UTC)
     wait = max(settings.SMTP_TIMEOUT_SECONDS * 10, 600)
     rows = await (db or get_db()).fetch_all(

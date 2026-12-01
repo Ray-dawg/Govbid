@@ -1,8 +1,19 @@
-"""Content-addressed storage of original tender documents.
+"""Content-addressed storage of original documents, kept apart per tenant.
 
-A document is stored under the SHA-256 of its bytes, so the same bytes are kept once, a stored copy
-can be proven unchanged, and a path is never derived from anything a tender controls (a file name
+A document is stored under the SHA-256 of its bytes, so the same bytes are kept once per owner, a stored
+copy can be proven unchanged, and a path is never derived from anything a tender controls (a file name
 inside a zip cannot escape the store: names are metadata, never paths).
+
+Where the bytes live depends on who owns them, and the owner is taken from the SCOPE the code runs in, never
+from an argument a client could set:
+
+  shared/ab/cd/<sha>             public tender documents, fetched by the platform
+  tenants/<tenant>/ab/cd/<sha>   everything a business owns: its uploads, its packages, its evidence
+
+A business reading the shared directory must say so (``shared=True``, which only code that has already read
+a shared database row does). Nothing can address another business's directory at all: the tenant in the path
+is the current scope's. There is no URL to a file; downloads go through the API, which finds the row under
+row-level security first.
 
 This is the local-disk implementation. Production object storage replaces this module behind the same
 three functions (``put``, ``get``, ``exists``); nothing else knows where the bytes live.
@@ -17,6 +28,7 @@ import tempfile
 from pathlib import Path
 
 from govbid.config import get_settings
+from govbid.db.scope import current_tenant_id
 
 _KEY = re.compile(r"^[0-9a-f]{64}$")
 
@@ -29,20 +41,33 @@ def _root() -> Path:
     return Path(get_settings().DOCUMENT_STORE_DIR).resolve()
 
 
-def _path_for(key: str) -> Path:
+def _owner_dir(shared: bool | None) -> Path:
+    """The directory of the caller's own documents (or of the shared ones, when asked for explicitly)."""
+    tenant = current_tenant_id()
+    if shared is None:
+        shared = tenant is None
+    if shared:
+        return _root() / "shared"
+    if tenant is None:
+        raise StorageError("a business's documents need a business, and none is set")
+    return _root() / "tenants" / str(tenant)
+
+
+def _path_for(key: str, shared: bool | None = None) -> Path:
     if not _KEY.fullmatch(key):
         raise StorageError(f"not a storage key: {key!r}")
-    return _root() / key[:2] / key[2:4] / key
+    return _owner_dir(shared) / key[:2] / key[2:4] / key
 
 
 def sha256_of(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def put(data: bytes) -> str:
-    """Store ``data`` and return its key (its SHA-256). Storing the same bytes twice is a no-op."""
+def put(data: bytes, *, shared: bool | None = None) -> str:
+    """Store ``data`` for the caller (shared when the caller is platform work) and return its key (its
+    SHA-256). Storing the same bytes twice is a no-op."""
     key = sha256_of(data)
-    target = _path_for(key)
+    target = _path_for(key, shared)
     if target.exists():
         return key
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -59,13 +84,13 @@ def put(data: bytes) -> str:
     return key
 
 
-def exists(key: str) -> bool:
-    return _path_for(key).is_file()
+def exists(key: str, *, shared: bool | None = None) -> bool:
+    return _path_for(key, shared).is_file()
 
 
-def get(key: str) -> bytes:
+def get(key: str, *, shared: bool | None = None) -> bytes:
     """Return the stored bytes, verified against the key. A mismatch is an error, never data."""
-    path = _path_for(key)
+    path = _path_for(key, shared)
     try:
         data = path.read_bytes()
     except FileNotFoundError:

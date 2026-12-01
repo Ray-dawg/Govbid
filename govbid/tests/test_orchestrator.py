@@ -302,18 +302,18 @@ async def test_approval_without_stage_binding_is_not_applied(db: Database):
     assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
 
 
-async def test_failed_advance_does_not_consume_the_approval(db: Database):
+async def test_failed_advance_does_not_consume_the_approval(db: Database, owner_db: Database):
     """Regression: the old poller stamped the approval 'done' BEFORE advancing the stage."""
     bid = await make_bid(db)
     aid = await pending_approval(db, bid, "qualification", "discovered", "qualified")
     await approve(db, aid)
-    await db.execute(
+    await owner_db.execute(
         """
         CREATE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'simulated failure'; END $$;
         """
     )
-    await db.execute(
+    await owner_db.execute(
         "CREATE TRIGGER t_boom BEFORE UPDATE OF current_stage ON bid_state "
         "FOR EACH ROW EXECUTE FUNCTION boom()"
     )
@@ -322,7 +322,7 @@ async def test_failed_advance_does_not_consume_the_approval(db: Database):
     row = await approvals.get(aid, db=db)
     assert row["applied_at"] is None  # not consumed
     assert await bids.get_stage(bid["id"], db=db) == S.DISCOVERED
-    await db.execute("DROP TRIGGER t_boom ON bid_state")
+    await owner_db.execute("DROP TRIGGER t_boom ON bid_state")
     out = await HITLManager(db).apply_next_approved()
     assert out["advanced"] is True
 

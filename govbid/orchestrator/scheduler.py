@@ -18,15 +18,17 @@ _scheduler: AsyncIOScheduler | None = None
 
 
 async def _halted() -> bool:
-    """True when the kill switch is engaged: jobs that reach outside the system do not run."""
-    from govbid.safety import controls
+    """True when the PLATFORM kill switch is engaged: platform jobs (ingestion, reading tenders) that reach
+    outside the system do not run. A tenant's own kill switch halts that tenant's work, not the platform's."""
+    from govbid.db import get_db
+    from govbid.db.scope import platform_scope
 
-    try:
-        await controls.assert_running()
-        return False
-    except controls.ControlsError as exc:
-        logger.warning("[scheduler] skipped: %s", exc)
+    with platform_scope(actor="system:scheduler"):
+        row = await get_db().fetch_one("SELECT kill_switch FROM platform_controls WHERE singleton")
+    if row is None or row["kill_switch"]:
+        logger.warning("[scheduler] skipped: the platform kill switch is engaged")
         return True
+    return False
 
 
 async def ingest_open_tenders() -> None:
@@ -75,9 +77,11 @@ async def ingest_awards_recent() -> None:
     if await _halted():
         return
     try:
+        from govbid.db.scope import platform_scope
         from govbid.services.scraper_service import ingest_awards
 
-        result = await ingest_awards(source="all", max_pages=10)
+        with platform_scope(actor="system:scheduler"):
+            result = await ingest_awards(source="all", max_pages=10)
         logger.info(
             "[scheduler] awards: scraped=%d stored=%d rejected=%d errors=%d",
             result.get("scraped", 0),
@@ -94,20 +98,24 @@ async def refresh_award_data() -> None:
     if await _halted():
         return
     try:
+        from govbid.db.scope import platform_scope
         from govbid.services.scraper_service import ingest_awards
 
-        result = await ingest_awards(source="all", max_pages=50)
+        with platform_scope(actor="system:scheduler"):
+            result = await ingest_awards(source="all", max_pages=50)
         logger.info("[scheduler] awards refresh: stored=%d", result.get("stored", 0))
     except Exception:
         logger.exception("[scheduler] refresh_award_data failed")
 
 
 async def refresh_benchmarks() -> None:
-    """Recompute the price_benchmarks materialized view."""
+    """Recompute the price_benchmarks materialized view (public award data, platform work)."""
     try:
         from govbid.db import get_db
+        from govbid.db.scope import platform_scope
 
-        await get_db().execute("SELECT refresh_price_benchmarks()")
+        with platform_scope(actor="system:scheduler"):
+            await get_db().execute("SELECT refresh_price_benchmarks()")
         logger.info("[scheduler] price benchmarks refreshed")
     except Exception:
         logger.exception("[scheduler] refresh_benchmarks failed")

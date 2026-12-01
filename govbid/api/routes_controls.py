@@ -1,7 +1,8 @@
-"""System controls (kill switch, dry-run, caps, budgets) and the audit log.
+"""A tenant's system controls (kill switch, dry-run, caps, budgets) and its audit log.
 
-Only an authenticated administrator can read or change these, every change is recorded by the
-database itself in the append-only audit log, and no agent tool can reach any of it.
+Anyone signed in to the business can read them; only an owner can change them. Every change is recorded
+by the database itself in the tenant's append-only audit log, and no agent tool can reach any of it. The
+platform's own switches sit above these (the response says when one of them is what is halting work).
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from govbid.api.deps import require_admin
+from govbid.api.deps import require_owner, require_user
 from govbid.auth.service import Principal
 from govbid.safety import audit, controls
 
@@ -33,13 +34,13 @@ class ControlsUpdate(BaseModel):
 
 
 @router.get("/controls")
-async def get_controls(_: Principal = Depends(require_admin)):
+async def get_controls(_: Principal = Depends(require_user)):
     current = await controls.get_controls()
     return {"controls": current.as_dict(), "usage_today": await controls.usage_today()}
 
 
 @router.put("/controls")
-async def update_controls(body: ControlsUpdate, principal: Principal = Depends(require_admin)):
+async def update_controls(body: ControlsUpdate, principal: Principal = Depends(require_owner)):
     changes = body.model_dump(exclude_none=True)
     if not changes:
         raise HTTPException(status_code=422, detail="No changes supplied")
@@ -56,7 +57,7 @@ async def list_audit(
     rfp_id: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    _: Principal = Depends(require_admin),
+    _: Principal = Depends(require_user),
 ):
     if event_type and event_type not in audit.EVENT_TYPES:
         raise HTTPException(status_code=422, detail="Unknown event_type")
@@ -67,6 +68,6 @@ async def list_audit(
 
 
 @router.get("/audit/verify")
-async def verify_audit(_: Principal = Depends(require_admin)):
+async def verify_audit(_: Principal = Depends(require_user)):
     problems = await audit.verify_chain()
     return {"intact": not problems, "problems": problems}

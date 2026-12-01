@@ -24,6 +24,7 @@ from govbid.documents.service import Completeness, completeness, digest_of
 from govbid.repo import escalations as esc
 from govbid.repo.bids import as_uuid
 from govbid.safety import audit, controls
+from govbid.tenancy import settings as tenant_settings
 
 logger = logging.getLogger(__name__)
 
@@ -112,9 +113,16 @@ async def evaluate_bid(
         closings.append(datetime.fromisoformat(version["closing_at"]))
     closing = min((c for c in closings if c is not None), default=None)
 
+    # The notice's own scope is a first guess; this business's decision about it (a person's) wins.
+    decided = await db.fetch_val(
+        "SELECT scope_decision FROM bid_state WHERE rfp_id = %s", (rfp["id"],)
+    )
+    scope_status = decided or rfp["scope_status"]
+    min_hours = (await tenant_settings.get(db=db)).effective_min_hours()
+
     verdict = H.evaluate(
         H.Tender(
-            rfp["scope_status"],
+            scope_status,
             rfp["status"],
             closing,
             float(rfp["estimated_value"]) if rfp["estimated_value"] is not None else None,
@@ -124,13 +132,13 @@ async def evaluate_bid(
         facts,
         company,
         now=now,
-        min_hours_to_close=settings.BID_MIN_HOURS_TO_CLOSE,
+        min_hours_to_close=min_hours,
         value_cap=float(ctl.unattended_value_cap),
         underway=underway,
     )
     applied = {
         "unattended_value_cap": float(ctl.unattended_value_cap),
-        "min_hours_to_close": settings.BID_MIN_HOURS_TO_CLOSE,
+        "min_hours_to_close": min_hours,
         "company_facts_verified": company.verified
         or bool(company.certifications)
         or company.indigenous_status is not None,

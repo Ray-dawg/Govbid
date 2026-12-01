@@ -386,6 +386,19 @@ _SEARCH_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 
+# Which rows of each searchable table the CURRENT business may see, written into the query itself (row-level
+# security would also refuse the rest; this is the second lock, and it makes the intent readable):
+#   rfps        shared tenders and this business's own private ones
+#   awards      public award data
+#   templates, rfp_chunks   this business's own, never anyone else's
+_SEARCH_SCOPE: dict[str, str] = {
+    "rfps": "(tenant_id IS NULL OR tenant_id = app_tenant())",
+    "awards": "true",
+    "templates": "tenant_id = app_tenant()",
+    "rfp_chunks": "tenant_id = app_tenant()",
+}
+
+
 async def similarity_search(
     query_text: str,
     table: str,
@@ -411,7 +424,11 @@ async def similarity_search(
     content_expr, meta_cols = _SEARCH_TABLES[table]
     match_count = max(1, min(int(match_count), 200))
 
-    clauses = ["embedding IS NOT NULL"]
+    from govbid.db.scope import ScopeError, current_tenant_id
+
+    if _SEARCH_SCOPE[table] != "true" and current_tenant_id() is None:
+        raise ScopeError(f"searching {table} needs a business, and none is set")
+    clauses = ["embedding IS NOT NULL", _SEARCH_SCOPE[table]]
     params: list[Any] = []
     for key, value in (filter_dict or {}).items():
         if key not in meta_cols:
