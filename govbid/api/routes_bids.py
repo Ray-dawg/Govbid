@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 
 from govbid.api.deps import rate_limit, require_user
 from govbid.auth.service import Principal
+from govbid.db import get_db
 from govbid.models.enums import PipelineStage, Priority
 from govbid.orchestrator import driver, queue
 from govbid.orchestrator.engine import BidOrchestrator
@@ -138,3 +139,106 @@ async def set_autodrive(
     if body.enabled:
         job_id = await driver.continue_driving(bid_id, requested_by=principal.email)
     return {"bid_id": bid_id, "autodrive": body.enabled, "job_id": job_id}
+
+
+# --------------------------------------------------------------------------------- opportunities
+
+_LABELS = ("DIRECT", "ARIBA", "CONNECT_BRU", "OTHER", "UNKNOWN")
+_VERDICTS = ("NO_BID", "NEEDS_INPUT", "PROCEED")
+_SORTS = {
+    "closing": "r.closing_date ASC NULLS LAST, r.id",
+    "newest": "r.created_at DESC, r.id",
+    "value": "r.estimated_value DESC NULLS LAST, r.id",
+}
+
+
+def _like(text: str) -> str:
+    """A user's search words as a LIKE pattern: their % and _ are letters, not wildcards."""
+    esc = chr(92)  # LIKE's default escape character
+    escaped = text.replace(esc, esc + esc).replace("%", esc + "%").replace("_", esc + "_")
+    return f"%{escaped}%"
+
+
+@router.get("/opportunities")
+async def list_opportunities(
+    stage: Optional[PipelineStage] = Query(None),
+    label: Optional[str] = Query(None, description="DIRECT, ARIBA, CONNECT_BRU, OTHER or UNKNOWN"),
+    verdict: Optional[str] = Query(None, description="NO_BID, NEEDS_INPUT or PROCEED"),
+    q: Optional[str] = Query(
+        None, max_length=200, description="words in the title, number or department"
+    ),
+    needs_you: bool = Query(
+        False, description="only bids with an open queue item or a pending approval"
+    ),
+    open_only: bool = Query(True, description="only tenders that are still open"),
+    sort: str = Query("closing"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Every tender with what a person needs to triage it: stage, how it must be submitted, the hard-stop
+    verdict, and whether it is waiting on them. One query, with the total, so a list of hundreds is cheap."""
+    if label is not None and label not in _LABELS:
+        raise HTTPException(status_code=422, detail=f"label must be one of: {', '.join(_LABELS)}")
+    if verdict is not None and verdict not in _VERDICTS:
+        raise HTTPException(
+            status_code=422, detail=f"verdict must be one of: {', '.join(_VERDICTS)}"
+        )
+    if sort not in _SORTS:
+        raise HTTPException(status_code=422, detail=f"sort must be one of: {', '.join(_SORTS)}")
+    where, params = ["TRUE"], []
+    if stage is not None:
+        where.append("b.current_stage = %s")
+        params.append(stage.value)
+    if label is not None:
+        where.append("c.label = %s")
+        params.append(label)
+    if verdict is not None:
+        where.append("d.verdict = %s")
+        params.append(verdict)
+    if open_only:
+        where.append("r.status = 'active'")
+    if q and q.strip():
+        where.append(
+            "(r.title ILIKE %(q)s OR r.solicitation_number ILIKE %(q)s OR r.department ILIKE %(q)s)"
+        )
+    if needs_you:
+        where.append(
+            "(EXISTS (SELECT 1 FROM escalations e WHERE e.rfp_id = r.id AND e.resolved_at IS NULL) "
+            "OR EXISTS (SELECT 1 FROM approval_queue a WHERE a.rfp_id = r.id AND a.status = 'pending'))"
+        )
+    base = f"""
+        FROM rfps r
+        JOIN bid_state b ON b.rfp_id = r.id
+        LEFT JOIN current_classifications c ON c.rfp_id = r.id
+        LEFT JOIN current_bid_decisions d ON d.rfp_id = r.id
+        WHERE {" AND ".join(where)}
+    """  # noqa: S608 - fixed fragments only; every value is a bound parameter
+    named = {"q": _like(q.strip())} if q and q.strip() else {}
+    # positional values and the named search pattern are bound together
+    sql_params: dict[str, object] = {**named}
+    sql = base
+    for i, value in enumerate(params):
+        sql = sql.replace("%s", f"%(p{i})s", 1)
+        sql_params[f"p{i}"] = value
+    db = get_db()
+    total = await db.fetch_val(f"SELECT count(*) {sql}", sql_params)  # noqa: S608
+    rows = await db.fetch_all(
+        f"""
+        SELECT r.id, r.title, r.solicitation_number, r.department, r.estimated_value, r.closing_date,
+               r.status AS rfp_status, r.source, r.scope_status, r.notice_type,
+               b.current_stage AS stage, b.priority, b.go_no_go, b.qualification_score AS score,
+               b.autodrive,
+               c.label AS classification, c.autonomous_eligible, c.documents_complete, c.language,
+               d.verdict AS decision,
+               (SELECT count(*) FROM escalations e
+                 WHERE e.rfp_id = r.id AND e.resolved_at IS NULL) AS open_items,
+               (SELECT a.checkpoint_type FROM approval_queue a
+                 WHERE a.rfp_id = r.id AND a.status = 'pending' ORDER BY a.created_at LIMIT 1)
+                   AS pending_approval
+        {sql}
+        ORDER BY {_SORTS[sort]}
+        LIMIT %(limit)s OFFSET %(offset)s
+        """,  # noqa: S608
+        {**sql_params, "limit": limit, "offset": offset},
+    )
+    return {"opportunities": rows, "total": int(total or 0), "limit": limit, "offset": offset}

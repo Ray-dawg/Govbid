@@ -31,3 +31,6 @@ Thumbs.db
 # Stray empty nested repo (no commits, not a real submodule)
 /govbid2/
 var/
+
+# Local development stack (embedded database, documents)
+.devdata/
