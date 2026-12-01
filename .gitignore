@@ -34,3 +34,4 @@ var/
 
 # Local development stack (embedded database, documents)
 .devdata/
+.playwright-mcp/
