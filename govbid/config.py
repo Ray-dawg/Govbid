@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     METRICS_TOKEN: str = ""
     # Where the PostgreSQL client tools (pg_dump, pg_restore) are, for `python -m govbid.ops.backup`. Empty = the PATH.
     PG_BIN_DIR: str = ""
+    # The key that signs every backup (HMAC over the dump and its manifest). Keep it OFF the backup store: anyone who
+    # can write the store but does not hold the key cannot make a backup that restores. Empty = backups are unsigned
+    # and a restore refuses them unless the operator says to trust where they were kept.
+    BACKUP_SIGNING_KEY: str = ""
     SCHEDULER_ENABLED: bool = False
     CORS_ORIGINS: str = "http://localhost:3000"
 

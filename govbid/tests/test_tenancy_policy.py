@@ -385,3 +385,25 @@ async def test_demoting_a_person_to_viewer_removes_the_release_permission_and_ot
             f"/api/approvals/{gate['id']}/approve", json={"artifact_hash": gate["artifact_hash"]}
         )
         assert done.status_code != 403, done.text
+
+
+async def test_no_grant_longer_than_72_hours_can_exist_and_any_grant_can_always_be_revoked(
+    db: Database,
+):
+    t = await new_tenant("long-grant")
+    with psycopg.connect(db.owner_dsn, autocommit=True) as conn:  # type: ignore[attr-defined]
+        for interval in ("73 hours", "7 days"):
+            with pytest.raises(
+                psycopg.errors.CheckViolation
+            ):  # even the table owner cannot write one
+                conn.execute(
+                    "INSERT INTO support_grants (tenant_id, reason, granted_by, created_at, expires_at) "
+                    "VALUES (%s, 'x', 'o', now(), now() + %s::interval)",
+                    (t.id, interval),
+                )
+    async with signed_in(t.email) as o:
+        made = await o.post("/api/tenant/support-grants", json={"reason": "help me", "hours": 72})
+        gid = made.json()["grant"]["id"]
+        assert (
+            await o.delete(f"/api/tenant/support-grants/{gid}")
+        ).status_code == 200  # revoking always works

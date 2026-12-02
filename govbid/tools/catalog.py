@@ -617,9 +617,17 @@ async def _save_proposal_sections(i: SaveSectionsInput) -> dict[str, Any]:
 
     from govbid.db import Jsonb
 
-    started = current_run().started_at
+    run = current_run()
+    started = run.started_at
+    from govbid.drafting.locking import section_lock_key
+
     async with get_db().transaction() as conn:
         for s, r in zip(i.sections, rendered, strict=True):
+            # the lock a person's save takes too: the check and the write cannot interleave with another writer's
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (section_lock_key(run.tenant_id, rid, s.section_number),),
+            )
             # A person (or another run) may have changed this section while this run was working from what it
             # read at the start. Writing now would silently throw their work away, so nothing is written.
             cur = await conn.execute(

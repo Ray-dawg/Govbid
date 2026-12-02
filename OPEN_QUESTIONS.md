@@ -841,7 +841,8 @@ businesses, so the owner decides once. Each was checked against the code when it
     date a closed business can be reinstated. Then a daily sweep (or staff, on the day) *deletes it for good*:
     one database function that refuses to run early, to a business that is not closed, or twice, deletes every row
     carrying the business's id (found from the catalogue, so a table added later is covered; embeddings are in those
-    rows), checks that none is left, and the stored files under `tenants/<id>/` are removed first. All or nothing.
+    rows) and checks that none is left, all or nothing. **The stored files under `tenants/<id>/` are removed only after
+    that has committed**, and if removing them fails the next sweep removes the leftovers.
     It leaves one record, on the business's row and in the platform's audit log: when, by whom, row counts per
     table, the file count and the tip of the business's audit chain, never any content. Proved in
     `test_tenancy_lifecycle.py` (a real populated business and one beside it that must not change).
@@ -945,21 +946,35 @@ Every item is **PLATFORM**. Each was checked against the code when it was writte
      active, so a suspended business cannot be looked into even with a grant that has not expired. If staff need
      to help a suspended business, resume it first. The automated review of the closing code asked for this.
 
-110. **[PLATFORM] Restoring one business never restores access.** `python -m govbid.ops.backup restore-tenant`
-     (run as the table owner; it takes the business's tables briefly and sets the history guards aside for one
-     transaction) puts a business's data back from a backup, refuses if it still has any data, and verifies the
-     result against the backup's fingerprint or changes nothing. A backup is a picture of an earlier moment, so
-     **sessions and support grants are not restored, every restored user comes back deactivated, and only the one
-     owner the operator names (`--reactivate-owner`) can sign in**, who then decides who else comes back.
-     Passwords are those of the backup: the restore tells the operator to ask the owner to change theirs (see 107).
-     The restore is written to both audit trails. A business deleted for good cannot be restored.
+110. **[PLATFORM] Restoring one business never restores access or in-flight work.**
+     `python -m govbid.ops.backup restore-tenant` (run as the table owner; it takes the business's tables briefly and
+     sets the history guards aside for one transaction) puts a business's data back from a backup. It refuses if the
+     business still has any data or files, checks the signature and the fingerprint first, copies and checks the
+     files before it touches the database, and verifies the result against the backup or changes nothing. A backup is
+     a picture of an earlier moment, so (an independent review found that restoring it as it stood would have brought
+     back a duplicate real send and a rotated password): **no session or support grant is restored; every user comes
+     back deactivated with an unusable password and without the release permission; only the one owner the
+     operator names comes back, with a NEW password the operator supplies (`--reactivate-owner`,
+     `--owner-password-stdin`); the business comes back with its kill switch ON and dry-run ON, every channel
+     disabled, its jobs cancelled and its WhatsApp numbers un-verified; and every bid whose final send was
+     approved but is not shown sent in the restored data gets an item for a person** ("it MAY already have been
+     delivered: look in the sending mailbox"). Its owner turns the business back on deliberately. The restore is
+     written to both audit trails. Backups are made from one database snapshot and signed with `BACKUP_SIGNING_KEY`
+     (keep it OFF the backup store); an unsigned backup is refused unless the operator says to trust where it was
+     kept, and a changed manifest or a dump re-signed with another key is refused. A business deleted for good cannot
+     be restored. *Still true:* nothing can know whether the buyer received a bid sent after the backup; only a
+     person looking at the mailbox can.
 
 111. **[PLATFORM] Draft saves check the version being edited.** A person's save of a section names the version
      they were editing (`expected_version`, 0 for a new section) and the server refuses any other with 409; the
-     check and the write share a per-section lock, so two saves at the same moment cannot both win. An agent run
-     refuses to overwrite a section that someone else changed after the run began (it compares the section's
-     `updated_at` with the run's start on the application's clock, so a database on another host with a clock
-     seconds away could allow or refuse wrongly at the edges; keep the hosts' clocks in step).
+     check and the write share a per-section lock (its key names the business as well as the bid and the section, so
+     two businesses editing their own drafts of one shared tender never wait on each other), and a bid cannot hold
+     two sections with one number (a unique index, created unless old data already breaks it). An agent run takes
+     the same lock and refuses to overwrite a section that someone else changed after the run began (it compares the
+     section's `updated_at` with the run's start on the application's clock, so a database on another host with a
+     clock seconds away could allow or refuse wrongly at the edges; keep the hosts' clocks in step). *Not covered:*
+     two runs of the SAME agent overwriting each other (the job queue allows one active job per bid, so they do not
+     run at once).
 
 112. **[PLATFORM] Backups outlive deletion.** Deleting a business removes it from the live database and the live
      store. A backup taken before that still contains it until the backup is rotated out. *Owner and lawyer:* make

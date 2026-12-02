@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import psycopg
+
 from govbid.db import Database, get_db
 from govbid.db.scope import platform_scope, tenant_scope
 from govbid.documents import storage
@@ -50,6 +52,22 @@ async def terminate_tenant(
             "and deletes its data after the retention period"
         )
     with platform_scope(actor=by):
+        current = await db.fetch_val("SELECT status FROM tenants WHERE id = %s", (tid,))
+    if current is None:
+        raise NotFoundError("no such business")
+    if current not in ("active", "suspended"):
+        raise TenantError(f"the business is already {current}")
+    # Access ends FIRST and the status changes LAST: if anything fails part-way the business is still active (with
+    # its people signed out), never "closed" with live sessions or grants behind it. A session or grant that
+    # slipped in meanwhile is inert once the status flips (a closed business's sessions are refused) and is revoked
+    # again if the business is ever reinstated.
+    with tenant_scope(tid, actor=by):
+        await db.execute("UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL")
+        revoked = await db.execute(
+            "UPDATE support_grants SET revoked_at = now(), revoked_by = %s WHERE revoked_at IS NULL",
+            (by,),
+        )
+    with platform_scope(actor=by):
         row = await db.fetch_one(
             """
             UPDATE tenants
@@ -72,18 +90,12 @@ async def terminate_tenant(
             "reason": reason.strip(),
             "export_confirmed_by": export_confirmed_by.strip(),
             "deletion_due_at": row["deletion_due_at"].isoformat(),
+            "support_grants_revoked": revoked,
         }
         await audit.record(
             "tenant", by, about_tenant=tid, subject="tenant_terminated", detail=detail, db=db
         )
     with tenant_scope(tid, actor=by):
-        await db.execute("UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL")
-        # a closed business has no support access left either: every grant it gave ends now
-        revoked = await db.execute(
-            "UPDATE support_grants SET revoked_at = now(), revoked_by = %s WHERE revoked_at IS NULL",
-            (by,),
-        )
-        detail["support_grants_revoked"] = revoked
         await audit.record("tenant", by, subject="tenant_terminated", detail=detail, db=db)
     return row
 
@@ -96,6 +108,13 @@ async def reinstate_tenant(
     tid = _as_uuid(tenant_id)
     if not (reason or "").strip():
         raise TenantError("a reason is required to reinstate a business")
+    # nothing from before it was closed comes back with it: every session and grant is ended before it is active again
+    with tenant_scope(tid, actor=by):
+        await db.execute("UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL")
+        await db.execute(
+            "UPDATE support_grants SET revoked_at = now(), revoked_by = %s WHERE revoked_at IS NULL",
+            (by,),
+        )
     with platform_scope(actor=by):
         row = await db.fetch_one(
             """
@@ -126,7 +145,12 @@ async def reinstate_tenant(
 
 
 async def purge_tenant(tenant_id: Any, *, by: str, db: Database | None = None) -> dict[str, Any]:
-    """Delete one business for good. Refuses unless it is terminated AND its retention period has ended."""
+    """Delete one business for good. Refuses unless it is terminated AND its retention period has ended.
+
+    The database goes FIRST, in one all-or-nothing function that locks the business's row and re-checks everything:
+    if the business was reinstated a moment ago, or anything fails, nothing at all has been deleted, files included.
+    The files go after the database has committed; if removing them fails the business is already gone from the
+    database and the next sweep removes the leftovers (``remove_orphan_files``)."""
     db = db or get_db()
     tid = _as_uuid(tenant_id)
     with platform_scope(actor=by):
@@ -146,11 +170,20 @@ async def purge_tenant(tenant_id: Any, *, by: str, db: Database | None = None) -
             raise TenantError(
                 f"deletion is not due until {row['deletion_due_at']:%Y-%m-%d %H:%M} UTC"
             )
-        # files first: repeating is harmless; if the database step then fails, the next sweep finishes the job
-        files = storage.delete_tenant_files(tid)
-        record = await db.fetch_val(
-            "SELECT purge_tenant(%s, %s, %s)",
-            (tid, by, _json(files)),
+        files = storage.count_tenant_files(
+            tid
+        )  # counted now, removed after the database has committed
+        try:
+            record = await db.fetch_val("SELECT purge_tenant(%s, %s, %s)", (tid, by, _json(files)))
+        except psycopg.errors.CheckViolation as exc:
+            # reinstated, or not due after all, between the check above and the lock inside the function
+            raise TenantError(str(exc)) from None
+    try:
+        storage.delete_tenant_files(tid)
+    except Exception:
+        logger.exception(
+            "business %s is deleted but its files could not all be removed; the next sweep retries",
+            tid,
         )
     logger.warning("deleted business %s: %s", tid, record)
     return record
@@ -174,6 +207,9 @@ async def delete_due(
     for tid in due:
         try:
             done.append({"tenant_id": str(tid), **(await purge_tenant(tid, by=by, db=db))})
+        except TenantError as exc:
+            # two sweeps at once, or a reinstatement in the instant: not a failure, nothing to alert on
+            logger.info("business %s was not deleted this time: %s", tid, exc)
         except Exception:
             logger.exception("could not delete business %s; it will be tried again", tid)
             with platform_scope(actor=by):
@@ -181,4 +217,26 @@ async def delete_due(
                     "tenant", by, about_tenant=tid, subject="tenant_deletion_failed",
                     detail={"note": "see the server log; it will be retried at the next sweep"}, db=db,
                 )  # fmt: skip
+    await remove_orphan_files(
+        by=by, db=db
+    )  # the files of any business already deleted from the database
     return done
+
+
+async def remove_orphan_files(
+    *, by: str = "system:retention", db: Database | None = None
+) -> list[str]:
+    """Remove the stored files of every business that has been deleted from the database (a deletion whose file
+    removal failed, or a crash between the two). Directories that belong to no deleted business are left alone."""
+    db = db or get_db()
+    removed: list[str] = []
+    for tid in storage.tenant_directories():
+        with platform_scope(actor=by):
+            status = await db.fetch_val("SELECT status FROM tenants WHERE id = %s", (tid,))
+        if status == "deleted":
+            try:
+                storage.delete_tenant_files(tid)
+                removed.append(str(tid))
+            except Exception:
+                logger.exception("could not remove the leftover files of deleted business %s", tid)
+    return removed

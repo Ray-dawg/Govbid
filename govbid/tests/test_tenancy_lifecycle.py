@@ -362,6 +362,9 @@ async def test_a_deletion_that_fails_changes_nothing_and_is_tried_again(db: Data
             ).fetchone()[0]
             assert off == 0, "a failed deletion left a guard switched off"
         assert (await status_of(db, t.id))["status"] == "terminated"
+        assert (store / "tenants" / str(t.id)).is_dir(), (
+            "the files went although the database step failed"
+        )
         with platform_scope():
             failed = await db.fetch_all(
                 "SELECT subject FROM platform_audit_log WHERE tenant_id = %s", (t.id,)
@@ -447,3 +450,145 @@ async def test_a_closed_or_suspended_business_gives_platform_staff_no_access_eve
     )
     assert suspended.status_code == 200
     assert (await platform_client.get(f"/api/platform/support/{held.id}/bids")).status_code == 403
+
+
+async def test_files_are_removed_only_after_the_database_has_committed_and_leftovers_are_swept(
+    db: Database, store
+):
+    """The database goes first, all or nothing. If removing the files then fails, the business is already gone
+    from the database and the next sweep removes what is left, and ONLY what belongs to a deleted business."""
+    from govbid.documents import storage as st
+
+    t = await make_business(db, "orphaned", "Orphaned Ltd.")
+    other = await new_tenant("bystander")
+    with tenant_scope(other.id):
+        st.put(b"the bystander's own file")
+    await lifecycle.terminate_tenant(t.id, by="staff:x", reason="closed", export_confirmed_by="o")
+    backdate(db, t.id)
+    real = st.delete_tenant_files
+    calls = []
+
+    def fail_once(tid):
+        calls.append(tid)
+        if len(calls) == 1:
+            raise OSError("disk trouble")
+        return real(tid)
+
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(st, "delete_tenant_files", fail_once)
+        done = await lifecycle.purge_tenant(t.id, by="staff:ops")
+        assert done["rows"]  # the database part committed
+        assert (await status_of(db, t.id))["status"] == "deleted"
+        assert (
+            store / "tenants" / str(t.id)
+        ).is_dir()  # the files are still there: the removal failed
+        assert await lifecycle.remove_orphan_files() == [str(t.id)]  # the sweep finishes it
+    assert not (store / "tenants" / str(t.id)).exists()
+    assert (store / "tenants" / str(other.id)).is_dir()  # nobody else's directory was touched
+    (store / "tenants" / ".restore-something").mkdir()  # nor a name that is not a business
+    (store / "tenants" / str(uuid.uuid4())).mkdir()  # nor a directory of no business we know
+    assert await lifecycle.remove_orphan_files() == []
+
+
+async def test_a_reinstatement_in_the_instant_before_deletion_deletes_nothing_not_even_files(
+    db: Database, store
+):
+    t = await make_business(db, "reprieved", "Reprieved Ltd.")
+    await lifecycle.terminate_tenant(t.id, by="staff:x", reason="closed", export_confirmed_by="o")
+    backdate(db, t.id)
+    real_purge = lifecycle.storage.count_tenant_files
+
+    def reinstated_meanwhile(
+        tid,
+    ):  # the check passed; then staff reinstate, before the function takes its lock
+        with owner(db) as conn:
+            conn.execute(
+                "UPDATE tenants SET status = 'active', terminated_at = NULL, terminated_by = NULL, "
+                "terminated_reason = NULL, export_confirmed_by = NULL, deletion_due_at = NULL WHERE id = %s",
+                (tid,),
+            )
+        return real_purge(tid)
+
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(lifecycle.storage, "count_tenant_files", reinstated_meanwhile)
+        with _pytest.raises(tenants.TenantError, match="only a terminated"):
+            await lifecycle.purge_tenant(t.id, by="staff:ops")
+    assert (await status_of(db, t.id))["status"] == "active"
+    assert (store / "tenants" / str(t.id)).is_dir()  # an active business keeps every file
+    with owner(db) as conn:
+        assert rows_of(conn, t.id)  # and every row
+
+
+async def test_a_failure_while_closing_never_leaves_a_closed_business_with_live_access(
+    db: Database,
+):
+    """Access ends first and the status changes last: if the status change fails the business is still active
+    (its people signed out), and never closed with sessions or grants still alive."""
+    from .tenancy_helpers import signed_in
+
+    t = await new_tenant("half-closed")
+    async with signed_in(t.email) as c:
+        assert (
+            await c.post("/api/tenant/support-grants", json={"reason": "help", "hours": 5})
+        ).status_code == 201
+        with owner(db) as conn:
+            conn.execute(
+                "CREATE FUNCTION zz_refuse() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'simulated failure'; END $$"
+            )
+            conn.execute(
+                "CREATE TRIGGER zz_refuse_close BEFORE UPDATE ON tenants FOR EACH ROW "
+                "WHEN (NEW.status = 'terminated') EXECUTE FUNCTION zz_refuse()"
+            )
+        try:
+            with pytest.raises(psycopg.Error, match="simulated failure"):
+                await lifecycle.terminate_tenant(
+                    t.id, by="staff:x", reason="left", export_confirmed_by="o"
+                )
+        finally:
+            with owner(db) as conn:
+                conn.execute("DROP TRIGGER zz_refuse_close ON tenants")
+                conn.execute("DROP FUNCTION zz_refuse()")
+        assert (await status_of(db, t.id))["status"] == "active"
+        assert (
+            await c.get("/api/bids")
+        ).status_code == 401  # signed out: the first thing that happened
+    with tenant_scope(t.id):
+        assert all(
+            g["revoked_at"] is not None
+            for g in await db.fetch_all("SELECT revoked_at FROM support_grants")
+        )
+
+
+async def test_reinstating_a_business_revokes_anything_that_slipped_in_while_it_was_closed(
+    db: Database,
+):
+    from .tenancy_helpers import signed_in
+
+    t = await new_tenant("slipped")
+    await lifecycle.terminate_tenant(t.id, by="staff:x", reason="left", export_confirmed_by="o")
+    with (
+        owner(db) as conn
+    ):  # a session and a grant that appeared after it was closed (or raced with the closing)
+        conn.execute(
+            "INSERT INTO sessions (user_id, token_hash, csrf_hash, expires_at, tenant_id) "
+            "SELECT id, 'x' || id::text, 'y', now() + interval '1 day', tenant_id FROM users WHERE tenant_id = %s",
+            (t.id,),
+        )
+        conn.execute(
+            "INSERT INTO support_grants (tenant_id, reason, granted_by, created_at, expires_at) "
+            "VALUES (%s, 'late', 'o', now(), now() + interval '2 hours')",
+            (t.id,),
+        )
+    await lifecycle.reinstate_tenant(t.id, by="staff:x", reason="they stayed")
+    with tenant_scope(t.id):
+        assert await db.fetch_val("SELECT count(*) FROM sessions WHERE revoked_at IS NULL") == 0
+        assert (
+            await db.fetch_val("SELECT count(*) FROM support_grants WHERE revoked_at IS NULL") == 0
+        )
+    async with signed_in(t.email) as c:  # a fresh sign-in works: the business is back
+        assert (await c.get("/api/bids")).status_code == 200

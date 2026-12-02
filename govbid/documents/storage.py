@@ -102,6 +102,34 @@ def get(key: str, *, shared: bool | None = None) -> bytes:
     return data
 
 
+def count_tenant_files(tenant_id: uuid.UUID | str) -> dict[str, int]:
+    """How many files and bytes one business has stored (nothing is removed)."""
+    tid = tenant_id if isinstance(tenant_id, uuid.UUID) else uuid.UUID(str(tenant_id))
+    target = _root() / "tenants" / str(tid)
+    if target.is_symlink() or not target.is_dir():
+        return {"files": 0, "bytes": 0}
+    files = size = 0
+    for item in target.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            files += 1
+            size += item.stat().st_size
+    return {"files": files, "bytes": size}
+
+
+def tenant_directories() -> list[uuid.UUID]:
+    """The ids of the businesses that have a storage directory (names that are not an id, such as a restore's
+    staging directory, are ignored)."""
+    base = _root() / "tenants"
+    out = []
+    if base.is_dir():
+        for p in sorted(base.iterdir()):
+            try:
+                out.append(uuid.UUID(p.name))
+            except ValueError:
+                continue
+    return out
+
+
 def delete_tenant_files(tenant_id: uuid.UUID | str) -> dict[str, int]:
     """Delete EVERYTHING stored for one business, for good. Returns how many files and bytes went.
 

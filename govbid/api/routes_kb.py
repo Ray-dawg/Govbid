@@ -18,6 +18,7 @@ from govbid.auth.service import Principal
 from govbid.db import Jsonb, get_db
 from govbid.drafting import readiness
 from govbid.drafting.claims import DraftError, render
+from govbid.drafting.locking import section_lock_key
 from govbid.kb import pricing
 from govbid.kb import service as kb
 from govbid.repo.bids import as_uuid
@@ -310,7 +311,7 @@ async def edit_section(
         # two saves cannot both pass the check.
         await conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-            (f"section:{rid}:{section_number}",),
+            (section_lock_key(principal.tenant_id, rid, section_number),),
         )
         cur = await conn.execute(
             "SELECT version FROM proposal_sections WHERE rfp_id = %s AND section_number = %s "

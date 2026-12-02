@@ -166,3 +166,37 @@ async def test_an_agent_run_may_overwrite_its_own_work_and_what_was_there_before
             assert out["saved"] == 1
     assert (await stored(db, bid))["content"].startswith("Draft two.")
     assert uuid  # (module used by neighbours)
+
+
+async def test_two_businesses_editing_a_shared_tenders_section_never_take_the_same_lock(
+    db: Database,
+):
+    from govbid.drafting.locking import section_lock_key
+
+    rfp = (
+        "11111111-1111-4111-8111-111111111111"  # one shared tender, the same id for every business
+    )
+    a = section_lock_key("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", rfp, "4.1")
+    b = section_lock_key("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", rfp, "4.1")
+    assert (
+        a != b
+    )  # so one business's edit can never make another wait (a timing signal between them)
+    assert a == section_lock_key("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", rfp, "4.1")
+    assert a != section_lock_key("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", rfp, "4.2")
+
+
+async def test_a_bid_cannot_hold_two_sections_with_one_number(
+    client: httpx.AsyncClient, db: Database
+):
+    import psycopg
+
+    bid = await make_bid(db)
+    assert (await put(client, bid, 0)).status_code == 200
+    tenant = await db.fetch_val("SELECT tenant_id FROM proposal_sections")
+    with psycopg.connect(db.owner_dsn, autocommit=True) as conn:  # type: ignore[attr-defined]
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                "INSERT INTO proposal_sections (tenant_id, rfp_id, section_number, title, content, status) "
+                "VALUES (%s, %s, '1', 'again', 'x', 'draft')",
+                (tenant, bid["id"]),
+            )

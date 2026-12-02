@@ -64,11 +64,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 $$;
 
 -- ---------------------------------------------------------------------------
--- 2. support grants: 72 hours, no more (existing rows are left as they are; every new one is checked)
+-- 2. support grants: 72 hours, no more (older, longer ones are shortened to it)
 -- ---------------------------------------------------------------------------
+-- A grant already given for longer (019 allowed 7 days) is shortened to 72 hours: that can only take access away,
+-- and it means the new rule can be checked against every row (a rule that is not checked against old rows would
+-- still be enforced on every UPDATE of one, and so would stop such a grant from ever being revoked).
+UPDATE support_grants SET expires_at = created_at + interval '72 hours'
+ WHERE expires_at > created_at + interval '72 hours';
 ALTER TABLE support_grants DROP CONSTRAINT IF EXISTS support_grants_short;
 ALTER TABLE support_grants ADD CONSTRAINT support_grants_short
-    CHECK (expires_at > created_at AND expires_at <= created_at + interval '72 hours') NOT VALID;
+    CHECK (expires_at > created_at AND expires_at <= created_at + interval '72 hours');
 
 -- ---------------------------------------------------------------------------
 -- 3. who may release a bid: an owner, or a named approver the owner gave the permission to
@@ -153,6 +158,7 @@ BEGIN
         SELECT DISTINCT c.relname::text
           FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
          WHERE NOT g.tgisinternal AND (g.tgtype & 8) <> 0 AND c.relname::text = ANY (tbls)
+         ORDER BY c.relname::text  -- always the same order, so two of these cannot wait on each other
     LOOP
         EXECUTE format('ALTER TABLE %I DISABLE TRIGGER USER', guarded);
     END LOOP;
@@ -194,6 +200,7 @@ BEGIN
         SELECT DISTINCT c.relname::text
           FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
          WHERE NOT g.tgisinternal AND (g.tgtype & 8) <> 0 AND c.relname::text = ANY (tbls)
+         ORDER BY c.relname::text
     LOOP
         EXECUTE format('ALTER TABLE %I ENABLE TRIGGER USER', guarded);
     END LOOP;
@@ -292,3 +299,18 @@ END;
 $$;
 REVOKE ALL ON FUNCTION platform_oldest_queued_job_seconds() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION platform_oldest_queued_job_seconds() TO govbid_app;
+
+-- ---------------------------------------------------------------------------
+-- 6. one section per number per bid: two first-time saves at once cannot both insert it
+-- ---------------------------------------------------------------------------
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM proposal_sections WHERE section_number IS NOT NULL
+                GROUP BY tenant_id, rfp_id, section_number HAVING count(*) > 1) THEN
+        RAISE NOTICE 'proposal_sections already holds two sections with one number for one bid: the unique index was not created';
+    ELSE
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_proposal_sections_number
+            ON proposal_sections (tenant_id, rfp_id, section_number) WHERE section_number IS NOT NULL;
+    END IF;
+END
+$$;

@@ -2,40 +2,52 @@
 
     python -m govbid.ops.backup backup  --out /backups/2026-03-01        # the whole database and the document store
     python -m govbid.ops.backup verify  --backup /backups/2026-03-01     # does the backup restore at all?
-    python -m govbid.ops.backup restore-tenant --backup /backups/2026-03-01 --slug acme
+    python -m govbid.ops.backup restore-tenant --backup /backups/2026-03-01 --slug acme --by you@example.com \\
+                                               [--reactivate-owner owner@acme.example --owner-password-stdin]
 
 These run as the TABLE OWNER (``DATABASE_MIGRATION_URL``): they read and write across businesses, which the
 application role is built never to do. They are operator tools, never reachable from the web application.
 
-What a backup is: ``pg_dump`` of the database (custom format), a copy of the document store, and a manifest of
-every business: for each table that carries the business's id, its row count and a checksum of its rows, for
-each stored file its checksum, and the tip of the business's audit chain.
+What a backup is: ``pg_dump`` of the database (custom format) taken from ONE snapshot, a copy of the document
+store, a manifest of every business (for each table that carries the business's id, its row count and a checksum of
+its rows; for each stored file its checksum; the tip of its audit chain), and a signature over the dump and the
+manifest made with ``BACKUP_SIGNING_KEY`` (keep that key OFF the backup store: anyone who can write the store but
+does not hold the key cannot make a backup that restores).
 
-What restoring one business does (a business lost or damaged its data; the others are fine and have kept
-working since the backup):
+What restoring one business does (it lost or damaged its data; the others are fine and have kept working since):
 
-  1. restore the dump into a scratch database next to the live one (nothing live is touched);
-  2. check the business's manifest in the scratch copy against the manifest taken with the backup;
-  3. refuse if the business still has any data in the live database (nothing is ever overwritten);
-  4. in ONE transaction on the live database, copy only that business's rows across (children after parents,
-     history guards set aside for the length of the transaction only), and check the live manifest equals the
-     backup's, or roll everything back;
-  5. put the business's files back, each checked against its checksum.
+  1. check the signature, restore the dump into a scratch database next to the live one (nothing live is touched)
+     and check the business's manifest in it;
+  2. refuse if the business still has any data or files in the live database (nothing is ever overwritten);
+  3. copy its files into a staging directory and check every one against its checksum;
+  4. in ONE transaction on the live database, copy only that business's rows across (children after parents, history
+     guards set aside for the length of the transaction only), put its access and in-flight work in the safe state
+     below, check the result equals the backup's manifest (and that no other business's row count moved), or roll
+     everything back and remove the staged files;
+  5. move the staged files into place.
 
-Rows that belong to other businesses, or to nobody (the shared tender data), are not read or written at step 4.
+A restore never brings back ACCESS or IN-FLIGHT WORK. A backup is a picture of an earlier moment: since then a person
+may have been deactivated, a grant revoked, a password rotated, a bid sent. So:
 
-A restore never brings back ACCESS. A backup is a picture of an earlier moment: since then a person may have been
-deactivated, a grant revoked, a session ended, a password changed. So the business's sessions and support
-grants are not restored at all, and every restored user comes back DEACTIVATED, except the one owner the operator
-names (``--reactivate-owner``, after confirming who they are some other way). That owner signs in and decides who
-else comes back. The restore says so, in words, in the business's own audit trail and the platform's.
+  * sessions and support grants are not restored at all;
+  * every restored user comes back DEACTIVATED with an unusable password, and the release permission is taken away from
+    everyone; only the ONE owner the operator names comes back, with a NEW password the operator supplies;
+  * the business comes back with its kill switch ON and dry-run ON, with every channel disabled, its jobs cancelled,
+    its WhatsApp numbers un-verified, and an item for a person on every bid whose final approval was given but whose
+    send is not in the restored data (it may already have gone: look in the sending mailbox before releasing it again);
+  * all of it is written, in words, to the business's own audit trail and the platform's.
+
+The owner then turns the business back on deliberately, after looking.
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
+import hmac
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -55,8 +67,24 @@ SKIP_TABLES = (
 )  # the business's own row, and the platform's trail about it
 # Access, not data: never restored (a session or a grant from the past must not come back to life).
 ACCESS_TABLES = ("sessions", "support_grants")
-# Columns that describe who may sign in right now: left out of the fingerprint, because a restore sets them anew.
-VOLATILE_COLUMNS = {"users": ["is_active", "failed_attempts", "locked_until", "last_login_at"]}
+# Columns a restore sets afresh (who may sign in, what may run), so they are left out of the fingerprint comparison.
+VOLATILE_COLUMNS: dict[str, list[str]] = {
+    "users": [
+        "is_active", "failed_attempts", "locked_until", "last_login_at", "can_release", "password_hash",
+    ],
+    "system_controls": ["kill_switch", "dry_run", "updated_at", "updated_by"],
+    "tenant_channels": ["enabled", "updated_at", "updated_by"],
+    "whatsapp_numbers": ["verified_at", "verified_by"],
+    "jobs": [
+        "status", "locked_by", "lease_expires_at", "finished_at", "outcome", "last_error", "result",
+        "updated_at",
+    ],
+}  # fmt: skip
+UNUSABLE_PASSWORD = "!restored-no-password"  # noqa: S105 - a marker that is not a valid hash: nothing verifies against it
+SSL_OPTIONS = {
+    "sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY",
+    "sslcrl": "PGSSLCRL", "connect_timeout": "PGCONNECT_TIMEOUT",
+}  # fmt: skip
 
 
 class BackupError(RuntimeError):
@@ -83,7 +111,8 @@ def _bin(name: str) -> str:
 
 
 def _pg_env(dsn: str, database: str | None = None) -> dict[str, str]:
-    """The connection as environment variables, so a password is never on a command line."""
+    """The connection as environment variables, so a password is never on a command line. The TLS options of the
+    connection string are passed on too, so the tools verify the server exactly as the application does."""
     parts = conninfo_to_dict(dsn)
     from govbid.config import process_environment
 
@@ -93,6 +122,7 @@ def _pg_env(dsn: str, database: str | None = None) -> dict[str, str]:
         ("port", "PGPORT"),
         ("user", "PGUSER"),
         ("password", "PGPASSWORD"),
+        *SSL_OPTIONS.items(),
     ):
         if parts.get(key):
             env[var] = str(parts[key])
@@ -107,6 +137,18 @@ def _run(args: list[str], env: dict[str, str]) -> None:
         raise BackupError(
             f"{Path(args[0]).name} failed: {(done.stderr or done.stdout).strip()[:600]}"
         )
+
+
+def _signing_key() -> bytes:
+    from govbid.config import get_settings
+
+    return get_settings().BACKUP_SIGNING_KEY.encode("utf-8")
+
+
+def _signature(key: bytes, dump_sha256: str, manifest_bytes: bytes) -> str:
+    return hmac.new(
+        key, dump_sha256.encode("ascii") + b"\n" + manifest_bytes, hashlib.sha256
+    ).hexdigest()
 
 
 # ------------------------------------------------------------------------------ what is in a business
@@ -223,56 +265,95 @@ def _differences(want: dict[str, Any], got: dict[str, Any]) -> list[str]:
 
 
 def backup(owner_dsn: str, store: Path, out: Path) -> dict[str, Any]:
-    """Dump the database, copy the document store, write the manifest. ``out`` must not exist yet."""
+    """Dump the database, copy the document store, write the manifest and sign it. ``out`` must not exist yet.
+
+    The dump and the manifest come from ONE database snapshot (``pg_dump --snapshot``), so a business that is busy
+    while the backup runs is still described exactly by what the dump holds."""
     if out.exists():
         raise BackupError(f"{out} already exists: a backup is never written over another")
     out.mkdir(parents=True)
-    _run(
-        [_bin("pg_dump"), "--format=custom", "--no-owner", f"--file={out / 'database.dump'}"],
-        _pg_env(owner_dsn),
-    )
-    if store.is_dir():
-        shutil.copytree(store, out / "documents")
-    else:
-        (out / "documents").mkdir()
     manifests: dict[str, Any] = {}
-    with psycopg.connect(owner_dsn) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        for tid, slug, status in conn.execute(
+    with psycopg.connect(owner_dsn) as snap:
+        snap.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        snap.read_only = True
+        snapshot = snap.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        _run(
+            [
+                _bin("pg_dump"), "--format=custom", "--no-owner", f"--snapshot={snapshot}",
+                f"--file={out / 'database.dump'}",
+            ],
+            _pg_env(owner_dsn),
+        )  # fmt: skip
+        # the files are copied AFTER the snapshot, so every file a row in the dump points at is there (immutable,
+        # content-addressed files may be added meanwhile, which is harmless)
+        if store.is_dir():
+            shutil.copytree(store, out / "documents")
+        else:
+            (out / "documents").mkdir()
+        for tid, slug, status in snap.execute(
             "SELECT id, slug, status FROM tenants WHERE status <> 'deleted' ORDER BY slug"
-        ):
-            manifests[slug] = {"status": status, **tenant_manifest(conn, tid, out / "documents")}
+        ).fetchall():
+            manifests[slug] = {"status": status, **tenant_manifest(snap, tid, out / "documents")}
     body = {
         "tool": "govbid.ops.backup",
-        "format": 2,
+        "format": 3,
         "taken_at": datetime.now(UTC).isoformat(),
         "businesses": manifests,
     }
-    (out / "manifest.json").write_text(json.dumps(body, indent=1, sort_keys=True), encoding="utf-8")
+    manifest_bytes = json.dumps(body, indent=1, sort_keys=True).encode("utf-8")
+    (out / "manifest.json").write_bytes(manifest_bytes)
     digest = hashlib.sha256((out / "database.dump").read_bytes()).hexdigest()
     (out / "database.dump.sha256").write_text(digest + "\n", encoding="utf-8")
-    return body
+    key = _signing_key()
+    if key:
+        (out / "signature.hmac").write_text(
+            _signature(key, digest, manifest_bytes) + "\n", encoding="utf-8"
+        )
+    return {**body, "signed": bool(key)}
 
 
-def _check_backup(path: Path) -> dict[str, Any]:
+def _check_backup(path: Path, *, allow_unsigned: bool = False) -> dict[str, Any]:
     for name in ("database.dump", "database.dump.sha256", "manifest.json", "documents"):
         if not (path / name).exists():
             raise BackupError(f"{path} is not a backup: {name} is missing")
     want = (path / "database.dump.sha256").read_text(encoding="utf-8").strip()
-    if hashlib.sha256((path / "database.dump").read_bytes()).hexdigest() != want:
+    actual = hashlib.sha256((path / "database.dump").read_bytes()).hexdigest()
+    if actual != want:
         raise BackupError("the dump does not match its checksum: the backup is damaged")
-    return json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    manifest_bytes = (path / "manifest.json").read_bytes()
+    signature = path / "signature.hmac"
+    if signature.exists():
+        key = _signing_key()
+        if not key:
+            raise BackupError("this backup is signed: set BACKUP_SIGNING_KEY to check it")
+        expected = _signature(key, actual, manifest_bytes)
+        if not hmac.compare_digest(expected, signature.read_text(encoding="utf-8").strip()):
+            raise BackupError(
+                "the signature does not match: the backup was changed since it was made, or it was made with another key"
+            )
+    elif not allow_unsigned:
+        raise BackupError(
+            "this backup is not signed, so nothing proves it is the one that was made: anyone who can write to the "
+            "backup store could have changed it. Set BACKUP_SIGNING_KEY for new backups, or pass --allow-unsigned "
+            "if you trust where it has been kept"
+        )
+    return json.loads(manifest_bytes)
 
 
 def _scratch(owner_dsn: str, dump: Path) -> tuple[str, str]:
-    """Restore the dump into a new, empty database next to the live one. Returns (scratch dsn, name)."""
+    """Restore the dump into a new, empty database next to the live one. Returns (scratch dsn, name).
+    If the restore fails the scratch database is dropped (it holds every business's data)."""
     name = f"restore_check_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(owner_dsn, autocommit=True) as admin:
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    _run(
-        [_bin("pg_restore"), "--no-owner", "--exit-on-error", f"--dbname={name}", str(dump)],
-        _pg_env(owner_dsn, name),
-    )
+    try:
+        _run(
+            [_bin("pg_restore"), "--no-owner", "--exit-on-error", f"--dbname={name}", str(dump)],
+            _pg_env(owner_dsn, name),
+        )
+    except BaseException:
+        _drop(owner_dsn, name)
+        raise
     return make_conninfo(owner_dsn, dbname=name), name
 
 
@@ -283,9 +364,9 @@ def _drop(owner_dsn: str, name: str) -> None:
         )
 
 
-def verify(owner_dsn: str, path: Path) -> dict[str, Any]:
+def verify(owner_dsn: str, path: Path, *, allow_unsigned: bool = False) -> dict[str, Any]:
     """Prove a backup restores: restore it into a scratch database and check every business against its manifest."""
-    manifest = _check_backup(path)
+    manifest = _check_backup(path, allow_unsigned=allow_unsigned)
     scratch_dsn, name = _scratch(owner_dsn, path / "database.dump")
     try:
         problems: dict[str, list[str]] = {}
@@ -297,7 +378,11 @@ def verify(owner_dsn: str, path: Path) -> dict[str, Any]:
                     problems[slug] = diff
         if problems:
             raise BackupError(f"the backup does not match its own manifest: {problems}")
-        return {"businesses": len(manifest["businesses"]), "restores": True}
+        return {
+            "businesses": len(manifest["businesses"]),
+            "restores": True,
+            "signed": (path / "signature.hmac").exists(),
+        }
     finally:
         _drop(owner_dsn, name)
 
@@ -313,26 +398,42 @@ def restore_tenant(
     *,
     by: str,
     reactivate_owner: str | None = None,
+    owner_password: str | None = None,
+    allow_unsigned: bool = False,
 ) -> dict[str, Any]:
     """Put ONE business's data back from a backup. See the module's description for the steps.
 
-    ``by`` is the operator doing it (it is written to both audit trails). ``reactivate_owner`` is the email of
-    the one owner who may sign in afterwards; everyone else comes back deactivated."""
+    ``by`` is the operator doing it (written to both audit trails). ``reactivate_owner`` is the email of the one
+    owner who may sign in afterwards, with ``owner_password`` as their NEW password (the backup's is not trusted);
+    everyone else comes back deactivated with no usable password."""
+    from govbid.auth.passwords import WeakPassword, hash_password
+
     if not (by or "").strip():
         raise BackupError("say who is doing the restore (--by): it is written to the audit trails")
-    manifest = _check_backup(path)
+    owner_hash = None
+    if reactivate_owner:
+        if not owner_password:
+            raise BackupError("give the owner a new password: the backup's password is not trusted")
+        try:
+            owner_hash = hash_password(owner_password)
+        except WeakPassword as exc:
+            raise BackupError(f"the new password is not acceptable: {exc}") from None
+    elif owner_password:
+        raise BackupError("a password was given but no owner to give it to (--reactivate-owner)")
+    manifest = _check_backup(path, allow_unsigned=allow_unsigned)
     if slug not in manifest["businesses"]:
         raise BackupError(f"the backup has no business {slug!r}")
     want = manifest["businesses"][slug]
     tenant = uuid.UUID(want["tenant_id"])
     scratch_dsn, name = _scratch(owner_dsn, path / "database.dump")
+    staged: Path | None = None
     try:
         with psycopg.connect(scratch_dsn) as src, psycopg.connect(owner_dsn) as live:
-            # 2. the copy of the business inside the backup is what the backup said it was
+            # the copy of the business inside the backup is what the backup said it was
             problems = _differences(want, tenant_manifest(src, tenant, path / "documents"))
             if problems:
                 raise BackupError(f"the backup of {slug} is not intact: {problems}")
-            # 3. never write over anything
+            # never write over anything
             everything = tenant_tables(live)
             tables = restorable_tables(live)
             there = [
@@ -351,10 +452,15 @@ def restore_tenant(
                 )
             if (store / "tenants" / str(tenant)).exists():
                 raise BackupError(f"{slug} still has stored files: nothing is restored over them")
-            others_before = _others(live, everything, tenant)
-            # 4. the rows, in one transaction
+            live.commit()  # (the reads above are over; the restore below is one transaction of its own)
+            # the files first, into a staging directory and checked, so a problem with them stops everything BEFORE
+            # the database is touched
+            staged = _stage_files(path / "documents", store, tenant, want["files"])
             try:
                 with live.transaction():
+                    # one picture of everyone else's rows for the whole transaction
+                    live.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    others_before = _others(live, everything, tenant)
                     row = live.execute(
                         "SELECT status FROM tenants WHERE id = %s", (tenant,)
                     ).fetchone()
@@ -366,7 +472,8 @@ def restore_tenant(
                         r[0]
                         for r in live.execute(
                             "SELECT DISTINCT c.relname FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid "
-                            "WHERE NOT g.tgisinternal AND c.relnamespace = 'public'::regnamespace AND c.relname = ANY(%s)",
+                            "WHERE NOT g.tgisinternal AND c.relnamespace = 'public'::regnamespace "
+                            "AND c.relname = ANY(%s) ORDER BY c.relname",
                             (tables,),
                         )
                     ]
@@ -376,22 +483,7 @@ def restore_tenant(
                         )
                     for t in tables:
                         _copy(src, live, t, "tenant_id", tenant)
-                    # access does not come back: everyone is deactivated; only the named owner may be let in
-                    live.execute(
-                        "UPDATE users SET is_active = false, failed_attempts = 0, locked_until = NULL "
-                        "WHERE tenant_id = %s",
-                        (tenant,),
-                    )
-                    if reactivate_owner:
-                        n = live.execute(
-                            "UPDATE users SET is_active = true WHERE tenant_id = %s AND role = 'owner' "
-                            "AND lower(email) = lower(%s)",
-                            (tenant, reactivate_owner.strip()),
-                        ).rowcount
-                        if n != 1:
-                            raise BackupError(
-                                f"{reactivate_owner!r} is not an owner of {slug} in this backup"
-                            )
+                    _make_safe(live, tenant, by.strip(), reactivate_owner, owner_hash)
                     for t in guarded:
                         live.execute(
                             sql.SQL("ALTER TABLE {} ENABLE TRIGGER USER").format(sql.Identifier(t))
@@ -406,7 +498,7 @@ def restore_tenant(
                         raise BackupError(f"the restored rows do not match the backup: {problems}")
                     if _others(live, everything, tenant) != others_before:
                         raise BackupError("another business's rows changed during the restore")
-                    # say what was done, in both audit trails (the business's chain simply continues)
+                    held = _flag_unsent_approvals(live, tenant, by.strip())
                     note = {
                         "backup": path.name,
                         "backup_taken_at": manifest.get("taken_at"),
@@ -416,6 +508,12 @@ def restore_tenant(
                         "support_grants_restored": 0,
                         "users_deactivated": True,
                         "owner_reactivated": reactivate_owner,
+                        "kill_switch_set": True,
+                        "dry_run_set": True,
+                        "channels_disabled": True,
+                        "jobs_cancelled": True,
+                        "whatsapp_numbers_unverified": True,
+                        "bids_to_check_for_a_send": held,
                     }
                     live.execute(
                         "INSERT INTO audit_log (tenant_id, event_type, actor, subject, detail) "
@@ -440,21 +538,58 @@ def restore_tenant(
                     (tenant,),
                 )
             ]
-        # 5. the files, each checked
-        restored = _restore_files(path / "documents", store, tenant, want["files"])
+        # the rows are committed: put the staged files where they belong (one rename)
+        final = store / "tenants" / str(tenant)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        waiting, staged = staged, None  # from here the staged files are kept, whatever happens
+        try:
+            os.replace(waiting, final)
+        except OSError as exc:
+            raise BackupError(
+                f"the rows were restored but the files could not be moved into place: {exc}. They are checked and "
+                f"waiting in {waiting}: move that directory to {final} by hand"
+            ) from None
         return {
             "tenant_id": str(tenant),
             "tables": {t: v["rows"] for t, v in want["tables"].items()},
-            "files": restored,
+            "files": want["files"]["count"],
             "users": people,
+            "bids_to_check_for_a_send": held,
             "access": (
-                "No session or support grant was restored, and every user came back deactivated"
-                + (f" except the owner {reactivate_owner}" if reactivate_owner else "")
-                + ". Passwords are those of the backup: ask the owner to change theirs."
+                "No session or support grant was restored, every user came back deactivated with no usable "
+                "password"
+                + (f" except the owner {reactivate_owner}, who has the new password you gave" if reactivate_owner else "")
+                + ". The business's kill switch is ON and dry-run is ON, its channels are disabled, its jobs are "
+                "cancelled and its WhatsApp numbers are un-verified: its owner turns them back on deliberately, "
+                f"after looking at the {len(held)} bid(s) that may already have been sent."
             ),
-        }
+        }  # fmt: skip
     finally:
+        if staged is not None:
+            shutil.rmtree(staged, ignore_errors=True)
         _drop(owner_dsn, name)
+
+
+def _stage_files(source: Path, store: Path, tenant: uuid.UUID, files: dict[str, Any]) -> Path:
+    """Copy the business's files into a staging directory beside the store and check every one against its checksum.
+    Nothing is written into the real store; a bad file removes the staging directory and stops the restore."""
+    root_src = source / "tenants" / str(tenant)
+    staging = store / "tenants" / f".restore-{tenant}-{uuid.uuid4().hex[:8]}"
+    staging.mkdir(parents=True)
+    try:
+        for rel, digest in files["files"].items():
+            data = (root_src / rel).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise BackupError(f"stored file {rel} in the backup does not match its checksum")
+            target = staging / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    except BaseException as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        if isinstance(exc, (OSError, KeyError)):
+            raise BackupError(f"the business's files could not be staged: {exc}") from None
+        raise
+    return staging
 
 
 def _copy(
@@ -470,6 +605,72 @@ def _copy(
     with src.cursor().copy(out) as source, dst.cursor().copy(inn) as target:
         for block in source:
             target.write(block)
+
+
+def _make_safe(
+    live: psycopg.Connection,
+    tenant: uuid.UUID,
+    by: str,
+    reactivate_owner: str | None,
+    owner_hash: str | None,
+) -> None:
+    """Everything that decides who may sign in and what may run, put in its safest state (see the module's text)."""
+    live.execute(
+        "UPDATE users SET is_active = false, failed_attempts = 0, locked_until = NULL, can_release = false, "
+        "password_hash = %s WHERE tenant_id = %s",
+        (UNUSABLE_PASSWORD, tenant),
+    )
+    if reactivate_owner:
+        n = live.execute(
+            "UPDATE users SET is_active = true, password_hash = %s WHERE tenant_id = %s AND role = 'owner' "
+            "AND lower(email) = lower(%s)",
+            (owner_hash, tenant, reactivate_owner.strip()),
+        ).rowcount
+        if n != 1:
+            raise BackupError(
+                f"{reactivate_owner!r} is not an owner of this business in the backup"
+            )
+    live.execute(
+        "UPDATE system_controls SET kill_switch = true, dry_run = true, updated_by = %s WHERE tenant_id = %s",
+        (f"restore:{by}", tenant),
+    )
+    live.execute(
+        "UPDATE tenant_channels SET enabled = false, updated_by = %s WHERE tenant_id = %s",
+        (f"restore:{by}", tenant),
+    )
+    live.execute(
+        "UPDATE whatsapp_numbers SET verified_at = NULL, verified_by = NULL WHERE tenant_id = %s",
+        (tenant,),
+    )
+    live.execute(
+        "UPDATE jobs SET status = 'cancelled', locked_by = NULL, lease_expires_at = NULL, finished_at = now(), "
+        "outcome = 'cancelled by a restore from backup', updated_at = now() "
+        "WHERE tenant_id = %s AND status IN ('queued', 'running')",
+        (tenant,),
+    )
+
+
+def _flag_unsent_approvals(live: psycopg.Connection, tenant: uuid.UUID, by: str) -> list[str]:
+    """A bid whose final approval was given but whose send is not in the restored data may already have gone out
+    after the backup. Put an item in front of a person for each (and the business is halted anyway)."""
+    rows = live.execute(
+        "SELECT DISTINCT a.rfp_id FROM approval_queue a WHERE a.tenant_id = %s AND a.checkpoint_type = 'submission' "
+        "AND a.status = 'approved' AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.tenant_id = a.tenant_id "
+        "AND s.approval_id = a.id AND s.status IN ('sent', 'rehearsed', 'cancelled', 'failed'))",
+        (tenant,),
+    ).fetchall()
+    reason = (
+        "This bid was approved for sending before a restore from backup, and the restored data does not show it "
+        "sent. It MAY already have been delivered after the backup was taken. Look in the sending mailbox before "
+        "releasing it again."
+    )
+    for (rfp_id,) in rows:
+        live.execute(
+            "INSERT INTO escalations (tenant_id, rfp_id, kind, reason, raised_by, detail) "
+            "VALUES (%s, %s, 'submission_uncertain', %s, %s, %s) ON CONFLICT DO NOTHING",
+            (tenant, rfp_id, reason, f"restore:{by}", Jsonb({"cause": "restore from backup"})),
+        )
+    return [str(r[0]) for r in rows]
 
 
 def _fix_sequences(live: psycopg.Connection, tables: list[str]) -> None:
@@ -499,21 +700,6 @@ def _others(conn: psycopg.Connection, tables: list[str], tenant: uuid.UUID) -> d
     }  # fmt: skip
 
 
-def _restore_files(source: Path, store: Path, tenant: uuid.UUID, files: dict[str, Any]) -> int:
-    root_src, root_dst = source / "tenants" / str(tenant), store / "tenants" / str(tenant)
-    n = 0
-    for rel, digest in files["files"].items():
-        data = (root_src / rel).read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            shutil.rmtree(root_dst, ignore_errors=True)
-            raise BackupError(f"stored file {rel} in the backup does not match its checksum")
-        target = root_dst / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        n += 1
-    return n
-
-
 # ------------------------------------------------------------------------------ command line
 
 
@@ -530,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
         "verify", help="restore a backup into a scratch database and check every business"
     )
     v.add_argument("--backup", required=True, type=Path)
+    v.add_argument("--allow-unsigned", action="store_true")
     r = sub.add_parser("restore-tenant", help="put one business's data back from a backup")
     r.add_argument("--backup", required=True, type=Path)
     r.add_argument("--slug", required=True)
@@ -540,6 +727,11 @@ def main(argv: list[str] | None = None) -> int:
         "--reactivate-owner", default=None, metavar="EMAIL",
         help="the one owner who may sign in afterwards (everyone else comes back deactivated)",
     )  # fmt: skip
+    r.add_argument(
+        "--owner-password-stdin", action="store_true",
+        help="read that owner's NEW password from standard input (it is never taken from the command line)",
+    )  # fmt: skip
+    r.add_argument("--allow-unsigned", action="store_true")
     args = p.parse_args(argv)
     s = get_settings()
     owner, store = s.migration_database_url(), Path(s.DOCUMENT_STORE_DIR)
@@ -547,16 +739,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backup":
             result: Any = backup(owner, store, args.out)
         elif args.command == "verify":
-            result = verify(owner, args.backup)
+            result = verify(owner, args.backup, allow_unsigned=args.allow_unsigned)
         else:
+            password = None
+            if args.owner_password_stdin:
+                password = (
+                    sys.stdin.readline().rstrip("\n")
+                    if not sys.stdin.isatty()
+                    else getpass.getpass("New owner password: ")
+                )
             result = restore_tenant(
-                owner,
-                args.backup,
-                args.slug,
-                store,
-                by=args.by,
-                reactivate_owner=args.reactivate_owner,
-            )
+                owner, args.backup, args.slug, store, by=args.by, reactivate_owner=args.reactivate_owner,
+                owner_password=password, allow_unsigned=args.allow_unsigned,
+            )  # fmt: skip
     except BackupError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
