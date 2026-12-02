@@ -121,6 +121,19 @@ async def refresh_benchmarks() -> None:
         logger.exception("[scheduler] refresh_benchmarks failed")
 
 
+async def delete_closed_businesses() -> None:
+    """Delete, for good, every closed business whose retention period has ended. Not stopped by the kill
+    switch: it sends and spends nothing, and a retention promise is kept either way."""
+    try:
+        from govbid.tenancy import lifecycle
+
+        done = await lifecycle.delete_due()
+        if done:
+            logger.warning("[scheduler] deleted %d closed business(es)", len(done))
+    except Exception:
+        logger.exception("[scheduler] delete_closed_businesses failed")
+
+
 def setup_scheduler() -> AsyncIOScheduler:
     global _scheduler
     from govbid.config import get_settings
@@ -177,6 +190,17 @@ def setup_scheduler() -> AsyncIOScheduler:
         hour=4,
         id="refresh_benchmarks",
         name="Refresh pricing benchmarks",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        delete_closed_businesses,
+        "cron",
+        hour=3,
+        minute=30,
+        id="delete_closed_businesses",
+        name="Delete closed businesses whose retention period has ended",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

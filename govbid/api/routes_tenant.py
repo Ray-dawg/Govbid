@@ -125,6 +125,7 @@ class UserChange(BaseModel):
 
     role: Optional[Literal["owner", "approver", "viewer"]] = None
     is_active: Optional[bool] = None
+    can_release: Optional[bool] = None  # the permission to release a bid (an owner always can)
 
 
 @router.get("/tenant/users")

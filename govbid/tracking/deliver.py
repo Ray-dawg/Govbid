@@ -110,6 +110,8 @@ def whatsapp_problem(settings: Settings) -> str | None:
     to = settings.NOTIFY_WHATSAPP_TO.strip()
     if not (settings.WHATSAPP_PHONE_NUMBER_ID and settings.WHATSAPP_ACCESS_TOKEN):
         return "WhatsApp is not configured (WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN)"
+    if not settings.whatsapp_allowed_senders():
+        return "WhatsApp is not available to this business (the platform has it switched off, or no number is verified)"
     if to not in settings.whatsapp_allowed_senders():
         return "NOTIFY_WHATSAPP_TO is not one of this business's registered WhatsApp numbers"
     return None

@@ -59,7 +59,7 @@ async def require_user(
     except TenantSuspended:
         raise HTTPException(
             status_code=403,
-            detail="This business is suspended. Contact the platform operator.",
+            detail="This business is not active (suspended or closed). Contact the platform operator.",
         ) from None
     if principal is None:
         raise _UNAUTHENTICATED

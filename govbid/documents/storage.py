@@ -24,7 +24,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import tempfile
+import uuid
 from pathlib import Path
 
 from govbid.config import get_settings
@@ -98,3 +100,28 @@ def get(key: str, *, shared: bool | None = None) -> bytes:
     if sha256_of(data) != key:
         raise StorageError(f"document {key} is damaged: its bytes no longer match its checksum")
     return data
+
+
+def delete_tenant_files(tenant_id: uuid.UUID | str) -> dict[str, int]:
+    """Delete EVERYTHING stored for one business, for good. Returns how many files and bytes went.
+
+    Only ``tenants/<that id>`` can be removed (the id is parsed as a UUID, the path is checked to sit directly
+    under ``tenants/``, and a link is never followed), so this cannot reach the shared store or another
+    business. Safe to repeat: a business with nothing stored reports zero.
+    """
+    tid = tenant_id if isinstance(tenant_id, uuid.UUID) else uuid.UUID(str(tenant_id))
+    base = _root() / "tenants"
+    target = base / str(tid)
+    if target.is_symlink():
+        raise StorageError(f"{target} is a link: refusing to follow it")
+    if not target.exists():
+        return {"files": 0, "bytes": 0}
+    if target.resolve().parent != base.resolve():
+        raise StorageError("refusing to delete outside the businesses' own storage")
+    files = size = 0
+    for item in target.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            files += 1
+            size += item.stat().st_size
+    shutil.rmtree(target)
+    return {"files": files, "bytes": size}

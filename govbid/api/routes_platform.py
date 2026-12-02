@@ -26,7 +26,7 @@ from govbid.config import get_settings
 from govbid.db import get_db
 from govbid.db.scope import platform_scope, tenant_scope
 from govbid.safety import audit
-from govbid.tenancy import platform_auth, support
+from govbid.tenancy import lifecycle, platform_auth, support
 from govbid.tenancy import service as tenants
 from govbid.tenancy.platform_auth import StaffPrincipal
 
@@ -190,6 +190,63 @@ async def resume(tenant_id: str, staff: StaffPrincipal = Depends(require_staff))
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
+class TerminateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=3, max_length=500)
+    export_confirmed_by: str = Field(
+        min_length=2, max_length=200
+    )  # who confirmed the business has its export
+
+
+@protected.post("/tenants/{tenant_id}/terminate")
+async def terminate(
+    tenant_id: str, body: TerminateBody, staff: StaffPrincipal = Depends(require_staff)
+):
+    """Close a business: access ends now, and its data is deleted for good after the retention period."""
+    try:
+        return {
+            "tenant": await lifecycle.terminate_tenant(
+                tenant_id,
+                by=staff.actor,
+                reason=body.reason,
+                export_confirmed_by=body.export_confirmed_by,
+            )  # fmt: skip
+        }
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+    except tenants.TenantError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@protected.post("/tenants/{tenant_id}/reinstate")
+async def reinstate(
+    tenant_id: str, body: ReasonBody, staff: StaffPrincipal = Depends(require_staff)
+):
+    try:
+        return {
+            "tenant": await lifecycle.reinstate_tenant(
+                tenant_id, by=staff.actor, reason=body.reason
+            )
+        }
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+    except tenants.TenantError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@protected.post("/tenants/{tenant_id}/delete")
+async def delete_for_good(tenant_id: str, staff: StaffPrincipal = Depends(require_staff)):
+    """Delete a closed business now. Refused unless it is terminated and its retention period has ended
+    (the daily sweep does the same for every business that is due)."""
+    try:
+        return {"deleted": await lifecycle.purge_tenant(tenant_id, by=staff.actor)}
+    except tenants.NotFoundError:
+        raise HTTPException(status_code=404, detail="No such business") from None
+    except tenants.TenantError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
 # ------------------------------------------------------------------------------ usage, health
 
 
@@ -218,13 +275,21 @@ class PlatformControlsBody(BaseModel):
     kill_switch: Optional[bool] = None
     daily_token_ceiling: Optional[int] = Field(default=None, ge=0)
     daily_spend_ceiling_usd: Optional[float] = Field(default=None, ge=0)
+    unattended_release_enabled: Optional[bool] = (
+        None  # OFF by default: every bid is released by a person
+    )
+    whatsapp_enabled: Optional[bool] = None  # OFF by default: businesses get email alerts only
+    retention_days: Optional[int] = Field(
+        default=None, ge=1, le=3650
+    )  # before a closed business is deleted
 
 
 @protected.get("/controls")
 async def get_controls(_: StaffPrincipal = Depends(require_staff)):
     return {
         "controls": await get_db().fetch_one(
-            "SELECT kill_switch, daily_token_ceiling, daily_spend_ceiling_usd, updated_at, updated_by "
+            "SELECT kill_switch, daily_token_ceiling, daily_spend_ceiling_usd, "
+            "unattended_release_enabled, whatsapp_enabled, retention_days, updated_at, updated_by "
             "FROM platform_controls WHERE singleton"
         )
     }

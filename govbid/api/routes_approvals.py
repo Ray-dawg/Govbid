@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from govbid.api.deps import require_user
+from govbid.auth import service as auth
 from govbid.auth.service import Principal
 from govbid.orchestrator.hitl import HITLManager
 from govbid.repo import approvals as approvals_repo
@@ -79,6 +80,17 @@ async def _decide(approval_id: str, principal: Principal, **kwargs):
 async def approve_item(
     approval_id: str, body: ApproveBody, principal: Principal = Depends(require_user)
 ):
+    # The final send gate binds the business: only its owner, or a person the owner has given the release
+    # permission to by name, may open it. (Any approver may decide the earlier gates, and anyone may reject.)
+    try:
+        pending = await approvals_repo.get(approval_id)
+    except (NotFound, ValueError):
+        raise HTTPException(status_code=404, detail="Approval item not found") from None
+    if pending["checkpoint_type"] == "submission" and not await auth.may_release(principal):
+        raise HTTPException(
+            status_code=403,
+            detail="Releasing a bid needs the owner, or a person the owner has given the release permission.",
+        )
     return await _decide(
         approval_id,
         principal,

@@ -56,6 +56,9 @@ class Controls:
     tenant_kill_switch: bool = False
     platform_kill_switch: bool = False
     tenant_suspended: bool = False
+    # The PLATFORM's switch for releasing a bid with no person. Off unless the platform turns it on; no tenant
+    # setting can override it (it is read from platform_controls, which a tenant cannot write).
+    platform_unattended_release: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -96,7 +99,9 @@ async def get_controls(*, db: Database | None = None) -> Controls:
         raise KillSwitchEngaged(
             "this tenant's controls row is missing; treating the kill switch as engaged"
         )
-    platform = await db.fetch_one("SELECT kill_switch FROM platform_controls WHERE singleton")
+    platform = await db.fetch_one(
+        "SELECT kill_switch, unattended_release_enabled FROM platform_controls WHERE singleton"
+    )
     tenant = await db.fetch_one("SELECT status FROM tenants WHERE id = %s", (row["tenant_id"],))
     platform_kill = True if platform is None else bool(platform["kill_switch"])
     suspended = tenant is None or tenant["status"] != "active"
@@ -114,6 +119,9 @@ async def get_controls(*, db: Database | None = None) -> Controls:
         tenant_kill_switch=bool(row["kill_switch"]),
         platform_kill_switch=platform_kill,
         tenant_suspended=suspended,
+        platform_unattended_release=(
+            False if platform is None else bool(platform["unattended_release_enabled"])
+        ),
     )
 
 
@@ -160,7 +168,7 @@ async def assert_running(*, db: Database | None = None) -> Controls:
                 "the platform kill switch is engaged; autonomous work is halted"
             )
         if controls.tenant_suspended:
-            raise KillSwitchEngaged("this tenant is suspended; autonomous work is halted")
+            raise KillSwitchEngaged("this tenant is not active; autonomous work is halted")
         raise KillSwitchEngaged("kill switch is engaged; autonomous work is halted")
     return controls
 
@@ -176,11 +184,12 @@ def assert_live_allowed(controls: Controls, action: str) -> None:
 def unattended_allowed(controls: Controls, channel: str, bid_value: float | None) -> bool:
     """May ``channel`` act with no human releasing it for a bid worth ``bid_value`` (CAD)?
 
-    False unless ALL hold: not killed, not dry-run, the channel is explicitly listed, the cap is
+    False unless ALL hold: the PLATFORM allows it at all (it does not, by default), not killed, not dry-run, the channel is explicitly listed, the cap is
     positive, and the value is KNOWN and within the cap. An unknown value is never within a cap.
     """
     return (
-        not controls.kill_switch
+        controls.platform_unattended_release
+        and not controls.kill_switch
         and not controls.dry_run
         and channel in controls.autonomous_channels
         and controls.unattended_value_cap > 0

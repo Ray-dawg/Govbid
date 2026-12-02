@@ -222,7 +222,9 @@ async def db(
         # the platform's own ceiling sits above every tenant's budget; open it for the test
         owner_execute(
             owner_dsn,
-            "UPDATE platform_controls SET daily_token_ceiling = 10000000000, updated_by = 'test-fixture'",
+            "UPDATE platform_controls SET daily_token_ceiling = 10000000000, "
+            "unattended_release_enabled = true, whatsapp_enabled = true, updated_by = 'test-fixture'",
+            # (the shipped default for both is OFF; the tests of the default say so with default_controls)
         )
     row = await tenants.create_tenant(
         tenant_one.slug, tenant_one.name, created_by="test-fixture", db=database

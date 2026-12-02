@@ -116,7 +116,11 @@ async def make_plan(db: Database, rfp_id: Any) -> Plan:
 
     unattended = False
     if channel == EMAIL and mode == LIVE:
-        if not controls.unattended_allowed(ctl, channel, value):
+        if not ctl.platform_unattended_release:
+            # The platform releases nothing without a person (it has not switched unattended release on). The
+            # same words as the overlap rule below, so a business learns nothing about why.
+            reasons.append("platform policy: a person releases this bid")
+        elif not controls.unattended_allowed(ctl, channel, value):
             reasons.append(
                 "the owner's settings do not allow this channel and value to go without a person"
             )

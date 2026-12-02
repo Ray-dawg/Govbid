@@ -189,7 +189,9 @@ class Settings(BaseSettings):
     # Platform staff sessions are shorter than a tenant's.
     PLATFORM_SESSION_TTL_HOURS: int = Field(default=8, ge=1, le=24 * 7)
     # The longest a tenant may let platform staff look at its data in one grant.
-    SUPPORT_GRANT_MAX_HOURS: int = Field(default=72, ge=1, le=24 * 7)
+    SUPPORT_GRANT_MAX_HOURS: int = Field(
+        default=72, ge=1, le=72
+    )  # the database refuses more than 72
 
     # --- Authentication and abuse protection ----------------------------------
     # Users and sessions live in the database (see govbid.auth). There is NO shared key and no

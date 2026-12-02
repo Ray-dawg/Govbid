@@ -142,7 +142,13 @@ async def load(*, db: Database | None = None, with_secret: bool = True) -> Chann
             notify_enabled=True,
         )
     wa = by.get("whatsapp")
-    if wa and wa["enabled"]:
+    # WhatsApp is the PLATFORM's to switch on (it is off by default: businesses get email alerts only). While it
+    # is off, nothing a business has set up routes, sends or is accepted.
+    if (
+        wa
+        and wa["enabled"]
+        and await (db or get_db()).fetch_val("SELECT platform_whatsapp_enabled()")
+    ):
         numbers = await (db or get_db()).fetch_all(
             "SELECT number FROM my_whatsapp_numbers() WHERE verified"
         )
@@ -172,6 +178,9 @@ async def describe(*, db: Database | None = None) -> dict[str, Any]:
             "updated_at": r["updated_at"],
             "updated_by": r["updated_by"],
         }
+    out["whatsapp"]["platform_available"] = bool(
+        await (db or get_db()).fetch_val("SELECT platform_whatsapp_enabled()")
+    )
     out["whatsapp"]["numbers"] = [
         {"number": r["number"], "verified": r["verified"], "requested_at": r["requested_at"],
          "verified_at": r["verified_at"]}
@@ -263,6 +272,10 @@ async def put(
     """
     if kind not in KINDS:
         raise ChannelError(f"unknown channel {kind!r}")
+    if kind == "whatsapp" and not await (db or get_db()).fetch_val(
+        "SELECT platform_whatsapp_enabled()"
+    ):
+        raise ChannelError("WhatsApp is not available on this platform: alerts go by email only")
     cleaned = {
         "bid_email": _clean_bid_email,
         "notify": _clean_notify,

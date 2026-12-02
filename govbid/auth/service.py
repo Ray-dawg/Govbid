@@ -233,6 +233,16 @@ async def logout(principal: Principal, *, db: Database | None = None) -> None:
     await audit.record("auth", principal.actor, subject="logout", db=db)
 
 
+async def may_release(principal: Principal, *, db: Database | None = None) -> bool:
+    """May this person release a bid (the final send gate)? An owner, or a person the owner has given the
+    release permission to by name. Looked up now, not read from the session, so taking the permission away
+    takes effect at once."""
+    row = await (db or get_db()).fetch_one(
+        "SELECT role, can_release, is_active FROM users WHERE id = %s", (principal.user_id,)
+    )
+    return bool(row and row["is_active"] and (row["role"] == "owner" or row["can_release"]))
+
+
 async def count_users(*, db: Database | None = None) -> int:
     return int(await (db or get_db()).fetch_val("SELECT count(*) FROM users"))
 
@@ -242,7 +252,8 @@ async def count_users(*, db: Database | None = None) -> int:
 
 async def list_users(*, db: Database | None = None) -> list[dict[str, Any]]:
     return await (db or get_db()).fetch_all(
-        "SELECT id, email, role, is_active, last_login_at, created_at FROM users ORDER BY created_at, id"
+        "SELECT id, email, role, can_release, is_active, last_login_at, created_at FROM users "
+        "ORDER BY created_at, id"
     )
 
 
@@ -265,6 +276,7 @@ async def update_user(
     *,
     role: str | None = None,
     is_active: bool | None = None,
+    can_release: bool | None = None,
     actor: str,
     db: Database | None = None,
 ) -> dict[str, Any] | None:
@@ -272,19 +284,28 @@ async def update_user(
     db = db or get_db()
     if role is not None and role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
-    current = await db.fetch_one("SELECT id, role, is_active FROM users WHERE id = %s", (user_id,))
+    current = await db.fetch_one(
+        "SELECT id, role, is_active, can_release FROM users WHERE id = %s", (user_id,)
+    )
     if current is None:
         return None
     new_role = role if role is not None else current["role"]
     new_active = is_active if is_active is not None else current["is_active"]
+    new_release = can_release if can_release is not None else current["can_release"]
+    if can_release and new_role not in ("owner", "approver"):
+        raise ValueError("only an owner or an approver can be given the release permission")
+    if new_role == "viewer":
+        new_release = (
+            False  # moving someone to viewer takes the permission away; it is never kept silently
+        )
     leaves_owner = current["role"] == "owner" and current["is_active"]
     still_owner = new_role == "owner" and new_active
     if leaves_owner and not still_owner and await _owner_count(db, excluding=user_id) == 0:
         raise LastOwner("a business must keep at least one active owner")
     row = await db.fetch_one(
-        "UPDATE users SET role = %s, is_active = %s WHERE id = %s "
-        "RETURNING id, email, role, is_active, last_login_at, created_at",
-        (new_role, new_active, user_id),
+        "UPDATE users SET role = %s, is_active = %s, can_release = %s WHERE id = %s "
+        "RETURNING id, email, role, can_release, is_active, last_login_at, created_at",
+        (new_role, new_active, new_release, user_id),
     )
     if row is not None and (new_active is False):
         # a deactivated person's sessions end now
@@ -294,6 +315,7 @@ async def update_user(
         )
     await audit.record(
         "auth", actor, subject="user_updated",
-        detail={"user_id": str(user_id), "role": new_role, "is_active": new_active}, db=db,
+        detail={"user_id": str(user_id), "role": new_role, "is_active": new_active,
+                "can_release": new_release}, db=db,
     )  # fmt: skip
     return row
