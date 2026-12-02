@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional
 
@@ -360,7 +361,7 @@ async def release_whatsapp_number(number: str, staff: StaffPrincipal = Depends(r
 async def platform_audit(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    tenant_id: Optional[str] = Query(None),
+    tenant_id: Optional[uuid.UUID] = Query(None),
     _: StaffPrincipal = Depends(require_staff),
 ):
     clauses, params = "", []

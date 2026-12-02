@@ -410,3 +410,40 @@ async def test_the_daily_sweep_is_scheduled():
         assert "delete_closed_businesses" in {j.id for j in s.get_jobs()}
     finally:
         scheduler.stop_scheduler()
+
+
+async def test_a_closed_or_suspended_business_gives_platform_staff_no_access_even_with_a_grant(
+    db: Database, platform_client: httpx.AsyncClient
+):
+    """Closing a business ends every support grant it gave; and a grant never works for a business that is
+    not active (a suspended one included), whatever its dates say."""
+    from .tenancy_helpers import signed_in
+
+    closed, held = await new_tenant("grant-closed"), await new_tenant("grant-held")
+    for t in (closed, held):
+        async with signed_in(t.email) as o:
+            made = await o.post(
+                "/api/tenant/support-grants", json={"reason": "help me", "hours": 48}
+            )
+            assert made.status_code == 201
+        assert (await platform_client.get(f"/api/platform/support/{t.id}/bids")).status_code == 200
+
+    await lifecycle.terminate_tenant(
+        closed.id, by="staff:x", reason="left", export_confirmed_by="o"
+    )
+    with tenant_scope(closed.id):
+        grants = await db.fetch_all("SELECT revoked_at, revoked_by FROM support_grants")
+    assert grants and all(
+        g["revoked_at"] is not None and g["revoked_by"] == "staff:x" for g in grants
+    )
+    assert (await platform_client.get(f"/api/platform/support/{closed.id}/bids")).status_code == 403
+    await lifecycle.reinstate_tenant(closed.id, by="staff:x", reason="stayed")
+    assert (
+        await platform_client.get(f"/api/platform/support/{closed.id}/bids")
+    ).status_code == 403  # not revived
+
+    suspended = await platform_client.post(
+        f"/api/platform/tenants/{held.id}/suspend", json={"reason": "unpaid"}
+    )
+    assert suspended.status_code == 200
+    assert (await platform_client.get(f"/api/platform/support/{held.id}/bids")).status_code == 403

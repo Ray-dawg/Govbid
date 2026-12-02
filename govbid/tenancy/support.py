@@ -81,9 +81,10 @@ async def active_grant(
     tid = tenant_id if isinstance(tenant_id, uuid.UUID) else uuid.UUID(str(tenant_id))
     with platform_scope():
         return await (db or get_db()).fetch_one(
-            "SELECT * FROM support_grants WHERE tenant_id = %s AND revoked_at IS NULL "
-            "AND expires_at > now() AND (staff_id IS NULL OR staff_id = %s) "
-            "ORDER BY expires_at DESC LIMIT 1",
+            "SELECT g.* FROM support_grants g JOIN tenants t ON t.id = g.tenant_id "
+            "WHERE g.tenant_id = %s AND g.revoked_at IS NULL AND g.expires_at > now() "
+            "AND t.status = 'active' AND (g.staff_id IS NULL OR g.staff_id = %s) "
+            "ORDER BY g.expires_at DESC LIMIT 1",
             (tid, staff_id),
         )
 

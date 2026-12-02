@@ -804,16 +804,28 @@ async def test_a_person_edits_a_section_under_the_same_rules(
     unverified = await new_fact(db, "A claim nobody checked.", key="c", title="C")
     base = f"/api/bids/{bid['id']}/sections/4.1"
     assert (
-        await client.put(base, json={"content": f"See [[fact:{unverified['id']}]]"})
+        await client.put(
+            base, json={"content": f"See [[fact:{unverified['id']}]]", "expected_version": 0}
+        )
     ).status_code == 422
     assert (
         await client.put(
-            base, json={"content": "We hold ISO 9001 certification.", "status": "final"}
+            base,
+            json={
+                "content": "We hold ISO 9001 certification.",
+                "status": "final",
+                "expected_version": 0,
+            },
         )
     ).status_code == 422
     ok = await client.put(
         base,
-        json={"title": "Quality", "content": f"Quality: [[fact:{fact['id']}]]", "status": "review"},
+        json={
+            "title": "Quality",
+            "content": f"Quality: [[fact:{fact['id']}]]",
+            "status": "review",
+            "expected_version": 0,
+        },
     )
     assert ok.status_code == 200 and ok.json()["issues"] == [] and ok.json()["status"] == "review"
     listed = (await client.get(f"/api/bids/{bid['id']}/sections")).json()["sections"]
@@ -822,7 +834,9 @@ async def test_a_person_edits_a_section_under_the_same_rules(
         and ISO in listed[0]["content"]
         and listed[0]["agent_id"] == "operator@example.test"
     )
-    gap = await client.put(base, json={"content": "Staff: [NEEDS INPUT: names]."})
+    gap = await client.put(
+        base, json={"content": "Staff: [NEEDS INPUT: names].", "expected_version": 1}
+    )
     assert (
         gap.status_code == 200
         and gap.json()["status"] == "draft"

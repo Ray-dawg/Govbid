@@ -617,8 +617,22 @@ async def _save_proposal_sections(i: SaveSectionsInput) -> dict[str, Any]:
 
     from govbid.db import Jsonb
 
+    started = current_run().started_at
     async with get_db().transaction() as conn:
         for s, r in zip(i.sections, rendered, strict=True):
+            # A person (or another run) may have changed this section while this run was working from what it
+            # read at the start. Writing now would silently throw their work away, so nothing is written.
+            cur = await conn.execute(
+                "SELECT agent_id, updated_at FROM proposal_sections WHERE rfp_id = %s AND section_number = %s "
+                "ORDER BY created_at LIMIT 1 FOR UPDATE",
+                (rid, s.section_number),
+            )
+            seen = await cur.fetchone()
+            if seen and seen["updated_at"] > started and seen["agent_id"] != agent:
+                raise ToolInputError(
+                    f"section {s.section_number} was changed by {seen['agent_id'] or 'someone'} after this "
+                    "run began, so it was not overwritten; nothing was saved. Read the section again."
+                )
             words = len(r.text.split())
             # A section with open issues is a draft, whatever status was asked for.
             status = "draft" if r.blocking else s.status

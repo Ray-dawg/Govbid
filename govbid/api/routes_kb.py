@@ -274,6 +274,10 @@ class SectionBody(BaseModel):
     title: Optional[str] = Field(None, max_length=500)
     content: str = Field(max_length=100_000)
     status: Literal["draft", "review", "final"] = "draft"
+    # The version of the section the person was looking at when they began editing (0 for a new section). A save
+    # made against any other version is refused: it would silently throw away what someone, or a drafting job,
+    # wrote in the meantime.
+    expected_version: int = Field(ge=0, le=1_000_000)
 
 
 @router.put("/bids/{bid_id}/sections/{section_number}")
@@ -301,24 +305,48 @@ async def edit_section(
         body.title, r.text, body.status, principal.email, len(r.text.split()),
         [uuid.UUID(f) for f in r.fact_ids], Jsonb(r.snapshots), Jsonb(r.issues), r.blocking,
     )  # fmt: skip
-    n = await db.execute(
-        "UPDATE proposal_sections SET title = COALESCE(%s, title), content = %s, status = %s, "
-        "agent_id = %s, word_count = %s, fact_ids = %s, fact_snapshots = %s, issues = %s, "
-        "blocking = %s, version = version + 1 WHERE rfp_id = %s AND section_number = %s",
-        (*args, rid, section_number),
-    )
-    if n == 0:
-        await db.execute(
-            "INSERT INTO proposal_sections (rfp_id, section_number, title, content, status, agent_id, "
-            "word_count, fact_ids, fact_snapshots, issues, blocking) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (rid, section_number, *args),
+    async with db.transaction() as conn:
+        # One writer at a time per section: the version is read and the row written under the same lock, so
+        # two saves cannot both pass the check.
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"section:{rid}:{section_number}",),
         )
+        cur = await conn.execute(
+            "SELECT version FROM proposal_sections WHERE rfp_id = %s AND section_number = %s "
+            "ORDER BY created_at LIMIT 1 FOR UPDATE",
+            (rid, section_number),
+        )
+        current = await cur.fetchone()
+        have = current["version"] if current else 0
+        if have != body.expected_version:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Section {section_number} changed since you opened it (it is now at version {have}, "
+                    f"you were editing version {body.expected_version}). Reload it, then make your change again."
+                ),
+            )
+        if current:
+            await conn.execute(
+                "UPDATE proposal_sections SET title = COALESCE(%s, title), content = %s, status = %s, "
+                "agent_id = %s, word_count = %s, fact_ids = %s, fact_snapshots = %s, issues = %s, "
+                "blocking = %s, version = version + 1 WHERE rfp_id = %s AND section_number = %s",
+                (*args, rid, section_number),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO proposal_sections (rfp_id, section_number, title, content, status, agent_id, "
+                "word_count, fact_ids, fact_snapshots, issues, blocking) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (rid, section_number, *args),
+            )
     await audit.record(
         "draft", principal.email, rfp_id=rid, subject=section_number,
         detail={"edited": True, "status": body.status, "issues": [i["code"] for i in r.issues]},
     )  # fmt: skip
     return {
         "section": section_number,
+        "version": body.expected_version + 1,
         "status": body.status if not r.blocking else "draft",
         "issues": r.issues,
     }

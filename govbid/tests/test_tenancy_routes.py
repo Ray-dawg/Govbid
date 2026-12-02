@@ -51,6 +51,7 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("PUT", "/api/bids/{bid_id}/sections/{section_number}"): {
         "title": "B",
         "content": "B wrote this",
+        "expected_version": 0,
     },
     ("POST", "/api/bids/{bid_id}/price"): {"lines": []},
     ("POST", "/api/bids/{bid_id}/submission/confirm"): {"reference": "R-1", "note": "B"},

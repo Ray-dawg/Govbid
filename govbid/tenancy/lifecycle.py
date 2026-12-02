@@ -78,6 +78,12 @@ async def terminate_tenant(
         )
     with tenant_scope(tid, actor=by):
         await db.execute("UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL")
+        # a closed business has no support access left either: every grant it gave ends now
+        revoked = await db.execute(
+            "UPDATE support_grants SET revoked_at = now(), revoked_by = %s WHERE revoked_at IS NULL",
+            (by,),
+        )
+        detail["support_grants_revoked"] = revoked
         await audit.record("tenant", by, subject="tenant_terminated", detail=detail, db=db)
     return row
 

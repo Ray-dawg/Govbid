@@ -27,7 +27,8 @@ import contextlib
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -56,6 +57,7 @@ class RunContext:
     rfp_id: str | None
     run_id: str
     tenant_id: str = ""  # the one business this run (and every tool in it) works for
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 _current_run: ContextVar[RunContext | None] = ContextVar("govbid_run_context", default=None)
