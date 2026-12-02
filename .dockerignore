@@ -1,0 +1,23 @@
+# Nothing in these belongs in an image: secrets, the working copy's history, other tools' output, and every
+# local database or document store.
+.git
+.github
+.env
+.env.*
+!.env.example
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.devdata
+.e2edata
+.playwright-mcp
+var
+frontend
+node_modules
+*.docx
+/*.md
+# the test suite and its fixtures are large and not needed to run the service
+govbid/tests

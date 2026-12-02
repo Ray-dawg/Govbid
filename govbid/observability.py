@@ -41,6 +41,11 @@ def route_template(scope: dict) -> str:
     return own
 
 
+METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"})
+MAX_SERIES = (
+    2000  # the most distinct (method, route, status) combinations the registry will ever hold
+)
+
 # The upper bounds, in seconds, of the request-duration histogram.
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
 
@@ -65,9 +70,18 @@ class Metrics:
         self._duration: dict[tuple[tuple[str, str], ...], list[float]] = {}
 
     def observe_request(self, method: str, route: str, status: int, seconds: float) -> None:
+        # A label value comes from the outside world (a method a client invents, a route nobody wrote), so every
+        # one is bounded: the method is one of a fixed set, the status is a real HTTP status, and however many
+        # distinct combinations arrive the registry never holds more than MAX_SERIES (the rest are counted together).
+        method = method if method in METHODS else "other"
+        status = status if 100 <= status <= 599 else 599
         key = (("method", method), ("route", route), ("status", str(status)))
         dkey = (("method", method), ("route", route))
         with self._lock:
+            if key not in self._requests and len(self._requests) >= MAX_SERIES:
+                route = "overflow"
+                key = (("method", method), ("route", route), ("status", str(status)))
+                dkey = (("method", method), ("route", route))
             self._requests[key] += 1
             cells = self._duration.setdefault(
                 dkey, [0.0] * (len(BUCKETS) + 2)

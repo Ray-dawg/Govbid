@@ -325,3 +325,22 @@ def test_the_metrics_registry_keeps_a_histogram_that_adds_up():
     )
     assert 'govbid_http_request_duration_seconds_count{method="GET",route="/x/{id}"} 2' in out
     assert make_app()  # (the app builds with the middleware in place)
+
+
+def test_a_client_cannot_make_the_metrics_grow_without_limit():
+    from govbid.observability import MAX_SERIES, Metrics
+
+    m = Metrics()
+    for i in range(50):
+        m.observe_request(
+            f"METHOD{i}", "/api/x", 200, 0.01
+        )  # a method nobody defined, over and over
+        m.observe_request("GET", "/api/x", 600 + i, 0.01)  # a status no server sends
+    out = m.render()
+    assert 'method="other"' in out and "METHOD1" not in out
+    assert 'status="599"' in out and 'status="650"' not in out
+    # and however many routes arrive, the registry stops at its cap and counts the rest together
+    for i in range(MAX_SERIES + 500):
+        m.observe_request("GET", f"/api/route/{i}", 200, 0.01)
+    assert len(m._requests) <= MAX_SERIES + 1  # (+1: the one "overflow" series)
+    assert 'route="overflow"' in m.render()
