@@ -50,6 +50,11 @@ def populate(owner_dsn: str) -> dict[str, Any]:
             "VALUES ('A PDF the operator forwarded', 'manual', 'SOL-PRIV-1', 'active', 'in_scope', 'h-priv') "
             "RETURNING id"
         )
+        ids["clean"] = one(
+            "INSERT INTO rfps (title, source, reference_number, solicitation_number, status, scope_status, "
+            "content_hash, attachment_urls) VALUES ('Clean feed tender', 'canadabuys', 'REF-LEG-2', "
+            "'SOL-LEG-2', 'active', 'in_scope', 'h-clean', ARRAY['feed:clean']) RETURNING id"
+        )
         for rid in (ids["feed"], ids["private"]):
             c.execute(
                 "INSERT INTO bid_state (rfp_id, current_stage, priority) VALUES (%s, 'discovered', 'MEDIUM')",
@@ -65,10 +70,24 @@ def populate(owner_dsn: str) -> dict[str, Any]:
         c.execute(
             doc, (ids["private"], "upload", "upload:pdf", "forwarded.pdf", "3" * 64, "3" * 64)
         )
+        c.execute(doc, (ids["clean"], "feed", "feed:clean", "clean-notice.txt", "5" * 64, "5" * 64))
+        # a zip the operator uploaded was unpacked: its member is 'archive', not 'upload', yet carries the upload's text
+        c.execute(
+            "INSERT INTO tender_documents (rfp_id, parent_id, origin, source_url, name, status, sha256, "
+            "storage_key, detected_type, text, text_chars, parse_method, language) "
+            "SELECT rfp_id, id, 'archive', 'upload:mine!inner.txt', 'inner.txt', 'parsed', %s, %s, "
+            "'txt', 'text', 4, 'text', 'en' FROM tender_documents WHERE name = 'my-quote.txt'",
+            ("4" * 64, "4" * 64),
+        )
         c.execute(
             "INSERT INTO requirements (rfp_id, description, category, origin, source_quote) "
-            "VALUES (%s, 'shared rule', 'technical', 'rules', 'the quote')",
+            "VALUES (%s, 'rule from my upload', 'technical', 'rules', 'the quote')",
             (ids["feed"],),
+        )
+        c.execute(
+            "INSERT INTO requirements (rfp_id, description, category, origin, source_quote) "
+            "VALUES (%s, 'clean rule', 'technical', 'rules', 'another quote')",
+            (ids["clean"],),
         )
         c.execute(
             "INSERT INTO requirements (rfp_id, description, category, origin) "
@@ -83,6 +102,7 @@ def populate(owner_dsn: str) -> dict[str, Any]:
         evidence = json.dumps([{"label": "DIRECT", "rule": "legacy"}])
         c.execute(cls, (ids["feed"], "h-feed", "rules", evidence, True, "rules"))
         c.execute(cls, (ids["feed"], "h-feed", "human", evidence, False, "ray"))
+        c.execute(cls, (ids["clean"], "h-clean", "rules", evidence, True, "rules"))
 
         c.execute(
             "INSERT INTO kb_facts (kind, key, title, statement, data, verified, verified_by, verified_at, "
@@ -198,13 +218,34 @@ async def test_the_operators_data_becomes_tenant_one_and_nothing_private_becomes
 
         # what was private stays private; what came from the public feed stays shared
         owners = dict(c.execute("SELECT title, tenant_id FROM rfps").fetchall())
-        assert owners == {"Feed tender": None, "A PDF the operator forwarded": ONE}
+        assert owners == {
+            "Feed tender": None,
+            "Clean feed tender": None,
+            "A PDF the operator forwarded": ONE,
+        }
         docs = dict(c.execute("SELECT name, tenant_id FROM tender_documents").fetchall())
-        assert docs == {"notice.txt": None, "my-quote.txt": ONE, "forwarded.pdf": ONE}
+        assert docs == {
+            "notice.txt": None,
+            "clean-notice.txt": None,
+            "my-quote.txt": ONE,
+            "inner.txt": ONE,  # unpacked from the operator's upload, so it is theirs too
+            "forwarded.pdf": ONE,
+        }
+        # what was worked out over a tender that has a private document quotes that document: it is private too,
+        # and the shared pipeline makes the shared copy again; a tender with no private document keeps its own
         reqs = dict(c.execute("SELECT description, tenant_id FROM requirements").fetchall())
-        assert reqs == {"shared rule": None, "my own requirement": ONE}
-        methods = dict(c.execute("SELECT method, tenant_id FROM classifications").fetchall())
-        assert methods == {"rules": None, "human": ONE}
+        assert reqs == {"rule from my upload": ONE, "my own requirement": ONE, "clean rule": None}
+        cls_rows = c.execute(
+            "SELECT r.title, k.method, k.tenant_id FROM classifications k JOIN rfps r ON r.id = k.rfp_id"
+        ).fetchall()
+        assert sorted(cls_rows, key=str) == sorted(
+            [
+                ("Feed tender", "rules", ONE),
+                ("Feed tender", "human", ONE),
+                ("Clean feed tender", "rules", None),
+            ],
+            key=str,
+        )
 
     # --- as the application sees it ------------------------------------------------------------
     monkeypatch.setenv("DATABASE_URL", legacy["app"])
@@ -220,8 +261,8 @@ async def test_the_operators_data_becomes_tenant_one_and_nothing_private_becomes
         with tenant_scope(ONE):
             assert await db.fetch_val("SELECT count(*) FROM bid_state") == 2
             assert (
-                await db.fetch_val("SELECT count(*) FROM rfps") == 2
-            )  # the shared notice and its own
+                await db.fetch_val("SELECT count(*) FROM rfps") == 3
+            )  # the two shared notices and its own
             assert await db.fetch_val("SELECT count(*) FROM kb_facts") == 1
             assert (await controls.get_controls(db=db)).daily_token_budget == 777000
             # the hash chain the operator built still verifies, and a new event extends it
@@ -246,16 +287,21 @@ async def test_the_operators_data_becomes_tenant_one_and_nothing_private_becomes
                     continue  # (its own creation event)
                 assert await db.fetch_val(f"SELECT count(*) FROM {table}") == 0, table  # noqa: S608
             titles = {r["title"] for r in await db.fetch_all("SELECT title FROM rfps")}
-            assert titles == {"Feed tender"}  # the public notice, not the operator's own PDF
+            assert titles == {
+                "Feed tender",
+                "Clean feed tender",
+            }  # the public notices, not the operator's PDF
+            # nothing of the operator's upload, nor of what was worked out over it, reaches the newcomer
             assert {r["name"] for r in await db.fetch_all("SELECT name FROM tender_documents")} == {
-                "notice.txt"
+                "notice.txt",
+                "clean-notice.txt",
             }
             assert {
                 r["description"] for r in await db.fetch_all("SELECT description FROM requirements")
-            } == {"shared rule"}
-            assert {
+            } == {"clean rule"}
+            assert [
                 r["method"] for r in await db.fetch_all("SELECT method FROM classifications")
-            } == {"rules"}
+            ] == ["rules"]
             fresh = await controls.get_controls(db=db)
             assert fresh.dry_run is True and fresh.daily_token_budget == 0
             assert await audit.verify_chain(db=db) == []

@@ -318,19 +318,35 @@ BEGIN
         RETURN;
     END IF;
     UPDATE rfps SET tenant_id = one WHERE source <> 'canadabuys';
-    UPDATE tender_documents SET tenant_id = one
-     WHERE origin = 'upload' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+    -- A document is private if the operator uploaded it, if it sits on a private tender, or if it was unpacked
+    -- from a private document (an uploaded zip's members are 'archive', not 'upload', and carry the upload's text).
+    CREATE TEMP TABLE _private_docs ON COMMIT DROP AS
+    WITH RECURSIVE d AS (
+        SELECT id FROM tender_documents
+         WHERE origin = 'upload' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one)
+        UNION
+        SELECT c.id FROM tender_documents c JOIN d ON c.parent_id = d.id
+    )
+    SELECT id FROM d;
+    -- A shared tender that now has a private document had its derived rows (requirements, extractions, its
+    -- classification, its preparation) computed over that document's text, so they quote it: they are tenant one's
+    -- too, and the shared pipeline makes the shared copy again from the shared documents alone.
+    CREATE TEMP TABLE _private_rfps ON COMMIT DROP AS
+    SELECT id FROM rfps WHERE tenant_id = one
+    UNION
+    SELECT rfp_id FROM tender_documents WHERE id IN (SELECT id FROM _private_docs);
+    UPDATE tender_documents SET tenant_id = one WHERE id IN (SELECT id FROM _private_docs);
     UPDATE requirements SET tenant_id = one
-     WHERE origin <> 'rules' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+     WHERE origin <> 'rules' OR rfp_id IN (SELECT id FROM _private_rfps);
     UPDATE requirement_extractions SET tenant_id = one
-     WHERE rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+     WHERE rfp_id IN (SELECT id FROM _private_rfps);
     -- (the table is append-only; this is a one-time assignment of ownership, so its guard is lifted for it alone)
     ALTER TABLE classifications DISABLE TRIGGER USER;
     UPDATE classifications SET tenant_id = one
-     WHERE method <> 'rules' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+     WHERE method <> 'rules' OR rfp_id IN (SELECT id FROM _private_rfps);
     ALTER TABLE classifications ENABLE TRIGGER USER;
     UPDATE tender_preparations SET tenant_id = one
-     WHERE rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+     WHERE rfp_id IN (SELECT id FROM _private_rfps);
 END
 $mig$;
 

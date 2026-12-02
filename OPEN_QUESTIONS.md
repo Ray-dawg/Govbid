@@ -885,7 +885,10 @@ businesses, so the owner decides once. Each was checked against the code when it
 
 105. **[PLATFORM] Pre-existing private data became tenant number one's.** The migration gives the single
      operator's data to the first tenant, including tenders it uploaded by hand (they become that tenant's private
-     tenders, not shared ones) and the audit history. Tenant one's name is taken from its verified `legal_name`
+     tenders, not shared ones), every document it uploaded and everything unpacked from one, and anything
+     worked out over a public tender that carries such a document (requirements, extractions, classification,
+     preparation, because they quote it); the shared pipeline makes the shared copy again from the public
+     documents alone, so such a tender may need preparing again. It also gets the audit history. Tenant one's name is taken from its verified `legal_name`
      fact when there is one. *Owner:* check that the migrated name and owner are what you want before adding
      others.
 
