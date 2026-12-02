@@ -69,6 +69,12 @@ class Metrics:
         self._requests: dict[tuple[tuple[str, str], ...], int] = defaultdict(int)
         self._duration: dict[tuple[tuple[str, str], ...], list[float]] = {}
 
+    def reset(self) -> None:
+        """Forget every count (for tests that count requests; the service itself never resets)."""
+        with self._lock:
+            self._requests.clear()
+            self._duration.clear()
+
     def observe_request(self, method: str, route: str, status: int, seconds: float) -> None:
         # A label value comes from the outside world (a method a client invents, a route nobody wrote), so every
         # one is bounded: the method is one of a fixed set, the status is a real HTTP status, and however many

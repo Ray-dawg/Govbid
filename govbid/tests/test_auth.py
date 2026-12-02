@@ -30,6 +30,10 @@ PUBLIC = {
     ("POST", "/api/platform/auth/login"),  # platform staff sign in (a separate kind of account)
     ("GET", "/api/whatsapp/webhook"),  # Meta handshake: verify token
     ("POST", "/api/whatsapp/webhook"),  # HMAC signature + sender allowlist
+    # Prometheus scrape: no session (a scraper has none) but a bearer METRICS_TOKEN, compared in constant time, and
+    # not served at all (404) while no token is configured. Reviewed in Phase 10; its own checks are in
+    # test_observability.py (no token configured, wrong token, right token; counts only, never content).
+    ("GET", "/api/metrics"),
 }
 
 
@@ -54,8 +58,15 @@ def _operations() -> list[tuple[str, str, dict]]:
     return out
 
 
-async def test_every_route_is_closed_unless_explicitly_public(anon_client: httpx.AsyncClient):
+async def test_every_route_is_closed_unless_explicitly_public(
+    anon_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
     """STATUS_REPORT #11: the API used to be fully open whenever API_KEY was unset."""
+    # This test asks every route one question (does it answer without a session?) in a loop. There are now more
+    # routes than the default per-minute limit, which would answer 429 instead of the 401 being checked: the limit
+    # is tested on its own (test_rate_limits), so it is out of the way here.
+    monkeypatch.setenv("RATE_LIMIT_DEFAULT", "100000/minute")
+    get_settings.cache_clear()
     checked: list[tuple[str, str]] = []
     for method, path, _ in _operations():
         if (method, path) in PUBLIC:

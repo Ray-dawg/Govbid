@@ -30,6 +30,12 @@ TOKEN = "scrape-secret-value-for-tests"
 ALERTS = Path(__file__).resolve().parents[2] / "ops" / "alerts.yml"
 
 
+@pytest.fixture(autouse=True)
+def fresh_request_counts():
+    """The registry is process-wide, and every other test in the run makes requests too: count from nothing."""
+    metrics.reset()
+
+
 @pytest.fixture
 def scraper(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("METRICS_TOKEN", TOKEN)
