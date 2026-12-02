@@ -172,7 +172,7 @@ function BidEmail({ c, onSaved }: { c: ChannelState; onSaved: () => Promise<void
 
 // ------------------------------------------------------------------------------------- alerts
 
-function Notify({ c, onSaved }: { c: ChannelState; onSaved: () => Promise<void> }) {
+function Notify({ c, onSaved, whatsappOn }: { c: ChannelState; onSaved: () => Promise<void>; whatsappOn: boolean }) {
   const cfg = c.config
   const [to, setTo] = useState(str(cfg.email_to))
   const [from, setFrom] = useState(str(cfg.from_address))
@@ -195,9 +195,11 @@ function Notify({ c, onSaved }: { c: ChannelState; onSaved: () => Promise<void> 
         <Field id="n-from" label="Send alerts from (email)">
           <Input id="n-from" type="email" value={from} onChange={(e) => setFrom(e.target.value)} autoComplete="off" />
         </Field>
-        <Field id="n-wa" label="WhatsApp number for alerts" className="sm:col-span-2" hint="Digits only, with the country code, no plus sign.">
-          <Input id="n-wa" inputMode="numeric" value={wa} onChange={(e) => setWa(e.target.value)} aria-describedby="n-wa-hint" autoComplete="off" />
-        </Field>
+        {whatsappOn && (
+          <Field id="n-wa" label="WhatsApp number for alerts" className="sm:col-span-2" hint="Digits only, with the country code, no plus sign.">
+            <Input id="n-wa" inputMode="numeric" value={wa} onChange={(e) => setWa(e.target.value)} aria-describedby="n-wa-hint" autoComplete="off" />
+          </Field>
+        )}
         <EnabledBox id="n-enabled" checked={enabled} onChange={setEnabled} label="Deliver alerts to these recipients" />
         {save.error && <ErrorNote error={save.error} className="sm:col-span-2" />}
         <div className="sm:col-span-2">
@@ -268,8 +270,12 @@ export function ChannelsTab(): ReactNode {
         or sent back to this page.
       </Note>
       <BidEmail key={key("bid_email")} c={{ ...EMPTY, ...ch.bid_email }} onSaved={reload} />
-      <Notify key={key("notify")} c={{ ...EMPTY, ...ch.notify }} onSaved={reload} />
-      <WhatsApp key={key("whatsapp")} c={{ ...EMPTY, ...ch.whatsapp }} onSaved={reload} />
+      <Notify key={key("notify")} c={{ ...EMPTY, ...ch.notify }} onSaved={reload} whatsappOn={ch.whatsapp?.platform_available !== false} />
+      {ch.whatsapp?.platform_available === false ? (
+        <Note tone="muted">WhatsApp is not available on this platform: alerts reach you by email and in the Inbox.</Note>
+      ) : (
+        <WhatsApp key={key("whatsapp")} c={{ ...EMPTY, ...ch.whatsapp }} onSaved={reload} />
+      )}
     </div>
   )
 }

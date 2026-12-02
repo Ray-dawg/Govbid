@@ -37,6 +37,8 @@ export interface RoleInfo {
   canWork: boolean
   /** owner only: controls, verifying facts and rates, team, mailboxes, settings, support access, export */
   isOwner: boolean
+  /** may open the final send gate (an owner, or a person the owner gave the release permission to by name) */
+  canRelease: boolean
 }
 
 /** What the signed-in person's role allows. The server enforces the same rules; this only keeps people from clicking what will be refused. */
@@ -48,12 +50,14 @@ export function useRole(): RoleInfo {
     isViewer: role === "viewer",
     canWork: role === "approver" || role === "owner",
     isOwner: role === "owner",
+    canRelease: role === "owner" || (role === "approver" && user?.can_release === true),
   }
 }
 
 export const VIEWER_REASON = "Your role is viewer: you can read but not change anything."
 export const APPROVER_REASON = "An approver or owner is needed to do this."
 export const OWNER_REASON = "Only an owner can do this."
+export const RELEASE_REASON = "Releasing a bid needs the owner, or a person the owner has given the release permission."
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>("checking")

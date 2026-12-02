@@ -49,6 +49,13 @@ async def _tenant(principal: Principal) -> dict:
     return row or {}
 
 
+async def _can_release(principal: Principal) -> bool:
+    from govbid.db.scope import tenant_scope
+
+    with tenant_scope(principal.tenant_id):
+        return await service.may_release(principal)
+
+
 @router.post("/auth/login", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
 async def login(body: LoginRequest, request: Request, response: Response):
     try:
@@ -61,7 +68,12 @@ async def login(body: LoginRequest, request: Request, response: Response):
         "token_type": "bearer" if body.transport == "bearer" else "cookie",
         "expires_at": expires_at,
         "csrf_token": csrf,
-        "user": {"id": principal.user_id, "email": principal.email, "role": principal.role},
+        "user": {
+            "id": principal.user_id,
+            "email": principal.email,
+            "role": principal.role,
+            "can_release": await _can_release(principal),
+        },
         "tenant": await _tenant(principal),
     }
     if body.transport == "bearer":
@@ -85,5 +97,6 @@ async def me(principal: Principal = Depends(require_user)):
         "id": principal.user_id,
         "email": principal.email,
         "role": principal.role,
+        "can_release": await _can_release(principal),
         "tenant": await _tenant(principal),
     }

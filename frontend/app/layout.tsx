@@ -14,6 +14,10 @@ const ibmPlexMono = IBM_Plex_Mono({
   variable: "--font-ibm-plex-mono"
 })
 
+// Every page is rendered per request: the nonce in the Content-Security-Policy is different each time, and the
+// scripts Next emits must carry it. (A prerendered page could not.)
+export const dynamic = 'force-dynamic'
+
 export const metadata: Metadata = {
   title: 'GovBid AI — bid desk',
   description: 'Prepares Government of Canada bids for a person to approve. Nothing is sent without approval.',

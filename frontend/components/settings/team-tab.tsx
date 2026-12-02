@@ -16,12 +16,12 @@ import { useAction, useQuery } from "@/lib/use-api"
 const ROLES: Role[] = ["viewer", "approver", "owner"]
 const ROLE_HELP: Record<Role, string> = {
   viewer: "can read everything and change nothing",
-  approver: "can work bids, approve and reject, edit drafts, upload documents, confirm or cancel submissions",
+  approver: "can work bids, approve and reject the earlier steps, edit drafts, upload documents, confirm or cancel submissions. Cannot release a bid unless the owner gives that permission",
   owner: "can do everything, including controls, company facts, team, mailboxes, settings, support access and export",
 }
 
 function UserRow({ u, isOwner, isMe, onChanged }: { u: TeamUser; isOwner: boolean; isMe: boolean; onChanged: () => Promise<void> }) {
-  const change = useAction(async (changes: { role?: Role; is_active?: boolean }) => {
+  const change = useAction(async (changes: { role?: Role; is_active?: boolean; can_release?: boolean }) => {
     await api.patch<{ user: TeamUser }>(`/tenant/users/${encodeURIComponent(u.id)}`, changes)
     await onChanged()
     return true
@@ -53,6 +53,26 @@ function UserRow({ u, isOwner, isMe, onChanged }: { u: TeamUser; isOwner: boolea
           )}
         </td>
         <td className="px-3 py-2.5">
+          {u.role === "owner" ? (
+            <Pill tone="ok">Always</Pill>
+          ) : u.role === "approver" && isOwner ? (
+            <label className="flex items-center gap-2 text-xs text-ink80">
+              <input
+                type="checkbox"
+                aria-label={`${u.email} may release bids`}
+                checked={u.can_release}
+                disabled={change.busy}
+                onChange={(e) => void change.run({ can_release: e.target.checked })}
+              />
+              {u.can_release ? "May release" : "Cannot release"}
+            </label>
+          ) : u.role === "approver" ? (
+            <Pill tone={u.can_release ? "ok" : "muted"}>{u.can_release ? "May release" : "Cannot release"}</Pill>
+          ) : (
+            <span className="text-xs text-ink50">Not applicable</span>
+          )}
+        </td>
+        <td className="px-3 py-2.5">
           <Pill tone={u.is_active ? "ok" : "muted"}>{u.is_active ? "Active" : "Deactivated"}</Pill>
         </td>
         <td className="whitespace-nowrap px-3 py-2.5 text-xs text-ink70">{u.last_login_at ? fmtDateTime(u.last_login_at) : "Never signed in"}</td>
@@ -66,7 +86,7 @@ function UserRow({ u, isOwner, isMe, onChanged }: { u: TeamUser; isOwner: boolea
       </tr>
       {change.error && (
         <tr>
-          <td colSpan={5} className="px-3 pb-2">
+          <td colSpan={6} className="px-3 pb-2">
             <ErrorNote error={change.error} />
           </td>
         </tr>
@@ -155,6 +175,7 @@ export function TeamTab() {
                 <tr>
                   <th scope="col" className="px-3 py-2 font-medium">Email</th>
                   <th scope="col" className="px-3 py-2 font-medium">Role</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Can release bids</th>
                   <th scope="col" className="px-3 py-2 font-medium">State</th>
                   <th scope="col" className="px-3 py-2 font-medium">Last sign-in</th>
                   <th scope="col" className="px-3 py-2 font-medium">

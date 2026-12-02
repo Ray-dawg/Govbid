@@ -59,6 +59,15 @@ function consequences(current: PlatformControls, change: ControlsChange): string
         : `Daily spend ceiling ${to < Number(current.daily_spend_ceiling_usd ?? Infinity) ? "lowered" : "raised"} to ${fmtUsd(to)}; it applies over every business's own budget.`,
     )
   }
+  if (change.unattended_release_enabled === true)
+    out.push("Unattended release ON: a business that has opted in may let a bid go with no person releasing it, inside its own limits. Every business's own settings still apply.")
+  if (change.unattended_release_enabled === false)
+    out.push("Unattended release OFF: every bid, for every business, is released by a person.")
+  if (change.whatsapp_enabled === true)
+    out.push("WhatsApp ON: a business may register numbers, and the platform may verify them. Alerts may then go by WhatsApp as well as email.")
+  if (change.whatsapp_enabled === false) out.push("WhatsApp OFF: nothing is received from or sent to WhatsApp for any business. Alerts go by email only.")
+  if (change.retention_days !== undefined)
+    out.push(`Retention ${change.retention_days} days: a business closed from now on is deleted for good ${change.retention_days} days after it is closed. Businesses already closed keep the date they were given.`)
   return out
 }
 
@@ -76,6 +85,7 @@ function ControlsForm({
   const [tokens, setTokens] = useState(controls.daily_token_ceiling === null ? "" : String(controls.daily_token_ceiling))
   const [spend, setSpend] = useState(controls.daily_spend_ceiling_usd === null ? "" : String(controls.daily_spend_ceiling_usd))
   const [problem, setProblem] = useState<string | null>(null)
+  const [retention, setRetention] = useState(String(controls.retention_days))
   const [pending, setPending] = useState<ControlsChange | null>(null)
   const update = usePlatformAction((change: ControlsChange) => platformApi.updateControls(change))
 
@@ -158,6 +168,58 @@ function ControlsForm({
         </form>
       </Panel>
 
+      <Panel title="Platform policy">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="max-w-xl">
+              <div className="mb-1">
+                {controls.unattended_release_enabled ? <Pill tone="warn">Unattended release ON</Pill> : <Pill tone="ok">Every bid is released by a person</Pill>}
+              </div>
+              <p className="text-[13px] text-ink70">
+                Off by default. While it is off, no business setting can let a bid go without a person releasing it.
+              </p>
+            </div>
+            <Button variant="outline" onClick={() => ask({ unattended_release_enabled: !controls.unattended_release_enabled })}>
+              {controls.unattended_release_enabled ? "Turn unattended release off" : "Turn unattended release on"}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="max-w-xl">
+              <div className="mb-1">
+                {controls.whatsapp_enabled ? <Pill tone="warn">WhatsApp ON</Pill> : <Pill tone="ok">Email alerts only</Pill>}
+              </div>
+              <p className="text-[13px] text-ink70">Off by default. While it is off, WhatsApp is not available to any business.</p>
+            </div>
+            <Button variant="outline" onClick={() => ask({ whatsapp_enabled: !controls.whatsapp_enabled })}>
+              {controls.whatsapp_enabled ? "Turn WhatsApp off" : "Turn WhatsApp on"}
+            </Button>
+          </div>
+          <form
+            className="flex flex-wrap items-end gap-3"
+            aria-label="Retention"
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault()
+              onEdit()
+              const n = Number(retention.trim())
+              if (!INT.test(retention.trim()) || n < 1 || n > 3650) return setProblem("Retention must be a whole number of days, from 1 to 3650.")
+              if (n === controls.retention_days) return setProblem("Nothing changed: retention is already that many days.")
+              setProblem(null)
+              ask({ retention_days: n })
+            }}
+          >
+            <div className="grid gap-1.5">
+              <Label htmlFor="retention-days">Days a closed business is kept before deletion</Label>
+              <Input id="retention-days" inputMode="numeric" value={retention} onChange={(e) => setRetention(e.target.value)} className="w-32" />
+              <p className="text-[11px] text-ink50">Now: {controls.retention_days} days. Deletion is permanent and cannot be undone.</p>
+            </div>
+            <Button type="submit" variant="outline">
+              Review and save retention
+            </Button>
+          </form>
+        </div>
+      </Panel>
+
       <p className="text-[12px] text-ink60">
         Last changed {fmtDateTime(controls.updated_at)} by {controls.updated_by ?? "—"}.
       </p>
@@ -183,7 +245,7 @@ function ControlsForm({
         busyLabel="Applying…"
         busy={update.busy}
         error={update.error}
-        danger={pending?.kill_switch === true}
+        danger={pending?.kill_switch === true || pending?.unattended_release_enabled === true}
         onConfirm={() => void confirm()}
       />
     </div>

@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApprovalCard } from "@/components/approval-card"
 import type { Approval } from "@/lib/types"
-import { sessionWrapper } from "./helpers"
+import { releaserWrapper } from "./helpers"
 
 // The card reads who is signed in (an approver or owner may decide). These tests are about the card, so they sign in as an approver.
-const render = (ui: React.ReactElement) => baseRender(ui, { wrapper: sessionWrapper("approver") })
+const render = (ui: React.ReactElement) => baseRender(ui, { wrapper: releaserWrapper() })
 
 // Defects found by an independent review of the approval card, each pinned so it cannot come back.
 

@@ -194,3 +194,68 @@ describe("businesses: create", () => {
     expect(screen.getByLabelText("Business name")).toHaveValue("Cedar Co")
   })
 })
+
+describe("businesses: closing", () => {
+  it("says what closing does for good, needs a reason and who confirmed the export, and sends both", async () => {
+    const server = signedIn({
+      "POST /platform/tenants/t-1/terminate": {
+        status: 200,
+        body: { tenant: tenant({ status: "terminated", terminated_reason: "Contract ended", deletion_due_at: "2026-04-05T00:00:00Z" }) },
+      },
+    })
+    showPlatform()
+    await userEvent.click(await screen.findByRole("button", { name: "Close Acme Ltd" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("deleted for good")
+    expect(dialog).toHaveTextContent("Until that day you can reinstate it")
+    const confirm = within(dialog).getByRole("button", { name: "Close business" })
+    expect(confirm).toBeDisabled()
+    await userEvent.type(within(dialog).getByLabelText(/Reason/), "Contract ended")
+    expect(confirm).toBeDisabled() // still nobody named as having confirmed the export
+    await userEvent.type(within(dialog).getByLabelText("Export confirmed by"), "ops@platform.test")
+    expect(confirm).toBeEnabled()
+    await userEvent.click(confirm)
+    await waitFor(() => expect(server.to("POST", "/platform/tenants/t-1/terminate")).toHaveLength(1))
+    expect(server.to("POST", "/platform/tenants/t-1/terminate")[0].body).toEqual({
+      reason: "Contract ended",
+      export_confirmed_by: "ops@platform.test",
+    })
+  })
+
+  it("shows a closed business with its deletion date and offers reinstating it, not suspending it", async () => {
+    signedIn({
+      "GET /platform/tenants": {
+        status: 200,
+        body: {
+          tenants: [
+            tenant({ id: "t-3", name: "Cedar Co", slug: "cedar", status: "terminated", terminated_reason: "Left", deletion_due_at: "2026-04-05T00:00:00Z" }),
+            tenant({ id: "t-4", name: "Dune Co", slug: "dune", status: "deleted", deleted_at: "2026-03-01T00:00:00Z" }),
+          ],
+        },
+      },
+    })
+    showPlatform()
+    const cedar = (await screen.findByText("Cedar Co")).closest("tr")!
+    expect(within(cedar).getByText("Closed")).toBeInTheDocument()
+    expect(cedar).toHaveTextContent("deleted for good on")
+    expect(within(cedar).getByRole("button", { name: "Reinstate Cedar Co" })).toBeInTheDocument()
+    expect(within(cedar).queryByRole("button", { name: /Suspend|Close /})).not.toBeInTheDocument()
+    expect(within(cedar).queryByRole("link", { name: /Support access/ })).not.toBeInTheDocument()
+    const dune = screen.getByText("Dune Co").closest("tr")!
+    expect(within(dune).getByText("Deleted")).toBeInTheDocument()
+    expect(within(dune).queryByRole("button")).not.toBeInTheDocument() // nothing can be done to a deleted business
+  })
+
+  it("reinstates with a reason, and shows the server's refusal when the business has already been deleted", async () => {
+    signedIn({
+      "GET /platform/tenants": { status: 200, body: { tenants: [tenant({ id: "t-3", name: "Cedar Co", slug: "cedar", status: "terminated", deletion_due_at: "2026-04-05T00:00:00Z" })] } },
+      "POST /platform/tenants/t-3/reinstate": { status: 409, body: { detail: "the business has been deleted; that cannot be undone" } },
+    })
+    showPlatform()
+    await userEvent.click(await screen.findByRole("button", { name: "Reinstate Cedar Co" }))
+    const dialog = await screen.findByRole("alertdialog")
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "They stayed")
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reinstate business" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("cannot be undone")
+  })
+})

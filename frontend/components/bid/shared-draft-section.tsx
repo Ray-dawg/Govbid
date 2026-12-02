@@ -183,6 +183,8 @@ export function SectionPanel({
       title: title.trim() || undefined,
       content,
       status,
+      // the version this text was written against: the server refuses the save if the section has moved on
+      expected_version: isNew ? 0 : (baseVersion ?? section?.version ?? 0),
     })
     toast.success(
       res.issues.length
@@ -381,8 +383,29 @@ export function SectionPanel({
           )}
           {newerExists && (
             <Note tone="warn">
-              A newer version of this section (version {section?.version}) was saved while you were editing. Your text is kept;
-              saving will replace that newer version with it.
+              <p>
+                A newer version of this section (version {section?.version}) was saved while you were editing, so saving your
+                text now would be refused. Your text is kept. Choose what to do with it:
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    if (!section) return
+                    setBaseVersion(section.version)
+                    setTitle(section.title ?? "")
+                    setContent(section.content)
+                    setStatus(section.status)
+                  }}
+                >
+                  Take the newer text (drops mine)
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => section && setBaseVersion(section.version)}>
+                  Keep mine and replace the newer text
+                </Button>
+              </div>
             </Note>
           )}
           {save.error && <ErrorNote error={save.error} />}

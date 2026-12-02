@@ -27,6 +27,7 @@ export interface TeamUser {
   id: string
   email: string
   role: Role
+  can_release: boolean
   is_active: boolean
   last_login_at: string | null
   created_at: string
@@ -41,6 +42,8 @@ export interface ChannelState {
   config: Record<string, unknown>
   /** whether a password is stored; the password itself is never returned */
   secret_set: boolean
+  /** WhatsApp only: false while the platform has WhatsApp switched off (alerts go by email only) */
+  platform_available?: boolean
   updated_at: string | null
   updated_by: string | null
 }

@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApprovalCard } from "@/components/approval-card"
 import type { Approval } from "@/lib/types"
-import { sessionWrapper } from "./helpers"
+import { releaserWrapper, sessionWrapper } from "./helpers"
 
-// The card reads who is signed in (an approver or owner may decide). These tests are about the card, so they sign in as an approver.
-const render = (ui: React.ReactElement) => baseRender(ui, { wrapper: sessionWrapper("approver") })
+// The card reads who is signed in (an approver or owner may decide). These tests are about the card, so they sign in as an approver who may release (the final send gate needs that).
+const render = (ui: React.ReactElement) => baseRender(ui, { wrapper: releaserWrapper() })
 
 // The approval card is where a person's decision is bound to an exact artifact version. These tests drive it as
 // a person would and check what it will, and will NOT, send to the server.
@@ -167,5 +167,38 @@ describe("ApprovalCard: the final approval to send", () => {
     expect(screen.getByText("Please find attached.")).toBeInTheDocument()
     expect(screen.getByText("BID_proposal.pdf")).toBeInTheDocument()
     expect(screen.getByText("bids@dept.gc.ca")).toBeInTheDocument()
+  })
+})
+
+// Who may open the final send gate: the owner, or an approver the owner named. Anyone who can decide may still reject.
+describe("ApprovalCard: who may release", () => {
+  const plain = (ui: React.ReactElement) => baseRender(ui, { wrapper: sessionWrapper("approver") })
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal("fetch", fetchMock)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("an approver without the release permission cannot approve the final send, and is told why", async () => {
+    plain(<ApprovalCard approval={submission("live")} onDone={() => {}} />)
+    expect(screen.getByText(/needs the owner, or a person the owner has given the release permission/i)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("checkbox"))
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: /^reject/i })).toBeEnabled() // turning a bid down is always open to an approver
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("the earlier gates are still open to any approver", () => {
+    plain(<ApprovalCard approval={approval()} onDone={() => {}} />)
+    expect(screen.queryByText(/release permission/i)).not.toBeInTheDocument()
+  })
+
+  it("an owner can release without being named", async () => {
+    baseRender(<ApprovalCard approval={submission("live")} onDone={() => {}} />, {
+      wrapper: sessionWrapper("owner"),
+    })
+    await userEvent.click(screen.getByRole("checkbox"))
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled()
   })
 })

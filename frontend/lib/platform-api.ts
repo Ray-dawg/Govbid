@@ -149,7 +149,7 @@ export interface LoginAnswer {
   staff: PlatformStaff
 }
 
-export type TenantStatus = "active" | "suspended"
+export type TenantStatus = "active" | "suspended" | "terminated" | "deleted"
 
 export interface Tenant {
   id: string
@@ -158,6 +158,11 @@ export interface Tenant {
   status: TenantStatus
   suspended_at: string | null
   suspended_reason: string | null
+  /** set once the business is closed; deletion falls due on deletion_due_at */
+  terminated_at?: string | null
+  terminated_reason?: string | null
+  deletion_due_at?: string | null
+  deleted_at?: string | null
   created_at: string
   created_by: string | null
 }
@@ -205,6 +210,12 @@ export interface PlatformControls {
   kill_switch: boolean
   daily_token_ceiling: number | null
   daily_spend_ceiling_usd: number | string | null
+  /** OFF unless the platform turns it on: every bid is released by a person */
+  unattended_release_enabled: boolean
+  /** OFF unless the platform turns it on: businesses get email alerts only */
+  whatsapp_enabled: boolean
+  /** days a closed business is kept before it is deleted for good */
+  retention_days: number
   updated_at: string | null
   updated_by: string | null
 }
@@ -214,6 +225,9 @@ export interface ControlsChange {
   kill_switch?: boolean
   daily_token_ceiling?: number
   daily_spend_ceiling_usd?: number
+  unattended_release_enabled?: boolean
+  whatsapp_enabled?: boolean
+  retention_days?: number
 }
 
 export interface PlatformAuditEvent {
@@ -253,6 +267,13 @@ export const platformApi = {
   createTenant: (body: NewTenant) => request<{ tenant: Tenant }>("POST", "/tenants", body),
   suspendTenant: (id: string, reason: string) =>
     request<{ tenant: Tenant }>("POST", `/tenants/${encodeURIComponent(id)}/suspend`, { reason }),
+  terminateTenant: (id: string, reason: string, exportConfirmedBy: string) =>
+    request<{ tenant: Tenant }>("POST", `/tenants/${encodeURIComponent(id)}/terminate`, {
+      reason,
+      export_confirmed_by: exportConfirmedBy,
+    }),
+  reinstateTenant: (id: string, reason: string) =>
+    request<{ tenant: Tenant }>("POST", `/tenants/${encodeURIComponent(id)}/reinstate`, { reason }),
   resumeTenant: (id: string) => request<{ tenant: Tenant }>("POST", `/tenants/${encodeURIComponent(id)}/resume`, {}),
 
   usage: (days: number) => request<UsageAnswer>("GET", "/usage", undefined, { days }),

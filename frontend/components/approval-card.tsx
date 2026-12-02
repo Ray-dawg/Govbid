@@ -20,7 +20,7 @@ import { ErrorNote, Hash, Note, Pill } from "@/components/kit"
 import { api, ApiError, saveBlob } from "@/lib/api"
 import { ago, bytes, CHECKPOINT_TEXT, money, STAGE_LABEL, words } from "@/lib/format"
 import { bidHref } from "@/lib/router"
-import { APPROVER_REASON, useRole, VIEWER_REASON } from "@/lib/session"
+import { APPROVER_REASON, RELEASE_REASON, useRole, VIEWER_REASON } from "@/lib/session"
 import { useAction } from "@/lib/use-api"
 import type { Approval } from "@/lib/types"
 
@@ -89,7 +89,9 @@ function ApprovalCardInner({ approval, bidTitle, solicitation, onDone }: Approva
     onDone()
   })
 
-  const { canWork, isViewer } = useRole()
+  const { canWork, canRelease, isViewer } = useRole()
+  // the final send gate binds the business: it needs the owner or a named release permission; anyone may reject
+  const mayApprove = !isSubmission || canRelease
   const busy = approve.busy || reject.busy || settled
   const refused = approve.error?.status === 409
 
@@ -167,6 +169,7 @@ function ApprovalCardInner({ approval, bidTitle, solicitation, onDone }: Approva
           </div>
         ) : (
           <div className="space-y-2">
+            {!mayApprove && <Note tone="muted">{RELEASE_REASON} You can still reject it with feedback.</Note>}
             <div className="flex items-start gap-2">
               <Checkbox id={`rev-${approval.id}`} checked={reviewed} disabled={busy} onCheckedChange={(v) => setReviewed(v === true)} />
               <Label htmlFor={`rev-${approval.id}`} className="text-[13px] font-normal leading-snug text-ink80">
@@ -187,7 +190,7 @@ function ApprovalCardInner({ approval, bidTitle, solicitation, onDone }: Approva
             <div className="flex gap-2">
               <Button
                 size="sm"
-                disabled={!reviewed || busy || missingPackage}
+                disabled={!reviewed || busy || missingPackage || !mayApprove}
                 onClick={() => (live ? setConfirming(true) : void approve.run())}
               >
                 {approve.busy ? "Approving…" : dryRun ? "Approve rehearsal" : "Approve"}

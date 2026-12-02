@@ -31,9 +31,11 @@ export interface User {
   id: string
   email: string
   role: Role
+  /** may open the final send gate: an owner, or a person the owner named (viewers never) */
+  can_release?: boolean
 }
 
-export type TenantStatus = "active" | "suspended" | (string & {})
+export type TenantStatus = "active" | "suspended" | "terminated" | "deleted" | (string & {})
 
 /** The business the signed-in person belongs to. */
 export interface TenantRef {

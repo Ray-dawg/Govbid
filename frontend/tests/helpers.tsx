@@ -18,6 +18,12 @@ export function fakeSession(role: Role | null = "owner", over: Partial<Session> 
   }
 }
 
+/** An approver whom the owner has given the release permission to, by name: may open the final send gate. */
+export function releaserWrapper() {
+  const base = fakeSession("approver")
+  return sessionWrapper("approver", { user: { ...base.user!, can_release: true } })
+}
+
 export function sessionWrapper(role: Role | null = "owner", over: Partial<Session> = {}) {
   const value = fakeSession(role, over)
   return function Wrapper({ children }: { children: ReactNode }) {

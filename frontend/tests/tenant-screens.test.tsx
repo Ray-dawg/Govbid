@@ -94,6 +94,7 @@ const team = (over: Partial<TeamUser>): TeamUser => ({
   id: "u1",
   email: "owner@acme.test",
   role: "owner",
+  can_release: false,
   is_active: true,
   last_login_at: null,
   created_at: "2026-01-01T00:00:00Z",
@@ -460,5 +461,57 @@ describe("export", () => {
     render(<ExportTab />, as("owner"))
     await userEvent.click(screen.getByRole("button", { name: "Download export" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("Owner role required")
+  })
+})
+
+// ------------------------------------------------------------------------------------------ release permission and WhatsApp
+
+describe("who may release a bid", () => {
+  const approver = team({ id: "u4", email: "approver@acme.test", role: "approver", can_release: false })
+  const users = [team({}), approver, team({ id: "u2", email: "viewer@acme.test", role: "viewer" })]
+
+  it("an owner gives an approver the release permission with one PATCH, and viewers and owners have no checkbox", async () => {
+    install({
+      "GET /api/tenant/users": [200, { users }],
+      "PATCH /api/tenant/users/u4": [200, { user: { ...approver, can_release: true } }],
+    })
+    render(<TeamTab />, as("owner"))
+    const box = await screen.findByLabelText("approver@acme.test may release bids")
+    expect(box).not.toBeChecked()
+    expect(screen.getByText("Cannot release")).toBeInTheDocument()
+    expect(screen.queryByLabelText("viewer@acme.test may release bids")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("owner@acme.test may release bids")).not.toBeInTheDocument()
+    expect(screen.getByText("Always")).toBeInTheDocument() // an owner needs no flag
+    await userEvent.click(box)
+    await waitFor(() => expect(fx.calls.some((c) => c.method === "PATCH")).toBe(true))
+    const patch = fx.calls.find((c) => c.method === "PATCH")!
+    expect(patch.body).toEqual({ can_release: true })
+    expect(patch.headers["X-CSRF-Token"]).toBe("csrf-1")
+  })
+
+  it("a non-owner can see who may release but not change it", async () => {
+    install({ "GET /api/tenant/users": [200, { users: [team({}), { ...approver, can_release: true }] }] })
+    render(<TeamTab />, as("approver"))
+    expect(await screen.findByText("May release")).toBeInTheDocument()
+    expect(screen.queryByLabelText(/may release bids/)).not.toBeInTheDocument()
+  })
+})
+
+describe("WhatsApp when the platform has it off", () => {
+  const off = channel({ platform_available: false })
+
+  it("shows no WhatsApp number fields and says alerts go by email only", async () => {
+    install({ "GET /api/tenant/channels": [200, { channels: { bid_email: channel(), notify: channel(), whatsapp: off } }] })
+    render(<ChannelsTab />, as("owner"))
+    expect(await screen.findByText(/WhatsApp is not available on this platform/)).toBeInTheDocument()
+    expect(screen.queryByLabelText("WhatsApp number for alerts")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Save WhatsApp numbers" })).not.toBeInTheDocument()
+  })
+
+  it("shows them when the platform has it on", async () => {
+    install({ "GET /api/tenant/channels": [200, { channels: { bid_email: channel(), notify: channel(), whatsapp: channel({ platform_available: true }) } }] })
+    render(<ChannelsTab />, as("owner"))
+    expect(await screen.findByLabelText("WhatsApp number for alerts")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save WhatsApp numbers" })).toBeInTheDocument()
   })
 })

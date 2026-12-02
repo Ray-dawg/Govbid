@@ -98,7 +98,8 @@ async def create_tenant(
 async def list_tenants(*, db: Database | None = None) -> list[dict[str, Any]]:
     with platform_scope():
         return await (db or get_db()).fetch_all(
-            "SELECT id, slug, name, status, suspended_at, suspended_reason, created_at, created_by "
+            "SELECT id, slug, name, status, suspended_at, suspended_reason, terminated_at, "
+            "terminated_reason, deletion_due_at, deleted_at, created_at, created_by "
             "FROM tenants ORDER BY created_at, id"
         )
 

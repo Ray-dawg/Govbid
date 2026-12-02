@@ -9,6 +9,9 @@ const CONTROLS: PlatformControls = {
   kill_switch: false,
   daily_token_ceiling: 1000,
   daily_spend_ceiling_usd: 5,
+  unattended_release_enabled: false,
+  whatsapp_enabled: false,
+  retention_days: 30,
   updated_at: "2026-03-01T10:00:00Z",
   updated_by: "ops@platform.test",
 }
@@ -141,5 +144,56 @@ describe("platform controls screen", () => {
     showPlatform("#/controls")
     expect(await screen.findByRole("alert")).toHaveTextContent("controls unreadable")
     expect(screen.queryByText("Kill switch off")).not.toBeInTheDocument()
+  })
+})
+
+describe("platform policy", () => {
+  it("shows that every bid is released by a person, and that WhatsApp is off, by default", async () => {
+    show()
+    expect(await screen.findByText("Every bid is released by a person")).toBeInTheDocument()
+    expect(screen.getByText("Email alerts only")).toBeInTheDocument()
+    expect(screen.getByLabelText(/Days a closed business is kept/)).toHaveValue("30")
+  })
+
+  it("turns unattended release on only after a confirmation that says what it allows, sending only that field", async () => {
+    const server = show({
+      "PUT /platform/controls": { status: 200, body: { controls: { ...CONTROLS, unattended_release_enabled: true, updated_at: "x" } } },
+    })
+    await userEvent.click(await screen.findByRole("button", { name: "Turn unattended release on" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent(/with no person releasing it/)
+    expect(server.to("PUT", "/platform/controls")).toHaveLength(0)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Apply change" }))
+    await waitFor(() => expect(server.to("PUT", "/platform/controls")).toHaveLength(1))
+    expect(server.to("PUT", "/platform/controls")[0].body).toEqual({ unattended_release_enabled: true })
+    expect(await screen.findByText("Unattended release ON")).toBeInTheDocument()
+  })
+
+  it("changes the retention period with a warning that closed businesses keep the date they were given", async () => {
+    const server = show({
+      "PUT /platform/controls": { status: 200, body: { controls: { ...CONTROLS, retention_days: 60, updated_at: "x" } } },
+    })
+    const days = await screen.findByLabelText(/Days a closed business is kept/)
+    await userEvent.clear(days)
+    await userEvent.type(days, "60")
+    await userEvent.click(screen.getByRole("button", { name: "Review and save retention" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent(/already closed keep the date they were given/)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Apply change" }))
+    await waitFor(() => expect(server.to("PUT", "/platform/controls")).toHaveLength(1))
+    expect(server.to("PUT", "/platform/controls")[0].body).toEqual({ retention_days: 60 })
+  })
+
+  it("refuses a retention that is not a whole number of days from 1 to 3650, sending nothing", async () => {
+    const server = show()
+    const days = await screen.findByLabelText(/Days a closed business is kept/)
+    for (const bad of ["0", "3651", "7.5", "abc"]) {
+      await userEvent.clear(days)
+      await userEvent.type(days, bad)
+      await userEvent.click(screen.getByRole("button", { name: "Review and save retention" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("whole number of days")
+    }
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(server.calls.filter((c) => c.method === "PUT")).toHaveLength(0)
   })
 })

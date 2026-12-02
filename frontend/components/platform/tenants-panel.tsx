@@ -177,10 +177,108 @@ function ResumeDialog({ tenant, onClose, onDone }: { tenant: Tenant | null; onCl
   )
 }
 
+function CloseDialog({ tenant, onClose, onDone }: { tenant: Tenant | null; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState("")
+  const [by, setBy] = useState("")
+  const close = usePlatformAction((id: string, why: string, who: string) => platformApi.terminateTenant(id, why, who))
+  const trimmed = reason.trim()
+  const valid = trimmed.length >= REASON_MIN && trimmed.length <= REASON_MAX && by.trim().length >= 2
+  return (
+    <PlatformConfirm
+      open={tenant !== null}
+      onOpenChange={(o) => {
+        if (!o) {
+          setReason("")
+          setBy("")
+          close.clear()
+          onClose()
+        }
+      }}
+      title={tenant ? `Close ${tenant.name}?` : "Close"}
+      description={
+        <>
+          <p>
+            Closing a business ends its access now: nobody there can sign in, nothing runs and nothing is sent, and every support grant it gave ends.
+            Its data is kept, unreadable, for the retention period, and then <strong>deleted for good</strong>: its rows, its files and its embeddings. Until
+            that day you can reinstate it.
+          </p>
+          <p>The business must have taken its export first (Settings, Export, by its owner). Say who confirmed that.</p>
+        </>
+      }
+      confirmLabel="Close business"
+      busyLabel="Closing…"
+      busy={close.busy}
+      error={close.error}
+      confirmDisabled={!valid}
+      danger
+      onConfirm={async () => {
+        if (!tenant) return
+        const ok = await close.run(tenant.id, trimmed, by.trim())
+        if (ok) {
+          setReason("")
+          setBy("")
+          onDone()
+        }
+      }}
+    >
+      <div className="grid gap-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="close-reason">Reason ({REASON_MIN} to {REASON_MAX} characters)</Label>
+          <Textarea id="close-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={REASON_MAX} rows={3} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="close-export-by">Export confirmed by</Label>
+          <Input id="close-export-by" value={by} onChange={(e) => setBy(e.target.value)} autoComplete="off" />
+        </div>
+      </div>
+    </PlatformConfirm>
+  )
+}
+
+function ReinstateDialog({ tenant, onClose, onDone }: { tenant: Tenant | null; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState("")
+  const back = usePlatformAction((id: string, why: string) => platformApi.reinstateTenant(id, why))
+  const trimmed = reason.trim()
+  return (
+    <PlatformConfirm
+      open={tenant !== null}
+      onOpenChange={(o) => {
+        if (!o) {
+          setReason("")
+          back.clear()
+          onClose()
+        }
+      }}
+      title={tenant ? `Reinstate ${tenant.name}?` : "Reinstate"}
+      description={<p>The business becomes active again with everything it had. This is possible only until its deletion date.</p>}
+      confirmLabel="Reinstate business"
+      busyLabel="Reinstating…"
+      busy={back.busy}
+      error={back.error}
+      confirmDisabled={trimmed.length < REASON_MIN}
+      onConfirm={async () => {
+        if (!tenant) return
+        const ok = await back.run(tenant.id, trimmed)
+        if (ok) {
+          setReason("")
+          onDone()
+        }
+      }}
+    >
+      <div className="grid gap-1.5">
+        <Label htmlFor="reinstate-reason">Reason</Label>
+        <Textarea id="reinstate-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={REASON_MAX} rows={3} />
+      </div>
+    </PlatformConfirm>
+  )
+}
+
 export function TenantsPanel() {
   const q = usePlatformQuery(() => platformApi.listTenants(), [])
   const [suspending, setSuspending] = useState<Tenant | null>(null)
   const [resuming, setResuming] = useState<Tenant | null>(null)
+  const [closing, setClosing] = useState<Tenant | null>(null)
+  const [reinstating, setReinstating] = useState<Tenant | null>(null)
 
   return (
     <div className="space-y-4">
@@ -217,6 +315,19 @@ export function TenantsPanel() {
                             {t.suspended_at && <span className="block text-ink60">since {fmtDateTime(t.suspended_at)}</span>}
                           </div>
                         </>
+                      ) : t.status === "terminated" ? (
+                        <>
+                          <Pill tone="warn">Closed</Pill>
+                          <div className="mt-1 max-w-xs text-xs text-ink70">
+                            {t.terminated_reason ? `Reason: ${t.terminated_reason}` : "No reason recorded."}
+                            {t.deletion_due_at && <span className="block text-ink60">deleted for good on {fmtDate(t.deletion_due_at)}</span>}
+                          </div>
+                        </>
+                      ) : t.status === "deleted" ? (
+                        <>
+                          <Pill tone="muted">Deleted</Pill>
+                          {t.deleted_at && <div className="mt-1 text-xs text-ink60">on {fmtDate(t.deleted_at)}</div>}
+                        </>
                       ) : (
                         <Pill tone="ok">Active</Pill>
                       )}
@@ -228,14 +339,26 @@ export function TenantsPanel() {
                           <Button size="sm" variant="outline" onClick={() => setResuming(t)} aria-label={`Resume ${t.name}`}>
                             Resume
                           </Button>
-                        ) : (
+                        ) : t.status === "active" ? (
                           <Button size="sm" variant="outline" onClick={() => setSuspending(t)} aria-label={`Suspend ${t.name}`}>
                             Suspend
                           </Button>
+                        ) : null}
+                        {(t.status === "active" || t.status === "suspended") && (
+                          <Button size="sm" variant="outline" onClick={() => setClosing(t)} aria-label={`Close ${t.name}`}>
+                            Close
+                          </Button>
                         )}
-                        <a className="text-xs text-accent underline-offset-2 hover:underline" href={platformHref("support", t.id)} aria-label={`Support access for ${t.name}`}>
-                          Support
-                        </a>
+                        {t.status === "terminated" && (
+                          <Button size="sm" variant="outline" onClick={() => setReinstating(t)} aria-label={`Reinstate ${t.name}`}>
+                            Reinstate
+                          </Button>
+                        )}
+                        {t.status === "active" && (
+                          <a className="text-xs text-accent underline-offset-2 hover:underline" href={platformHref("support", t.id)} aria-label={`Support access for ${t.name}`}>
+                            Support
+                          </a>
+                        )}
                       </div>
                     </Td>
                   </tr>
@@ -251,6 +374,22 @@ export function TenantsPanel() {
         onClose={() => setSuspending(null)}
         onDone={() => {
           setSuspending(null)
+          void q.reload()
+        }}
+      />
+      <CloseDialog
+        tenant={closing}
+        onClose={() => setClosing(null)}
+        onDone={() => {
+          setClosing(null)
+          void q.reload()
+        }}
+      />
+      <ReinstateDialog
+        tenant={reinstating}
+        onClose={() => setReinstating(null)}
+        onDone={() => {
+          setReinstating(null)
           void q.reload()
         }}
       />
