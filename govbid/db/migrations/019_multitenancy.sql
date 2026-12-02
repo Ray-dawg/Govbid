@@ -171,7 +171,7 @@ BEGIN
         legacy := has;
     END IF;
     IF legacy THEN
-        SELECT statement INTO legal FROM kb_facts
+        SELECT coalesce(nullif(btrim(data ->> 'value'), ''), statement) INTO legal FROM kb_facts
          WHERE lower(key) = 'legal_name' AND active ORDER BY verified DESC, created_at LIMIT 1;
         INSERT INTO tenants (id, slug, name, created_by)
         VALUES ('00000000-0000-4000-8000-000000000001', 'tenant-one', coalesce(nullif(btrim(legal), ''), 'Tenant one (migrated)'),
@@ -307,6 +307,33 @@ ALTER TABLE tender_preparations ADD COLUMN IF NOT EXISTS tenant_id uuid REFERENC
 ALTER TABLE tender_preparations ALTER COLUMN tenant_id SET DEFAULT app_tenant();
 CREATE INDEX IF NOT EXISTS idx_tender_preparations_tenant ON tender_preparations (tenant_id) WHERE tenant_id IS NOT NULL;
 
+-- Tender data the single operator kept PRIVATE stays private to tenant one. Only what came from the public feed
+-- is shared; a tender entered by hand or forwarded on WhatsApp, and everything a person or a model added to
+-- any tender (their uploads, their requirements, their own classification), belongs to the business.
+DO $mig$
+DECLARE
+    one constant uuid := '00000000-0000-4000-8000-000000000001';
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM tenants WHERE id = one) THEN
+        RETURN;
+    END IF;
+    UPDATE rfps SET tenant_id = one WHERE source <> 'canadabuys';
+    UPDATE tender_documents SET tenant_id = one
+     WHERE origin = 'upload' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+    UPDATE requirements SET tenant_id = one
+     WHERE origin <> 'rules' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+    UPDATE requirement_extractions SET tenant_id = one
+     WHERE rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+    -- (the table is append-only; this is a one-time assignment of ownership, so its guard is lifted for it alone)
+    ALTER TABLE classifications DISABLE TRIGGER USER;
+    UPDATE classifications SET tenant_id = one
+     WHERE method <> 'rules' OR rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+    ALTER TABLE classifications ENABLE TRIGGER USER;
+    UPDATE tender_preparations SET tenant_id = one
+     WHERE rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
+END
+$mig$;
+
 -- ---------------------------------------------------------------------------
 -- 5. keys that were global become per tenant
 -- ---------------------------------------------------------------------------
@@ -441,6 +468,13 @@ CREATE TABLE IF NOT EXISTS tenant_matches (
     created_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, rfp_id)
 );
+
+-- the tenders the one operator already has a bid on are matched, so matching does not open them a second time
+INSERT INTO tenant_matches (tenant_id, rfp_id, matched, reason, content_hash)
+SELECT b.tenant_id, b.rfp_id, true, 'migrated: already a bid', r.content_hash
+  FROM bid_state b JOIN rfps r ON r.id = b.rfp_id
+ WHERE r.tenant_id IS NULL
+ON CONFLICT (tenant_id, rfp_id) DO NOTHING;
 
 -- A tenant lets platform staff look at its data for a limited time. Read-only; every use is audited.
 CREATE TABLE IF NOT EXISTS support_grants (
@@ -1078,6 +1112,7 @@ $$;
 CREATE OR REPLACE FUNCTION tenant_for_whatsapp(p_number text) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
     SELECT w.tenant_id FROM whatsapp_numbers w JOIN tenants t ON t.id = w.tenant_id
+      JOIN tenant_channels c ON c.tenant_id = w.tenant_id AND c.kind = 'whatsapp' AND c.enabled
      WHERE w.number = p_number AND w.verified_at IS NOT NULL AND t.status = 'active'
 $$;
 

@@ -74,7 +74,9 @@ def test_the_application_role_cannot_take_row_level_security_or_a_guard_away(
 
 def test_the_application_role_cannot_hand_out_access_to_anyone_else(db_dsn: str, db):
     with app_connection(db_dsn) as c:
-        c.execute("GRANT ALL ON bid_state TO PUBLIC")  # PostgreSQL only warns: the role has no grant option
+        c.execute(
+            "GRANT ALL ON bid_state TO PUBLIC"
+        )  # PostgreSQL only warns: the role has no grant option
         granted = c.execute(
             "SELECT count(*) FROM information_schema.role_table_grants "
             "WHERE grantee = 'PUBLIC' AND table_name = 'bid_state'"

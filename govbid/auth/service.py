@@ -68,7 +68,7 @@ def token_hash(token: str) -> str:
 _token_hash = token_hash  # kept for the modules that imported the private name
 
 
-def _normalise_email(email: str) -> str:
+def normalise_email(email: str) -> str:
     email = (email or "").strip()
     if "@" not in email or len(email) > 254 or any(c.isspace() for c in email):
         raise ValueError("a valid email address is required")
@@ -82,7 +82,7 @@ async def create_user(
     db = db or get_db()
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
-    email = _normalise_email(email)
+    email = normalise_email(email)
     password_hash = hash_password(password)  # raises WeakPassword
     require_tenant_id()
     # An address is one person in one business: refuse it if ANY tenant already has it, without saying

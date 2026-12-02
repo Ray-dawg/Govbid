@@ -18,13 +18,20 @@ from .conftest import make_app
 PASSWORD = "a long enough password 42"
 
 
-async def new_tenant(slug: str, name: str | None = None, *, db: Database | None = None) -> SimpleNamespace:
+async def new_tenant(
+    slug: str, name: str | None = None, *, db: Database | None = None
+) -> SimpleNamespace:
     """A business with an owner (``owner@<slug>.example.test``) and generous budgets, as a platform admin makes it."""
     from govbid.safety import controls
 
     email = f"owner@{slug}.example.test"
     row = await tenants.create_tenant(
-        slug, name or f"{slug.title()} Ltd.", created_by="test", owner_email=email, owner_password=PASSWORD, db=db
+        slug,
+        name or f"{slug.title()} Ltd.",
+        created_by="test",
+        owner_email=email,
+        owner_password=PASSWORD,
+        db=db,
     )
     with tenant_scope(row["id"]):
         await controls.update_controls(
@@ -32,7 +39,9 @@ async def new_tenant(slug: str, name: str | None = None, *, db: Database | None 
             updated_by="test-setup",
             db=db,
         )
-    return SimpleNamespace(id=row["id"], slug=slug, name=row["name"], email=email, password=PASSWORD)
+    return SimpleNamespace(
+        id=row["id"], slug=slug, name=row["name"], email=email, password=PASSWORD
+    )
 
 
 async def add_user(tenant: SimpleNamespace, email: str, role: str) -> None:

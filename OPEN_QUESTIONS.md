@@ -4,28 +4,136 @@ Decisions that were not covered by the owner record and where a wrong guess woul
 each: what I did (the most conservative option) and what the owner should confirm. Newest first
 within a phase.
 
-> **Filed for deployment.** At the owner's instruction, every open question and owner action below is filed in
-> `DEFERRED_TO_DEPLOYMENT.md` as a checklist, with the conservative default that applies until it is settled.
-> Nothing here blocks development.
+> **Filed for deployment.** Every open question and owner action is filed in the two checklists (`PLATFORM_OPERATOR_CHECKLIST.md`, `TENANT_ONBOARDING_CHECKLIST.md`) with the conservative default that applies until it is settled. Nothing here blocks development.
+
+> **Phase 9M classification.** Every item is marked **[PLATFORM]** (the owner decides once, for everyone),
+> **[TENANT]** (each business decides; it is a tenant setting or tenant-owned data with the conservative default
+> shown) or **[OBSOLETE]** (answered or no longer applies; kept for the record). Items 1-94 were classified in this
+> phase and 95-108 were added by it: **77 PLATFORM, 22 TENANT, 9 OBSOLETE** (108 in
+> all). Where a TENANT item says a setting is "not built", the default shown is what happens today.
+> The checklists that replace `DEFERRED_TO_DEPLOYMENT.md` are `PLATFORM_OPERATOR_CHECKLIST.md` and
+> `TENANT_ONBOARDING_CHECKLIST.md`.
+
+<details>
+<summary>Classification table (items 1-94)</summary>
+
+| # | Class | Where it lives / the safe default |
+|---|---|---|
+| 1 | TENANT | the business's legal name and number are its own verified `kb_facts` (`legal_name`); starts empty and unverified |
+| 2 | PLATFORM | `LLM_MODEL` and the platform's Anthropic key; no default, agents refuse until set (see 104) |
+| 3 | TENANT | `system_controls.unattended_value_cap`, per tenant, default 0 |
+| 4 | TENANT | tenant setting `interest` (departments, categories, keywords) plus the value cap; default empty filter. A UNSPSC/GSIN allow-list is not built as a setting: anything unmatched still goes to a person |
+| 5 | PLATFORM | forward-only, checksummed migrations are a platform operations choice |
+| 6 | PLATFORM | the operator confirms no database from the original repo exists; migration 019 only moves databases made by 000-018 |
+| 7 | PLATFORM | whether the platform offers the WhatsApp channel at all; a business then opts in through its own `whatsapp` channel (off by default) |
+| 8 | PLATFORM | region and provider of the database, model and embeddings are the platform's; each business is told in onboarding |
+| 9 | PLATFORM | delete the unverified sample fixtures if they were never the owner's |
+| 10 | OBSOLETE | closed in Phase 6: pricing comes only from the tenant's rate card (see 56) |
+| 11 | TENANT | per-tenant `daily_token_budget`, `per_bid_token_budget` and USD budgets, all default 0; the platform's own ceiling is a separate setting (103) |
+| 12 | TENANT | per-tenant `dry_run`, default on (a new business starts on); unattended cap 0 and no channels likewise |
+| 13 | PLATFORM | the Meta app secret, verify token and webhook belong to the one platform app; the numbers a business listens on are the tenant's `whatsapp` channel (see 98) |
+| 14 | PLATFORM | the per-gate rejection mapping is the same code for everyone (`orchestrator/gates.py`) |
+| 15 | PLATFORM | `LOGIN_MAX_FAILURES` / `LOGIN_LOCKOUT_MINUTES` apply to every account |
+| 16 | PLATFORM | `TRUSTED_PROXY_HOPS` and a shared rate-limit store |
+| 17 | OBSOLETE | answered by Phase 9M: roles are owner, approver and viewer (see 108) |
+| 18 | OBSOLETE | answered by Phase 9M: HttpOnly cookie with CSRF (see 85) |
+| 19 | PLATFORM | off-box copy of the audit logs and a non-owner application role; the application role now exists (`govbid_app`). Retention is 97 |
+| 20 | OBSOLETE | informational (behaviour changes already shipped); nothing left to decide |
+| 21 | PLATFORM | a supervised real-model pass is the operator's, once, before any tenant goes live |
+| 22 | TENANT | per-bid `autodrive`, default off; whether DIRECT bids are opted in automatically stays a tenant decision, default no |
+| 23 | PLATFORM | confirmed by the owner; the behaviour is one code path for all tenants |
+| 24 | PLATFORM | confirmed by the owner; `JOB_MAX_ATTEMPTS` and backoff are platform settings |
+| 25 | PLATFORM | decided: the worker is its own process; one worker serves every tenant (see the operator checklist) |
+| 26 | OBSOLETE | closed in Phase 9: the screens poll the job |
+| 27 | TENANT | tenant `interest` decides which shared tenders become its bids; which standing offers or supply arrangements it holds are its own facts. A setting to hide RFIs and ACANs is not built; they stay visible and never eligible for the autonomous path |
+| 28 | PLATFORM | closing times in the shared feed are a fixed UTC-05:00 |
+| 29 | PLATFORM | `INGEST_USER_AGENT` and the polite-access limits; ingestion is a shared job |
+| 30 | PLATFORM | the platform kill switch governs ingestion; a manual run still works |
+| 31 | PLATFORM | what an amendment does to a bid is one rule; it acts on each tenant's own bids under that tenant's scope |
+| 32 | PLATFORM | shared tenders are not merged; the same solicitation held by two businesses is handled by the overlap rule (95) |
+| 33 | PLATFORM | shared-feed history |
+| 34 | PLATFORM | language detection is part of shared classification |
+| 35 | PLATFORM | `AWARDS_SCRAPE_ENABLED` feeds the shared awards table; off |
+| 36 | PLATFORM | robots.txt policy and `DOCUMENT_FETCH_IGNORE_ROBOTS` are legal decisions for the one fetcher |
+| 37 | PLATFORM | DIRECT is a property of the shared tender text, the same for every business |
+| 38 | TENANT | tenant `interest` filter cuts the queue; default empty (every tender in scope), the business should set one in onboarding |
+| 39 | PLATFORM | OCR engine and limits |
+| 40 | PLATFORM | object storage provider and residency; local layout is `shared/` and `tenants/<id>/` (see 102) |
+| 41 | PLATFORM | unsupported file types |
+| 42 | PLATFORM | the classification labels are shared test material |
+| 43 | PLATFORM | the classification model stage is off and shared |
+| 44 | PLATFORM | how a person's classification stands and expires is one rule |
+| 45 | TENANT | tenant setting `min_hours_to_close` (may only raise the platform floor `BID_MIN_HOURS_TO_CLOSE`, default 72). The security-requirement exclusion stays a platform rule for now: not tenant-settable, which is the conservative reading |
+| 46 | TENANT | each business's own verified facts decide what it can claim; empty on creation |
+| 47 | OBSOLETE | a one-off measurement of the feed on 2026-11-30 |
+| 48 | PLATFORM | requirement extraction is a pure function of the tender, shared |
+| 49 | TENANT | `bid_state` scope decision per tenant (the `scope_decision` row); default undecided |
+| 50 | PLATFORM | value extraction is shared; it matters to a business only once it sets a cap |
+| 51 | PLATFORM | no override of a hard stop exists for anyone; adding one is a platform decision |
+| 52 | OBSOLETE | informational; the recommendation is kept per bid and the approval is still a person's |
+| 53 | TENANT | the knowledge base and rate card start empty for every new business |
+| 54 | PLATFORM | the citation rule and the prose check are the same for everyone |
+| 55 | PLATFORM | the blocking rules for drafts are one code path |
+| 56 | TENANT | the rate card is the tenant's; deleting the old benchmark library is a platform clean-up |
+| 57 | TENANT | drafts are English-only today for every business; a bilingual setting is not built, and French-only tenders still go to a person |
+| 58 | PLATFORM | the writer and pricing agents have only run against a scripted model; the operator runs the real pass |
+| 59 | TENANT | verification is owner-only while entering a fact needs only an approver, so two people can be used; a rule forcing a second person is not built, default off |
+| 60 | TENANT | expiry of a business's own facts: still checked, not announced. No warning is built yet |
+| 61 | PLATFORM | which adapters exist; email only. Whether a business enables it is its own `bid_email` channel (off by default) |
+| 62 | PLATFORM | the meaning of 'sent' and the never-retry rule |
+| 63 | PLATFORM | rehearsal behaviour is one rule; whether a business is in dry-run is Q12 |
+| 64 | PLATFORM | what the package is; the old assembly code is a platform clean-up |
+| 65 | TENANT | the legal name on the package must equal the verified `legal_name` and the sending mailbox's tenant (hard failure on mismatch) |
+| 66 | PLATFORM | `SUBMISSION_MAX_MESSAGE_MB` and `SUBMISSION_MAX_FILE_MB`; the 10 MB figure is still an assumption |
+| 67 | TENANT | per-tenant `autonomous_channels` and `unattended_value_cap`; default none and 0. The `.gc.ca`/`.canada.ca` address rule is a platform rule. Overlap bids are excluded (95) |
+| 68 | PLATFORM | `SUBMISSION_MIN_MINUTES_BEFORE_CLOSE` |
+| 69 | TENANT | each business's own `bid_email` channel: its host, From address, sending domain, optional copy-to; password encrypted and never returned |
+| 70 | PLATFORM | no malware scan on uploads |
+| 71 | PLATFORM | no real send has ever been made; the first one is a platform test before any tenant goes live, then a tenant one (see the onboarding checklist) |
+| 72 | TENANT | tenant settings `notify_min_severity` (never below the platform floor) and `notify_max_per_day`, plus the tenant's `notify` channel; default: in-app inbox only |
+| 73 | PLATFORM | one WhatsApp business account; templates are registered once by the operator |
+| 74 | PLATFORM | the lost-versus-repeated rule |
+| 75 | PLATFORM | `DEADLINE_REMINDER_HOURS` |
+| 76 | TENANT | alert times are UTC for everyone; a per-business time zone is not built |
+| 77 | PLATFORM | after submission only a person records verdicts; the system records two facts |
+| 78 | TENANT | a business's own buyer-reply mailbox is not read; `ACK_EXPECTED_HOURS` is a platform number |
+| 79 | PLATFORM | advisory agent on the platform key, on demand, read-only |
+| 80 | OBSOLETE | a one-off first sweep after an upgrade |
+| 81 | PLATFORM | a worker must be running |
+| 82 | PLATFORM | nothing has reached a real inbox or phone; the operator's test, then each tenant's |
+| 83 | PLATFORM | what the database enforces (and `recorded_by` is session text) |
+| 84 | PLATFORM | a crashed advisory job |
+| 85 | OBSOLETE | resolved in Phase 9M: HttpOnly SameSite=Strict cookie plus a CSRF double-submit token |
+| 86 | PLATFORM | what was removed from the prototype is a product decision |
+| 87 | PLATFORM | `API_BASE_URL` and HTTPS in front of both |
+| 88 | PLATFORM | nonce-based CSP |
+| 89 | PLATFORM | the dev stack is synthetic and must never be deployed |
+| 90 | PLATFORM | mobile layout is a product decision (the one-role half is obsolete, see 108) |
+| 91 | PLATFORM | no screen-reader audit or committed end-to-end suite |
+| 92 | PLATFORM | saving a draft section does not check its version |
+| 93 | PLATFORM | 'mark all as read' is global for the tenant, which is the screen's behaviour |
+| 94 | PLATFORM | resolving a queue item can restart opted-in work |
+
+</details>
 
 ## Phase 0
 
-1. **Bidding entity details.** The owner record gives the legal name only ("Ray's G-contracting
+1. **[TENANT]** **Bidding entity details.** The owner record gives the legal name only ("Ray's G-contracting
    Service Corp"); the business number was blank.
    *Done:* the `company_profile` row carries only that name, `verified=false`, every other field NULL.
    No registration, certification, clearance or personnel is asserted anywhere.
    *Owner:* supply the business number and any registrations *with evidence* when the Phase 6
    knowledge base exists. Until then drafts cannot assert any company fact.
 
-2. **LLM model id.** Blank in the owner record.
+2. **[PLATFORM]** **LLM model id.** Blank in the owner record.
    *Done:* `LLM_MODEL` is configuration with no default; agents raise `ConfigError` and the API
    returns 503/409 rather than guessing. Nothing in the code names a model (a test enforces it).
    *Owner:* choose the model and set `LLM_MODEL` + `ANTHROPIC_API_KEY` before any agent can run.
 
-3. **Bid value cap for unattended actions** is blank, so the default **0** applies: nothing may act
+3. **[TENANT]** **Bid value cap for unattended actions** is blank, so the default **0** applies: nothing may act
    unattended. (Phase 1 stores it in `system_controls.unattended_value_cap`, default 0, with the enforcement function `unattended_allowed()` ready for the Phase 7 adapters.)
 
-4. **Tender scope identifiers.** The owner record says goods, services, and goods related to
+4. **[TENANT]** **Tender scope identifiers.** The owner record says goods, services, and goods related to
    services, but gives no UNSPSC/GSIN list and no value ceiling.
    *Plan:* in Phases 4-5 the scope hard stop will **fail closed**: a tender whose category cannot
    be matched to an explicit allow-list goes to the human queue. The allow-list and value ceiling
@@ -33,43 +141,43 @@ within a phase.
    *Owner:* provide the UNSPSC/GSIN families and a ceiling, or approve starting with "everything
    goes to the human queue".
 
-5. **Forward-only migrations.** There is no `down`. The previous runner's rollback only deleted the
+5. **[PLATFORM]** **Forward-only migrations.** There is no `down`. The previous runner's rollback only deleted the
    tracking row and never reverted schema, so it was not a real rollback either.
    *Done:* applied migrations are checksummed; editing one is refused. Recovery path = restore a
    backup + ship a new forward migration.
    *Owner:* confirm this is acceptable, and confirm backups exist for whichever database you use.
 
-6. **Was any database ever provisioned from the original repo?** I assumed no (single commit, no
+6. **[PLATFORM]** **Was any database ever provisioned from the original repo?** I assumed no (single commit, no
    deployment evidence). Migrations 005 and 009 were edited (005 idempotent, 009 had invalid SQL).
    If an old database exists, do **not** point the new runner at it: it has no record of 000-010 and
    would try to apply them on top of the old schema. Tell me and I will write an adoption
    migration instead.
 
-7. **WhatsApp channel.** The owner record says single operator with the web UI as the product
+7. **[PLATFORM]** **WhatsApp channel.** The owner record says single operator with the web UI as the product
    surface; the original code also exposes a WhatsApp webhook that is currently exempt from auth
    and unsigned (open item #4, Phase 1).
    *Done in Phase 1:* the webhook now requires Meta's HMAC signature and a sender allow-list and
    refuses everything when the app secret is not configured (see question 13).
    *Owner:* do you want the channel at all? Removing it shrinks the attack surface.
 
-8. **Data residency for tender text and company data.** The embedding provider (OpenAI/Voyage) and
+8. **[PLATFORM]** **Data residency for tender text and company data.** The embedding provider (OpenAI/Voyage) and
    the LLM provider receive tender and company text outside Canada unless arranged otherwise, and
    the PRD claimed Canadian residency.
    *Done:* nothing sends data anywhere in this phase (all external calls are faked in tests).
    *Owner:* decide before any live run; choose the Postgres host region accordingly.
 
-9. **"Myra AI Inc." sample content.** The original seed data described a different company with
+9. **[PLATFORM]** **"Myra AI Inc." sample content.** The original seed data described a different company with
    specific people, clearances and results. It is no longer seeded; it is kept under
    `govbid/tests/fixtures/unverified_dev_seeds/` as unverified sample test material only.
    *Owner:* if that was a prior/alternate entity of yours, say so; otherwise it can be deleted.
 
-10. **Interim pricing.** `COST_MULTIPLIER` (a made-up 35% margin) and benchmark-percentile pricing
+10. **[OBSOLETE]** **Interim pricing.** `COST_MULTIPLIER` (a made-up 35% margin) and benchmark-percentile pricing
     still exist and still price at $0 when no benchmark exists. They violate the "rate card only"
     rule and are scheduled for removal in Phase 6; until then no price they produce may be used.
 
 ## Phase 1
 
-11. **Budgets default to 0, so nothing can spend until you set them.** The owner record gave no
+11. **[TENANT]** **Budgets default to 0, so nothing can spend until you set them.** The owner record gave no
     token or spend limits. The conservative reading of "budgets per bid and per day" is that a
     missing budget means no budget to spend.
     *Done:* `daily_token_budget` and `per_bid_token_budget` default to 0 and are always enforced;
@@ -79,69 +187,69 @@ within a phase.
     *Owner:* choose the numbers (suggest starting low and raising after you see real usage) via
     `PUT /api/controls`. I did not invent defaults.
 
-12. **Dry-run is ON by default.** Nothing outbound (WhatsApp replies now, email in Phase 7) leaves
+12. **[TENANT]** **Dry-run is ON by default.** Nothing outbound (WhatsApp replies now, email in Phase 7) leaves
     the system while it is on; the intended message is written to the audit log as `would_send`.
     *Owner:* turn it off in `/api/controls` only when you want real messages, and only after the
     WhatsApp credentials are real. Unattended value cap (default 0) and autonomous channels
     (default none) are in the same table and enforce the owner decisions "cap blank = 0" and
     "autonomous channels: none".
 
-13. **WhatsApp channel needs three settings or it stays off:** `WHATSAPP_APP_SECRET`,
+13. **[PLATFORM]** **WhatsApp channel needs three settings or it stays off:** `WHATSAPP_APP_SECRET`,
     `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ALLOWED_SENDERS`. Question 7 still stands (do you want the
     channel at all?); Phase 1 only made it safe to leave on. The sender's phone number is no
     longer sent to the model provider.
 
-14. **Where a rejection sends the bid ("return the bid to the prior stage").** My reading, per
+14. **[PLATFORM]** **Where a rejection sends the bid ("return the bid to the prior stage").** My reading, per
     gate: `qualification` rejected -> stays at `discovered` (there is nothing earlier) with the
     feedback attached; `compliance` rejected -> back to `decomposition` (drafting is re-run);
     `review` rejected -> back to `drafting`; `submission` (Phase 7) -> back to `review`. Feedback
     is stored in `bid_feedback` and handed to the agents that re-run.
     *Owner:* confirm or correct the mapping (it lives in one table, `orchestrator/gates.py`).
 
-15. **Account lockout can be used against you.** 5 wrong passwords lock the account for 15
+15. **[PLATFORM]** **Account lockout can be used against you.** 5 wrong passwords lock the account for 15
     minutes (`LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_MINUTES`); the login endpoint is also limited to
     5/min per address. Anyone who knows the operator's email could lock you out repeatedly. I kept
     lockout because the alternative (unlimited guessing per account) is worse for a single
     high-privilege account. *Owner:* if you would rather rely on the rate limit alone, set
     `LOGIN_MAX_FAILURES` very high.
 
-16. **Rate limits are per process and per client address.** Behind a reverse proxy you must set
+16. **[PLATFORM]** **Rate limits are per process and per client address.** Behind a reverse proxy you must set
     `TRUSTED_PROXY_HOPS` to the number of proxies, otherwise every user shares the proxy's
     address; with several worker processes each enforces its own window. A shared store is a
     Phase 10 item.
 
-17. **One role.** `users.role` only allows `admin` (owner decision: single operator). Adding a
+17. **[OBSOLETE]** **One role.** `users.role` only allows `admin` (owner decision: single operator). Adding a
     read-only or second role later needs a migration and a decision about what each may approve.
 
-18. **Session transport.** Sessions are bearer tokens (12h, no refresh). The frontend (Phase 9)
+18. **[OBSOLETE]** **Session transport.** Sessions are bearer tokens (12h, no refresh). The frontend (Phase 9)
     must decide between keeping the token in memory (lost on reload) or an HttpOnly cookie
     (needs CSRF protection and a CORS-with-credentials change). Not decided now.
 
-19. **The audit log is tamper-evident, not tamper-proof.** The database refuses edits and
+19. **[PLATFORM]** **The audit log is tamper-evident, not tamper-proof.** The database refuses edits and
     deletes and the hash chain exposes any change made by someone with table-owner rights, but an
     owner could still disable the triggers. For production use a non-owner application role and
     copy the log off the database host (Phase 10). *Owner:* decide where the off-box copy goes and
     how long records must be retained.
 
-20. **Behaviour changes you may notice.** A tool failure (database down, unreadable document,
+20. **[OBSOLETE]** **Behaviour changes you may notice.** A tool failure (database down, unreadable document,
     provider error) now ends the agent's run with an error instead of being reported to the model
     to "work around". The pricing agent has no tool that writes a price (so no $0 line items; real
     pricing is Phase 6). `IngestionAgent` is no longer started by any path (uploads and WhatsApp
     PDFs create bids deterministically); its replacement is Phase 4.
 
-21. **Everything LLM-facing is untested against a real model.** See PROGRESS.md "Deferred".
+21. **[PLATFORM]** **Everything LLM-facing is untested against a real model.** See PROGRESS.md "Deferred".
     Before trusting any agent output, run a supervised pass with a real `LLM_MODEL` on a
     non-sensitive tender and read the audit log (`GET /api/audit`) to see exactly what it did.
 
 ## Phase 2 (orchestrator)
 
-22. **Unattended driving is opt-in per bid, default off.** Nothing is driven until you call
+22. **[TENANT]** **Unattended driving is opt-in per bid, default off.** Nothing is driven until you call
     `PUT /api/bids/{id}/autodrive {"enabled": true}`. The alternative (drive every ingested bid)
     spends money on bids nobody chose, and classification (Phase 4) does not exist yet to decide
     which bids are eligible. *Conservative choice made.* *Owner:* once Phase 4 exists, say whether
     DIRECT bids should be opted in automatically.
 
-23. **What a rejection does.** A rejection that sends the bid to an earlier stage (compliance ->
+23. **[PLATFORM]** **What a rejection does.** A rejection that sends the bid to an earlier stage (compliance ->
     decomposition, review -> drafting) re-runs those agents by itself, with your feedback, if the
     bid is opted in. A rejection that leaves the bid where it is (qualification) switches
     unattended driving **off** and waits for you, because re-running the same agent on the same
@@ -149,20 +257,20 @@ within a phase.
     another pass with `POST /api/bids/{id}/advance`. *Owner:* confirm, or say which gates should
     loop automatically.
 
-24. **Retry limits.** A failing step is tried `JOB_MAX_ATTEMPTS` (3) times with backoff 30 s, 60 s,
+24. **[PLATFORM]** **Retry limits.** A failing step is tried `JOB_MAX_ATTEMPTS` (3) times with backoff 30 s, 60 s,
     ... capped at 15 min, then the bid is escalated and not touched again until a human resolves
     it. A killed worker counts as an attempt. The kill switch and spent budgets do not count: they
     pause the work, re-checked every `JOB_HALT_RECHECK_SECONDS` (60). There is no cap on
     reject-and-re-run loops by a human (each needs you; the per-bid token budget bounds the
     cost). *Owner:* adjust the numbers or ask for a cap.
 
-25. **Where the worker runs.** Recommended for production: a separate worker process
+25. **[PLATFORM]** **Where the worker runs.** Recommended for production: a separate worker process
     (`python -m govbid.orchestrator.worker`; `docker compose` has a `worker` service); several
     are safe. `WORKER_ENABLED=true` runs one inside the API process, fine for a single operator,
     but an API restart then interrupts a running stage (it is recovered, not lost). *Owner:*
     decide, and say whether the budgets you set should cover unattended runs.
 
-26. **`/advance` changed meaning.** It used to run the LLM inside the HTTP request; it now queues
+26. **[OBSOLETE]** **`/advance` changed meaning.** It used to run the LLM inside the HTTP request; it now queues
     one run and returns 202 with a job id. The frontend (Phase 9) must poll the job or the bid.
 
 ## Owner decisions received (after Phase 2)
@@ -179,7 +287,7 @@ within a phase.
 
 ## Phase 3 (ingestion)
 
-27. **Which notices become bids.** Every notice in the open-tender feed is stored (so amendments and
+27. **[TENANT]** **Which notices become bids.** Every notice in the open-tender feed is stored (so amendments and
     cancellations are tracked). A notice becomes a *bid* (`discovered`, not driven) unless it is
     **construction only** (owner scope: goods, services, goods related to services). Construction
     mixed with other categories, or no category at all, is `unknown`: it becomes a bid and a human
@@ -191,12 +299,12 @@ within a phase.
     hide); Phases 4-5 add the hard stops. *Owner:* list the supply arrangements / standing offers the
     company holds, and say whether RFIs and ACANs should be hidden outright.
 
-28. **Closing times.** The feed publishes closing times in a fixed UTC-05:00 offset all year (its data
+28. **[PLATFORM]** **Closing times.** The feed publishes closing times in a fixed UTC-05:00 offset all year (its data
     dictionary says so explicitly: a "13:00" value in summer is 2 pm in Ottawa). That is how they are
     stored. A tender that has no closing time is refused. The deadline rules that use these times
     (Phases 5 and 8) should keep a safety margin; they are not built yet.
 
-29. **Polite access to public data.** Only the official files at `canadabuys.canada.ca/opendata/pub/`
+29. **[PLATFORM]** **Polite access to public data.** Only the official files at `canadabuys.canada.ca/opendata/pub/`
     are read (Open Government Licence - Canada): the host is fixed in code and cannot be changed by
     configuration. One request per `INGEST_MIN_REQUEST_INTERVAL_SECONDS` (5), conditional requests so
     an unchanged file costs a header, the open file about hourly at most (the feed itself refreshes
@@ -204,12 +312,12 @@ within a phase.
     *Owner:* put a contact address or URL in `INGEST_USER_AGENT`, and tell me if you want a different
     interval. W25 (legal review of automated access and terms) is still yours.
 
-30. **Kill switch and ingestion.** The scheduled ingestion stops while the kill switch is on, like the
+30. **[PLATFORM]** **Kill switch and ingestion.** The scheduled ingestion stops while the kill switch is on, like the
     other jobs that reach outside the system. A manual run (`POST /api/ingestion/runs`, the CLI) still
     works: it is the operator's act, spends nothing, and cancellations matter most while things are
     paused. *Owner:* say if the kill switch should block manual runs too.
 
-31. **What a change does to a bid already under way.** If the tender behind a bid that is past
+31. **[PLATFORM]** **What a change does to a bid already under way.** If the tender behind a bid that is past
     `discovered`, opted in for driving, or waiting on an approval or a job is **amended** (anything
     material: description, documents, closing time, category, notice type, status), **cancelled**,
     **closed**, **reopened** or **disappears** without explanation, unattended driving is switched
@@ -220,30 +328,30 @@ within a phase.
     earlier drafts; re-running requirements and drafts against the amended documents belongs to
     Phases 5-6.
 
-32. **Duplicates across sources.** One row per CanadaBuys reference number. The same solicitation
+32. **[PLATFORM]** **Duplicates across sources.** One row per CanadaBuys reference number. The same solicitation
     published under different reference numbers (a MERX copy, a "Step 1 / Step 2" pair) is **not**
     merged, and a tender you upload by hand or through WhatsApp is **not** matched to its feed notice.
     Merging is guesswork that could hide a tender; I left it. *Owner:* say if you want matching by
     solicitation number.
 
-33. **Tenders start being tracked when first seen open.** There is no backfill of tenders that opened
+33. **[PLATFORM]** **Tenders start being tracked when first seen open.** There is no backfill of tenders that opened
     and closed before the first run, and expired/cancelled notices for tenders never seen open are
     ignored. The per-fiscal-year status files are only read for tenders that disappeared from the
     open snapshot (at most every 6 hours), the current and the previous fiscal year.
 
-34. **Language.** The feed has no reliable language field (a notice with an empty English description
+34. **[PLATFORM]** **Language.** The feed has no reliable language field (a notice with an empty English description
     is not necessarily French-only). French-only detection, and sending those to the human queue,
     needs the documents and is done in Phase 4. Until then `description` is the English text, or the
     French text when there is no English.
 
-35. **Legacy awards scrapers are off by default** (`AWARDS_SCRAPE_ENABLED=false`). They read CanadaBuys
+35. **[PLATFORM]** **Legacy awards scrapers are off by default** (`AWARDS_SCRAPE_ENABLED=false`). They read CanadaBuys
     web pages with guessed selectors for price benchmarks the bidding flow no longer uses (pricing
     comes from your rate card, Phase 6). Previously they started with the scheduler. *Owner:* say if
     you want them removed altogether.
 
 ## Phase 4 (documents and classification)
 
-36. **robots.txt: both hosts that carry tender documents tell generic clients to stay out. READ THIS
+36. **[PLATFORM]** **robots.txt: both hosts that carry tender documents tell generic clients to stay out. READ THIS
     ONE.** I read both files on 2026-11-30 and recorded them in `govbid/tests/fixtures/robots/`.
     `sscp2pspc.ssc-spc.gc.ca` says `User-agent: *` / `Disallow: /`. `canadabuys.canada.ca` says the
     same for generic clients (`User-agent: *` / `Disallow: /`) and also disallows its tender-notice
@@ -272,7 +380,7 @@ within a phase.
       document downloads on, and (c) whether to ask CanadaBuys for a sanctioned way (an API, an
       allow-listed User-Agent). Put a real contact address in `INGEST_USER_AGENT` either way.
 
-37. **What "DIRECT" means, and what stops it.** DIRECT = the notice or its documents tell bidders to
+37. **[PLATFORM]** **What "DIRECT" means, and what stops it.** DIRECT = the notice or its documents tell bidders to
     **email the bid to one stated address**. A tender is *eligible for the autonomous path* only if,
     as well: every listed document (and every archive member) was downloaded and read, the language is
     not French-only, the notice type is an ordinary **Request for Proposal** (information requests,
@@ -296,7 +404,7 @@ within a phase.
     unattended, and is "one address" the right DIRECT condition for a notice that says "email A and B"
     (the system sends those to a person; it was 2 of the 40 blind-holdout tenders).
 
-38. **Queue volume.** Every in-scope tender that is not eligible gets exactly one open item in the human
+38. **[TENANT]** **Queue volume.** Every in-scope tender that is not eligible gets exactly one open item in the human
     queue, with the reason. Of the 925 notices in the feed on 2026-11-28 the rules put about 340 as
     ARIBA, ~80 as OTHER, ~14 as CONNECT_BRU and ~38 as DIRECT; ~450 are UNKNOWN (most state nothing
     about submission in the notice, the documents would say). Preparation is off until you turn on
@@ -306,37 +414,37 @@ within a phase.
     reads it; until the frontend exists (Phase 9) the queue is `GET /api/escalations`. *Owner:* tell me
     which departments, categories or keywords you actually want to see.
 
-39. **OCR.** Scanned pages are read with RapidOCR (models ship in the wheel, no system packages). I
+39. **[PLATFORM]** **OCR.** Scanned pages are read with RapidOCR (models ship in the wheel, no system packages). I
     measured it: English is read well; **French accents are dropped** (`être` becomes `etre`). So OCR
     text is marked as OCR, matching ignores accents, and a DIRECT label **never rests on OCR text**
     (a misread address would send a bid to the wrong place). A scanned PDF with no OCR engine, or past
     `DOCUMENT_OCR_MAX_PAGES`, is recorded as unreadable and the tender goes to a person. The dependency
     is large (it brings OpenCV); say if you would rather run OCR as a separate service.
 
-40. **Where documents are kept.** Originals are stored on local disk under `DOCUMENT_STORE_DIR`
+40. **[PLATFORM]** **Where documents are kept.** Originals are stored on local disk under `DOCUMENT_STORE_DIR`
     (content-addressed by SHA-256, checked on every read). W7 asks for object storage; swapping
     `govbid/documents/storage.py` for an S3-compatible store is a small, isolated change I left for the
     deployment phase. *Owner:* which provider, and whether tender documents may leave Canada (Q8).
 
-41. **File types not read.** Old binary Word, Excel and PowerPoint files (`.doc`, `.xls`, `.ppt`), RTF
+41. **[PLATFORM]** **File types not read.** Old binary Word, Excel and PowerPoint files (`.doc`, `.xls`, `.ppt`), RTF
     and PowerPoint are recorded as *unsupported* with the reason, kept, and the tender goes to a person.
     Converting them needs LibreOffice. Also not read: encrypted PDFs and zips, and anything over
     `DOCUMENT_MAX_BYTES`. A text-layer PDF that is a two-column bilingual *form* can come out with its
     columns interleaved (a real Transport Canada RFP did); the rules then find no address and say
     UNKNOWN, which is the safe direction.
 
-42. **The labels behind the precision/recall report are one reader's.** I labelled 45 development
+42. **[PLATFORM]** **The labels behind the precision/recall report are one reader's.** I labelled 45 development
     tenders and 40 blind-holdout tenders by reading each notice (`classification_labels.json`,
     `holdout_labels.json`). They have not been checked by you. *Owner:* spot-check a dozen, and if you
     have tenders you know the true submission method of, send them: they are the best test I could get.
 
-43. **The model stage is off and has never run.** `CLASSIFY_LLM_ENABLED=false`, no model or key is
+43. **[PLATFORM]** **The model stage is off and has never run.** `CLASSIFY_LLM_ENABLED=false`, no model or key is
     configured, and budgets are 0, so nothing has been sent to a model. It is tested with a scripted
     model only. When on, it sees only the submission sentences of a tender, has no tools, answers through
     a typed result, can say ARIBA / CONNECT_BRU / OTHER / UNKNOWN but never DIRECT, and a quotation that
     is not found word for word in the tender voids the answer.
 
-44. **People and the system.** A person's classification (with a reason) stands only while the tender
+44. **[PLATFORM]** **People and the system.** A person's classification (with a reason) stands only while the tender
     and its documents are unchanged; after an amendment or a new document the rules run again and a
     person must confirm again. It can never make a tender eligible past a blocker. A person who uploads
     a document in place of a blocked one resolves it. The system closes only the queue items **it**
@@ -345,7 +453,7 @@ within a phase.
 
 ## Phase 5 (requirements and bid / no-bid)
 
-45. **The hard stops, as built.** These are code (`govbid/bidding/hardstops.py`), run before any model is
+45. **[TENANT]** **The hard stops, as built.** These are code (`govbid/bidding/hardstops.py`), run before any model is
     asked, and nothing a model says can undo them. NO_BID (a reason that more information will not change):
     construction-only notices; a tender that is not open or whose closing time has passed; **any stated
     security requirement (your decision: clearance-gated tenders are excluded, whatever the company holds)**;
@@ -359,7 +467,7 @@ within a phase.
     *Owner:* confirm the 72 hours and the exclusion list; tell me which certifications beyond ISO and
     Controlled Goods should count.
 
-46. **No company fact is verified yet, so every tender that needs one is NEEDS_INPUT.** A company claim
+46. **[TENANT]** **No company fact is verified yet, so every tender that needs one is NEEDS_INPUT.** A company claim
     counts only if it is verified and unexpired (your rule). Today there is one `company_profile` row, it
     is unverified, and it holds only the legal name. The full per-fact knowledge base (verified / source /
     expiry per certification, person and past project) is Phase 6; until then `company_profile.verified`
@@ -369,14 +477,14 @@ within a phase.
     *Owner:* state whether the company is an Indigenous business under PSIB and which certifications
     it holds, so they can be verified and recorded.
 
-47. **What this does to the real feed.** I ran the hard stops over the 725 tenders open on 2026-11-30:
+47. **[OBSOLETE]** **What this does to the real feed.** I ran the hard stops over the 725 tenders open on 2026-11-30:
     131 NO_BID (98 close within 72 hours, 38 state a security requirement), 594 NEEDS_INPUT, **0 PROCEED**.
     Every one is at least NEEDS_INPUT because their documents are *not read* (downloads are blocked by
     robots.txt, OPEN_QUESTIONS 36), so no tender reaches a model until you decide how documents are
     obtained. Also 38 set-aside questions and 9 notices whose own text both says and denies a security
     requirement (a person reads those).
 
-48. **Requirements: what is extracted and how.** By rules, free, for every prepared tender: numbered
+48. **[PLATFORM]** **Requirements: what is extracted and how.** By rules, free, for every prepared tender: numbered
     mandatory (M) and rated (R) criteria with their points, plus clearances, certifications, forms,
     insurance and bid validity, each stored with the document, page and verbatim words. The model stage
     (`REQUIREMENTS_LLM_ENABLED`, off, never run against a real model) finds the unnumbered ones: no tools,
@@ -386,27 +494,27 @@ within a phase.
     so a bid can have rows from both until Phase 6 makes drafting consume one set. Wiring the model stage
     into the stage machine is left for Phase 6, where drafting needs it.
 
-49. **A person settles scope.** `POST /api/bids/{id}/scope` records in or out of scope with a reason.
+49. **[TENANT]** **A person settles scope.** `POST /api/bids/{id}/scope` records in or out of scope with a reason.
     It lasts until the notice is amended (the feed then re-derives scope and a person decides again).
     Construction mixed with other categories, or a notice with no category, stays a question until then.
 
-50. **The value is a weak signal.** The feed has no estimated value; the system reads the highest dollar
+50. **[PLATFORM]** **The value is a weak signal.** The feed has no estimated value; the system reads the highest dollar
     amount in a sentence about value, estimate, budget or ceiling. That can be wrong in both directions
     (a unit price is ignored below $1,000; a ceiling can be a different contract's). It matters only once
     you set an unattended cap.
 
-51. **No override of a hard stop.** If a person disagrees with a NO_BID, today they bid outside the
+51. **[PLATFORM]** **No override of a hard stop.** If a person disagrees with a NO_BID, today they bid outside the
     system or change the facts it rests on (scope, the company's verified record, a controls value). I did
     not build "override with a reason" because a stop that can be clicked away is not a stop. *Owner:* say if
     you want one, and for which stops.
 
-52. **The qualification model's recommendation** (go / no-go and score) is now kept on the bid
+52. **[OBSOLETE]** **The qualification model's recommendation** (go / no-go and score) is now kept on the bid
     (`go_no_go`, `qualification_score`) when it runs; the approval is still the person's, and a hard-stop
     NO_BID sets `go_no_go` to false without any model.
 
 ## Phase 6 (knowledge base, drafting, pricing)
 
-53. **The knowledge base is empty, on purpose, and only you can fill it.** Every company claim a draft may
+53. **[TENANT]** **The knowledge base is empty, on purpose, and only you can fill it.** Every company claim a draft may
     make lives in `kb_facts` (certification, registration, status, personnel, past performance,
     capability, insurance, corporate) and every price in `rate_card`. A record is created unverified; **a
     person verifies it, naming a source** (a certificate number, a registry extract), and the record is
@@ -421,7 +529,7 @@ within a phase.
     list is complete (that is what lets "not held" count, OPEN_QUESTIONS 46); key personnel; past projects
     you can evidence; and every rate you will price from.
 
-54. **How a draft may state a company fact.** Only by citing it, `[[fact:<id>]]`, and the system writes the
+54. **[PLATFORM]** **How a draft may state a company fact.** Only by citing it, `[[fact:<id>]]`, and the system writes the
     fact's own statement in its place (a writer cannot reword a claim). Citing a fact that is not verified,
     sourced and unexpired refuses the whole save. What a writer writes *around* citations is prose, and a
     prose sentence that claims something about the company without a citation (a number the tender does
@@ -432,7 +540,7 @@ within a phase.
     a person reads the rest. It also flags legitimate prose that restates figures the tender does not
     contain; the writer's prompt says so.
 
-55. **A draft with a gap stops before review.** A section with open issues stays a draft (the database
+55. **[PLATFORM]** **A draft with a gap stops before review.** A section with open issues stays a draft (the database
     refuses `review` or `final` on a blocking section). Before a person is asked to approve a draft, and again
     before the final review gate, the system checks: at least one section; nothing blocking; every cited fact
     still verified, unexpired and **unchanged since it was cited**; the tender's page limit (about 400 words a
@@ -441,7 +549,7 @@ within a phase.
     the draft is complete. A person completes a draft by verifying facts or editing a section
     (`PUT /api/bids/{id}/sections/{n}`, under the same rules as an agent).
 
-56. **Prices.** Built only from verified, unexpired rate-card entries. The pricing agent (or a person) picks
+56. **[TENANT]** **Prices.** Built only from verified, unexpired rate-card entries. The pricing agent (or a person) picks
     the entry and the quantity; **the rate is copied from the card and the extended amount is computed to the
     cent, never typed** (the tool and the API have no rate field). No usable entry means no price, a stored
     `needs_input` result, and a `pricing_input` queue item. There is no benchmark, markup, margin,
@@ -451,24 +559,24 @@ within a phase.
     you want that library deleted. The price is part of what the review approval covers, so changing it makes
     an earlier approval stale.
 
-57. **Language.** Drafts are written in English. A French-only tender is already sent to a person
+57. **[TENANT]** **Language.** Drafts are written in English. A French-only tender is already sent to a person
     (OPEN_QUESTIONS 34, 37); for a bilingual tender I assume an English response is acceptable because the
     notices say documents may be submitted in either official language.
 
-58. **Not run against a real model.** The writer and pricing agents have only run against a scripted model.
+58. **[PLATFORM]** **Not run against a real model.** The writer and pricing agents have only run against a scripted model.
     Whether a real model follows the citation and NEEDS INPUT discipline, and how often the prose check blocks
     harmless sentences, is unknown until you run one under a budget.
 
-59. **One person verifies what they created.** There is a single admin, so nothing stops the person who
+59. **[TENANT]** **One person verifies what they created.** There is a single admin, so nothing stops the person who
     entered a fact from verifying it. Say if you want a second person for certifications, or for anything
     above a value.
 
-60. **Expiry is checked, not announced.** An expired fact or rate stops being usable and blocks drafts that
+60. **[TENANT]** **Expiry is checked, not announced.** An expired fact or rate stops being usable and blocks drafts that
     cite it; nothing yet warns you a week before. That arrives with notifications (Phase 8).
 
 ## Phase 7 (assembly and submission)
 
-61. **Only email is ever automated. Nothing signs in anywhere.** There are three adapters and no more:
+61. **[PLATFORM]** **Only email is ever automated. Nothing signs in anywhere.** There are three adapters and no more:
     `email` (SMTP to the one address a DIRECT tender names), `manual` (the finished package is handed to a
     person, who submits it themselves and then confirms with the reference they were given) and the
     dry-run rehearsal. There is no adapter for SAP Ariba, Canada Post Connect/epost or any other portal, no
@@ -477,20 +585,20 @@ within a phase.
     one that names no or several addresses all take the manual route. The owner decision "autonomous
     submission channels: none" is the default: no channel is listed in `autonomous_channels`.
 
-62. **"Sent" means the sending mail server accepted it.** It does not mean the buyer has it. The receipt says
+62. **[PLATFORM]** **"Sent" means the sending mail server accepted it.** It does not mean the buyer has it. The receipt says
     so in words. A send whose outcome cannot be known (the connection died while the message was being handed
     over) is recorded as `unknown`, a person is told, and it is **never retried by the system**: the bid keeps
     its single live slot (a unique index) until a person checks the sending mailbox and either confirms it was
     sent (with a reference) or cancels it. Buyers' automatic acknowledgements are not read yet (Phase 8).
 
-63. **Dry-run is a rehearsal, not a gate.** With dry-run on (the default), approving the final gate records
+63. **[PLATFORM]** **Dry-run is a rehearsal, not a gate.** With dry-run on (the default), approving the final gate records
     the exact email that would have gone (kept as evidence), sends nothing, leaves the bid at READY and spends
     the approval. Turning dry-run off and reaching READY again asks for a NEW approval, because the mode, the
     address and the package are part of what an approver signs; an approval given for a rehearsal can never
     become a real send, even if dry-run is switched off a moment later. A rehearsal also switches unattended
     driving off for that bid so it is not asked again forever.
 
-64. **What the package is.** A proposal PDF made from the FINAL sections (a person approving the review gate is
+64. **[PLATFORM]** **What the package is.** A proposal PDF made from the FINAL sections (a person approving the review gate is
     what makes clean sections final), a price PDF made from the price built from the verified rate card, and
     whatever forms or supporting files a person uploads. The system **never fills in or signs a tender form**:
     the attestations on them (integrity declaration, certifications) are the company's to make. A mandatory
@@ -500,12 +608,12 @@ within a phase.
     `assembly_service` (Word and Excel, the placeholder company name, review-status sections) is no longer
     used by the pipeline. *Owner:* say if you want it deleted.
 
-65. **The company's legal name** comes only from a verified knowledge-base fact of kind `corporate` with key
+65. **[TENANT]** **The company's legal name** comes only from a verified knowledge-base fact of kind `corporate` with key
     `legal_name` whose `data` is `{"value": "Ray's G-contracting Service Corp."}` (or the exact legal name).
     Without one the package is blocked; the old seeded company profile is never read. *Owner:* enter and
     verify it (53).
 
-66. **Limits.** A bid is checked against: a message of at most `SUBMISSION_MAX_MESSAGE_MB` (default 10, counted
+66. **[PLATFORM]** **Limits.** A bid is checked against: a message of at most `SUBMISSION_MAX_MESSAGE_MB` (default 10, counted
     after encoding), a file of at most `SUBMISSION_MAX_FILE_MB` (8), the tender's own stated size limit if the
     parser finds one (the smaller wins, applied to the message and to every file), the tender's page limit
     against the REAL page count of the proposal PDF, file names of letters, digits, dot, dash and underscore,
@@ -514,7 +622,7 @@ within a phase.
     are read by regex, conservatively; what it cannot read, a person still sees in the approval. 10 MB is my
     assumption about what a government mail gateway accepts, not a verified number.
 
-67. **Unattended release exists and is off.** How I read the brief: "an adapter may send only if its channel is
+67. **[TENANT]** **Unattended release exists and is off.** How I read the brief: "an adapter may send only if its channel is
     enabled AND the bid value is under the cap; otherwise it stops at a final approval gate" decides whether a bid
     may go WITHOUT a person. At the final gate a person's approval releases an email send (still held back by
     dry-run, which is on by default, by the kill switch and by every re-check at send time). If you meant that
@@ -534,28 +642,28 @@ within a phase.
     off until a real send to your own mailbox has been seen working. Note that with a cap set, a tender worth
     more than the cap is already a hard stop (Phase 5, 45).
 
-68. **Timing.** A bid is not sent in the last `SUBMISSION_MIN_MINUTES_BEFORE_CLOSE` minutes (default 15) before
+68. **[PLATFORM]** **Timing.** A bid is not sent in the last `SUBMISSION_MIN_MINUTES_BEFORE_CLOSE` minutes (default 15) before
     the earlier of the tender's two closing times, and a tender with no known closing time is never sent.
     Closing times in the feed use a fixed UTC-05:00 (Phase 3), so a bid sent close to a closing hour in a
     summer time zone may be an hour tighter than it looks.
 
-69. **The sender and the copy.** Mail goes From the address in `SUBMISSION_FROM` (the company's own bid
+69. **[TENANT]** **The sender and the copy.** Mail goes From the address in `SUBMISSION_FROM` (the company's own bid
     mailbox; setting up SPF/DKIM for it is yours), over STARTTLS or SSL, never unencrypted to any host but this
     machine. `SUBMISSION_COPY_TO` (optional) receives a copy of every sent bid. The buyer is told to reply to
     that mailbox. The destination is always the one address the classifier quoted from the tender, and the
     approval is void if a new classification names another.
 
-70. **Uploads are untrusted but not scanned.** A person's files are accepted only if their bytes are a PDF, a
+70. **[PLATFORM]** **Uploads are untrusted but not scanned.** A person's files are accepted only if their bytes are a PDF, a
     .docx or .xlsx without macros, a PNG or a JPEG; names are rewritten; size is capped. There is no malware
     scan. For a single-operator system that uploads its own forms I judged that enough; say if not.
 
-71. **[U] No real send has ever been made.** The email adapter has only talked to a SMTP server this machine
+71. **[PLATFORM]** **[U] No real send has ever been made.** The email adapter has only talked to a SMTP server this machine
     started on 127.0.0.1. Real providers differ (authentication, size limits, DKIM alignment, rate limits).
     The first live test should be addressed to your own mailbox, with dry-run off and one bid, watched.
 
 ## Phase 8 (deadlines, notifications, tracking)
 
-72. **What leaves the system, and when.** Every alert is written to an in-app inbox first and always. It ALSO
+72. **[TENANT]** **What leaves the system, and when.** Every alert is written to an in-app inbox first and always. It ALSO
     goes out by email and/or WhatsApp only if ALL of these hold: a recipient is set (`NOTIFY_EMAIL_TO`,
     `NOTIFY_WHATSAPP_TO`; the number must also be on `WHATSAPP_ALLOWED_SENDERS`), dry-run is off, the kill switch
     is off, and the alert is at least `NOTIFY_EXTERNAL_MIN_SEVERITY` (default `attention`; levels are info <
@@ -571,7 +679,7 @@ within a phase.
     raised before a recipient was set, are queued if they are still within those 24 hours and still current.
     Say if you want a different split or window.
 
-73. **WhatsApp only works inside Meta's 24-hour window.** Meta delivers free-form text to a number only within
+73. **[PLATFORM]** **WhatsApp only works inside Meta's 24-hour window.** Meta delivers free-form text to a number only within
     24 hours of the recipient's last message to the business number; outside that window it refuses, and a
     proactive alert needs a pre-approved message TEMPLATE. I did not build templates: registering one is yours
     to do in the Meta console, and I will not guess its parameters. So a WhatsApp alert outside the window is
@@ -579,7 +687,7 @@ within a phase.
     the inbox and email still have it. **Decision for you:** register a template (then I wire it) or rely on
     email for alerts. [U] Nothing has ever been sent through the real WhatsApp API.
 
-74. **A lost alert versus a repeated one.** If the connection dies WHILE an alert is being handed over, or
+74. **[PLATFORM]** **A lost alert versus a repeated one.** If the connection dies WHILE an alert is being handed over, or
     WhatsApp answers with a server error (5xx, which does not say whether it took the message), I mark it
     `unknown` and never send it again (the same rule as a bid). For an alert a duplicate would be harmless and a
     lost one could matter, so there is a real trade-off; I kept "never twice" for consistency, and because every
@@ -587,17 +695,17 @@ within a phase.
     (cannot connect, refused address, a 4xx) is retried after 1, 5 and 30 minutes, up to 3 attempts. The daily
     cap is soft by up to the number of workers running at once (they count, then send).
 
-75. **The reminder ladder is my numbers.** A bid in progress (one you said yes to, not yet submitted) raises one
+75. **[PLATFORM]** **The reminder ladder is my numbers.** A bid in progress (one you said yes to, not yet submitted) raises one
     reminder when its closing time first falls inside each of 168, 72, 24, 4 and 1 hours (`DEADLINE_REMINDER_HOURS`).
     Only the tightest threshold already passed fires. Severity is by time (24 h or less urgent, 72 h or less
     attention, otherwise info), one step higher if the bid is waiting on a decision only you can make. I did not
     estimate how long a stage "should" take: that would be an invented number. A moved closing time starts the
     ladder again. Note Phase 5's hard stop already refuses tenders closing within 72 hours.
 
-76. **Times are shown in UTC.** The feed's closing times use a fixed UTC-05:00 all year (28), and I do not know
+76. **[TENANT]** **Times are shown in UTC.** The feed's closing times use a fixed UTC-05:00 all year (28), and I do not know
     your time zone, so alerts say "closes in 3 h 10 min (2026-12-02 17:00 UTC)". Say if you want another zone.
 
-77. **After submission I record facts and never verdicts.** Only a person can record acknowledged, shortlisted,
+77. **[PLATFORM]** **After submission I record facts and never verdicts.** Only a person can record acknowledged, shortlisted,
     won, lost, withdrawn, or a note (the database refuses any other source), and a win or a loss needs a
     reference or a note saying what they saw. The system records only two facts, once each: the feed reports the
     tender cancelled, and a published award notice names this solicitation. An award notice is matched by
@@ -606,14 +714,14 @@ within a phase.
     you lost (spelling, joint ventures). Award notices only exist if `AWARDS_SCRAPE_ENABLED` is on, they lag
     publication by weeks, and the award scrapers have never been checked against the live site [U].
 
-78. **I do not read the buyer's replies.** Reading acknowledgements means a mailbox login (IMAP) and parsing
+78. **[TENANT]** **I do not read the buyer's replies.** Reading acknowledgements means a mailbox login (IMAP) and parsing
     mail from third parties, which is untrusted input. Instead: a bid sent by email with no response recorded after
     `ACK_EXPECTED_HOURS` (24) is raised (urgently while the tender is still open, so there is time to send it
     again by hand), and a submitted bid with no outcome `OUTCOME_FOLLOWUP_DAYS` (30) after closing is raised once.
     You record what you find. If you want reading automated, give me a dedicated mailbox and decide how much to
     trust it; I would only ever let it SUGGEST an acknowledgement for you to confirm.
 
-79. **The AwardIntelAgent is advisory and on demand.** It runs only when you ask (`POST /api/bids/{id}/intel`)
+79. **[PLATFORM]** **The AwardIntelAgent is advisory and on demand.** It runs only when you ask (`POST /api/bids/{id}/intel`)
     for a bid that has been submitted, as a queued job, through the normal agent loop (kill switch and budgets
     checked before every model call, every call audited). It is read-only, is given the title, department, NAICS
     code and solicitation number but never tender text, and can only finish by submitting a validated package
@@ -622,35 +730,35 @@ within a phase.
     `ANTHROPIC_API_KEY` and a non-zero budget. [U] No real model has ever run it, and its figures are only as good
     as the awards table.
 
-80. **First sweep after an upgrade announces what is already open.** Every currently open item in the human
+80. **[OBSOLETE]** **First sweep after an upgrade announces what is already open.** Every currently open item in the human
     queue and every pending approval is announced once. In the inbox that is a burst; externally the daily cap
     and the 24-hour age limit contain it. Alerts are never deleted or archived by the system, and outcomes
     cannot be deleted (a bid with outcomes cannot be deleted from the database). Each sweep asks the database
     which alerts it already has in one query, so a long history costs little, but a bid with no outcome after
     30 days is announced once, not repeatedly.
 
-81. **The sweep runs in the worker.** Alerts and deliveries happen only where a worker runs (a separate
+81. **[PLATFORM]** **The sweep runs in the worker.** Alerts and deliveries happen only where a worker runs (a separate
     `python -m govbid.orchestrator.worker`, or the API with `WORKER_ENABLED`). With no worker nothing is watched.
 
-82. **[U] Nothing has ever reached a real inbox or phone.** Alert email has only gone to the loopback SMTP server
+82. **[PLATFORM]** **[U] Nothing has ever reached a real inbox or phone.** Alert email has only gone to the loopback SMTP server
     and WhatsApp only to a local HTTP stand-in for Meta. The first live test should be `POST /api/notifications/test`
     to your own address with dry-run off.
 
-83. **What the database enforces, and what it cannot.** The database refuses to start sending an alert while
+83. **[PLATFORM]** **What the database enforces, and what it cannot.** The database refuses to start sending an alert while
     dry-run or the kill switch is on, refuses to let a final delivery change, refuses to rewrite an alert, and
     refuses any outcome that is not a person's word for a verdict or response, or that is for a bid not
     submitted. It cannot know WHICH person wrote a row: `recorded_by` is text the API fills in from the
     session. A person's recorded verdict outranks a fact the system found, whatever the dates. Operator entries
     have no duplicate protection: pressing the button twice records twice (both are on the record).
 
-84. **A crashed advisory job.** An intelligence run that crashes three times finishes as "failed" on its job
+84. **[PLATFORM]** **A crashed advisory job.** An intelligence run that crashes three times finishes as "failed" on its job
     without raising anything in the human queue (it is advice, not work a bid waits on). One narrow exception
     remains: if a worker DIES three times while running one, the queue's generic "job lease expired" item is
     raised for the bid.
 
 ## Phase 9 (the web app)
 
-85. **Session transport (answers Q18).** The browser keeps the session token in `sessionStorage`: it survives a
+85. **[OBSOLETE]** **Session transport (answers Q18).** The browser keeps the session token in `sessionStorage`: it survives a
     reload of the tab but not closing it, and it is never written to `localStorage` or put in a URL. I chose it over an
     HttpOnly cookie because a cookie would need CSRF protection and a backend change to the session model, and
     I did not want to alter the security core in a UI phase. The honest trade-off: a cookie cannot be read by
@@ -658,7 +766,7 @@ within a phase.
     only, no framing) and every value from the API is rendered as text, never as HTML. Sessions last 12 hours
     with no refresh. *Owner:* say if you want the cookie design (it is a Phase 10 job).
 
-86. **What I removed from the prototype, and why.** The prototype was 100% mock data. I removed, because the
+86. **[PLATFORM]** **What I removed from the prototype, and why.** The prototype was 100% mock data. I removed, because the
     backend has nothing behind them and showing them would mislead: the "win score" ring (a made-up number; the
     real value is the qualification model's recommendation, often empty); drag-and-drop between stages (a bid
     moves only through an approval gate, so dragging suggested a shortcut that does not exist); the Analytics,
@@ -667,39 +775,136 @@ within a phase.
     Vercel Analytics script (it sent usage data to a third party from a tool that handles tender work; see Q8).
     *Owner:* say if you want any back; each needs a backend first.
 
-87. **The web app proxies the API.** The browser talks only to the web app's own address; Next forwards
+87. **[PLATFORM]** **The web app proxies the API.** The browser talks only to the web app's own address; Next forwards
     `/api/...` to `API_BASE_URL` (default `http://127.0.0.1:8000`). So there is no cross-origin traffic and the
     API's CORS setting is not used. Deploying the web app means setting `API_BASE_URL`.
 
-88. **CSP still allows inline scripts.** Next's own bootstrap needs `'unsafe-inline'` for scripts. That weakens
+88. **[PLATFORM]** **CSP still allows inline scripts.** Next's own bootstrap needs `'unsafe-inline'` for scripts. That weakens
     the policy against injected inline script; the real defence is that nothing from the API is ever rendered as
     HTML (a review checked this). A per-request nonce policy is a Phase 10 item.
 
-89. **The local dev stack is synthetic.** `python scripts/dev_stack.py` starts an embedded PostgreSQL under
+89. **[PLATFORM]** **The local dev stack is synthetic.** `python scripts/dev_stack.py` starts an embedded PostgreSQL under
     `.devdata/`, migrates, seeds ten tenders titled "[DEMO] ..." (source `demo`) built through the product's own
     code, and serves the API on :8000 with the account `dev@example.test` and a password that is printed and
     public. It refuses to run if `DATABASE_URL` is set. It leaves the safe defaults alone (dry-run on, budgets 0).
     It must never be used for a deployment.
 
-90. **No second role, no mobile-first design.** There is one admin. The layout is built for a desktop browser;
+90. **[PLATFORM]** **No second role, no mobile-first design.** There is one admin. The layout is built for a desktop browser;
     a phone gets a simple menu but the tables are wide. Say if you will really use it on a phone.
 
-91. **[U] Only a Chromium browser was driven, by me, and no assistive technology was used.** The components use
+91. **[PLATFORM]** **[U] Only a Chromium browser was driven, by me, and no assistive technology was used.** The components use
     labelled inputs, headings, landmarks, `aria-current` and words (not only colour) for every state, and a
     keyboard skip link, but I have not run a screen reader or an automated audit, and there is no committed
     end-to-end suite: the committed tests are unit and component tests with the HTTP boundary faked.
 
-92. **Saving a draft section does not check its version.** The backend's `PUT /sections/{n}` has no
+92. **[PLATFORM]** **Saving a draft section does not check its version.** The backend's `PUT /sections/{n}` has no
     "expected version", so if a drafting job (or a second browser tab) saves a section while you are editing it, your
     save replaces theirs. The screen keeps your text, tells you a newer version arrived, and says that saving replaces
     it, but it cannot prevent it. A real check needs an `expected_version` field in the API (Phase 10).
 
-93. **"Mark all as read" is global.** The server marks every unread alert, not just the ones a filter shows. The
+93. **[PLATFORM]** **"Mark all as read" is global.** The server marks every unread alert, not just the ones a filter shows. The
     screen asks first when a filter is on, and says so.
 
-94. **Resolving an item in the human queue can restart work.** The server re-queues a bid that is opted in to
+94. **[PLATFORM]** **Resolving an item in the human queue can restart work.** The server re-queues a bid that is opted in to
     automatic running when you mark one of its items dealt with. The screen now says so before you do it. It still
     stops at every approval you must give.
+
+## Phase 9M (multi-tenancy)
+
+Every item below is **PLATFORM** unless it says otherwise: these are decisions about how the service treats its
+businesses, so the owner decides once. Each was checked against the code when it was written.
+
+95. **[PLATFORM] Two businesses on the same tender.** When more than one business has a bid on the same
+    solicitation, the platform records that in `tender_bid_registry`, which only platform staff and the
+    database's own helper functions can read (keyed on the lower-cased, whitespace-stripped solicitation or
+    reference number). Neither business is shown the other's name or bid. The bids are held out of the unattended
+    path (`policy_release_allowed` includes `NOT bid_overlap`, and `submission/plan.py` checks it), so a person at
+    each business releases them. *What a business sees:* only "platform policy: a person releases this bid",
+    worded without a reason, and only when everything else would have allowed an unattended release. That
+    still leaks **one bit** (an unattended-eligible bid was held, so someone else probably bids on the tender).
+    *Owner:* decide whether that one bit is acceptable, whether the platform should tell both businesses
+    plainly, and whether a business may opt out of the hold. The registry matches on the solicitation or
+    reference number only; a tender published under two different numbers is not detected (see 32).
+
+96. **[PLATFORM] A suspended business.** Suspension stops its jobs, sends and logins for the business, and the
+    effective kill switch is tenant OR platform OR suspended. A suspended business's users get a 403 with
+    "This business is suspended" rather than a login failure; its data is kept and still exportable by staff.
+    *Owner:* confirm that its users should be told it is suspended (not "not found"), how long a suspension may
+    last, and who reinstates.
+
+97. **[PLATFORM] Deletion and retention are not built.** Export and suspension exist; deleting a business does
+    not, by instruction. The audit log cannot be deleted by the database. *Owner:* decide how long a business's data
+    and audit log are kept after it leaves, whether it may ask for deletion, and what happens to a bid that
+    has outcomes (the database refuses to delete those). Until then nothing is ever deleted.
+
+98. **[PLATFORM] WhatsApp numbers.** A business *requests* a number, and it routes nowhere until platform
+    staff *verify* it (`whatsapp_numbers.verified_at`); it is also routed only while that business's `whatsapp`
+    channel is enabled and lists it, and removing it from the list releases it. One number belongs to one
+    business; a request for a number someone else asked for first answers "unavailable", which tells the
+    second business that the number is claimed (one bit). The check that a business really controls the
+    number is a person at the platform doing it by hand: there is no automatic code to the number. All businesses
+    share one Meta app and webhook secret. *Owner:* decide how staff verify a number (a code sent to it is the
+    obvious way), or drop the channel (Q7).
+
+99. **[PLATFORM] One email address, one business.** A person's email is unique across the platform, so a
+    consultant working for two businesses needs two addresses. I chose this because login needs no business
+    picker and a login cannot reveal which businesses exist. *Owner:* decide whether to allow one person in
+    several businesses.
+
+100. **[PLATFORM] Isolation rests on the database role and the per-transaction setting.** Row-level security
+     reads `app.tenant_id`, which the application sets per transaction from the session or job and never from
+     a client value. The application role cannot bypass row security and owns nothing. An attacker who could run
+     arbitrary SQL as that role could `SET app.tenant_id` himself. I treat that as outside the model: nothing
+     builds SQL from a client value, and the tests prove the role cannot bypass policies but not that arbitrary
+     SQL is impossible. *Owner:* if arbitrary SQL by a tenant is a threat you want covered, the next step is a
+     separate database or schema per business, which is a different design.
+
+101. **[PLATFORM] Volume and sequence side channels.** Row counts, identifier sequences and query timing are
+     shared by every business in the database. I did not try to hide them. Identifiers are random UUIDs, so a
+     business cannot count another's rows from them, but a very noisy neighbour could slow others (no per-tenant
+     rate limit on the database). *Owner:* accept, or ask for per-tenant quotas.
+
+102. **[PLATFORM] Documents stored before tenancy are not moved on disk.** Files now live under
+     `shared/ab/cd/<sha>` and `tenants/<id>/ab/cd/<sha>`. Migration 019 changes database rows only. A
+     deployment that already has files at `<DOCUMENT_STORE_DIR>/ab/cd/<sha>` would find them missing: reads fail
+     closed with "stored document is missing" and the tender goes to a person, they are not read from the old
+     place. *Owner/operator:* before the first start after migration, move each original into `shared/` (public
+     tender documents) or `tenants/<tenant one id>/` (uploads, packages). The database says which. The local
+     development store holds only synthetic documents, so nothing was moved. I did not write the move.
+
+103. **[PLATFORM] The platform's own budget ceiling defaults to 0.** `platform_controls.daily_token_ceiling` and
+     `daily_spend_ceiling_usd` are 0, and every model call must pass both the business's own budget and the
+     platform's ceiling over all businesses together (`platform_budget_refusal`), so no business can spend until
+     the operator raises the ceiling as well as the business's own budget. The test fixtures raise it; nothing
+     else does.
+
+104. **[PLATFORM] One platform Anthropic key serves every business** (owner default: platform key, metered per
+     tenant). Usage is recorded per tenant and no prompt, cache key or stored output mixes tenants, but the
+     provider sees all traffic under one account, and one business's burst can exhaust the platform's rate
+     limit with the provider. *Owner:* confirm, or ask for a key per business.
+
+105. **[PLATFORM] Pre-existing private data became tenant number one's.** The migration gives the single
+     operator's data to the first tenant, including tenders it uploaded by hand (they become that tenant's private
+     tenders, not shared ones) and the audit history. Tenant one's name is taken from its verified `legal_name`
+     fact when there is one. *Owner:* check that the migrated name and owner are what you want before adding
+     others.
+
+106. **[PLATFORM] Support grants.** A business owner grants platform staff read-only access to its bid content for
+     at most `SUPPORT_GRANT_MAX_HOURS` (default 72; the database itself refuses anything over 7 days), and every
+     use is audited in both logs. The grant may name one staff member or any. A single staff member is enough;
+     there is no second approver on the staff side. *Owner:* decide whether the maximum should be shorter and
+     whether a second staff approval is required.
+
+107. **[PLATFORM] No forced password change.** The platform admin or a business owner sets a new user's
+     password, and nothing makes the user change it at first login. Strength is checked when it is set.
+     *Owner:* decide whether to force a change and whether to add multi-factor sign-in before launch.
+
+108. **[PLATFORM] Who may do what.** Owner: everything, including users, settings, channels, controls, fact and rate
+     verification (and un-verifying, retiring, restoring) and support grants. Approver: everything a viewer can,
+     plus decide approval gates and edit drafts, facts and rates, but not verify them or change controls, settings,
+     channels or users. Viewer: read only (the server refuses every write except logout). The screens hide what a
+     role cannot do; the server enforces it. *Owner:* confirm this split, in particular that any approver (not
+     only an owner) may approve the final gate that releases a bid.
 
 ## Environment notes (not decisions)
 

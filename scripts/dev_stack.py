@@ -12,7 +12,10 @@
   approval, a bid already submitted. No company fact is verified except the demo ones, which are labelled.
 * The shipped safe defaults are left alone: dry-run ON, kill switch available, token budgets 0. So the
   copilot and the agents refuse to run, exactly as they do in a fresh deployment.
-* Sign in with the account printed at start-up (``dev@example.test``).
+* It is multi-tenant like production: the application connects as the unprivileged ``govbid_app`` role (row-level
+  security applies to it), migrations run as the database owner, and there are TWO demo businesses so isolation
+  can be seen. Sign in with the accounts printed at start-up: ``dev@example.test`` (business owner),
+  ``other@example.test`` (the other business) and, at ``/platform``, ``staff@example.test`` (platform staff).
 """
 
 from __future__ import annotations
@@ -29,6 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / ".devdata"
 DEV_EMAIL = "dev@example.test"
 DEV_PASSWORD = "dev-only-password-not-a-secret-42"
+OTHER_EMAIL = "other@example.test"
+STAFF_EMAIL = "staff@example.test"
+APP_ROLE_PASSWORD = "dev-app-role-not-a-secret"
 
 
 _SERVER = None
@@ -42,7 +48,9 @@ def start_postgres(reset: bool) -> str:
         shutil.rmtree(DATA, ignore_errors=True)
     pg_dir.mkdir(parents=True, exist_ok=True)
     global _SERVER
-    _SERVER = pgserver.get_server(str(pg_dir), cleanup_mode="stop")  # keep it: dropping it stops the database
+    _SERVER = pgserver.get_server(
+        str(pg_dir), cleanup_mode="stop"
+    )  # keep it: dropping it stops the database
     return _SERVER.get_uri()
 
 
@@ -65,7 +73,9 @@ async def seed() -> None:
         return
     now = datetime.now(UTC)
 
-    async def tender(title: str, dept: str, *, hours: float, value: float, naics: str, sol: str) -> dict:
+    async def tender(
+        title: str, dept: str, *, hours: float, value: float, naics: str, sol: str
+    ) -> dict:
         bid = await bids_repo.create_bid(
             title=f"[DEMO] {title}",
             solicitation_number=sol,
@@ -92,7 +102,9 @@ async def seed() -> None:
         statement="DEMO: holds ISO 9001 (unverified, illustrative).", data={},
         created_by="demo-seed", db=db,
     )  # fmt: skip
-    rate = await kb.create_rate(role="Demo analyst", unit="day", rate=950, created_by="demo-seed", db=db)
+    rate = await kb.create_rate(
+        role="Demo analyst", unit="day", rate=950, created_by="demo-seed", db=db
+    )
     await kb.verify("rate", rate["id"], actor="demo-seed", source="DEMO: not a real rate", db=db)
 
     # --- 1. a DIRECT tender waiting for the go / no-go decision -----------------------------------
@@ -147,7 +159,7 @@ async def seed() -> None:
         "blocking, issues) VALUES "
         "(%s,'1','Understanding of the requirement','We will support the migration described in the tender.','draft',10,false,'[]'::jsonb),"
         "(%s,'2','Relevant experience','[NEEDS INPUT: verified past projects for cloud migration]','draft',8,true,"
-        "'[{\"code\":\"needs_input\",\"detail\":\"No verified past performance record supports this section.\"}]'::jsonb)",
+        '\'[{"code":"needs_input","detail":"No verified past performance record supports this section."}]\'::jsonb)',
         (d["id"], d["id"]),
     )
     await pricing.propose(
@@ -178,7 +190,9 @@ async def seed() -> None:
     await force_stage(db, e["id"], "ready")
     from govbid.orchestrator.engine import BidOrchestrator
 
-    await BidOrchestrator().run_stage(str(e["id"]))  # assembles the real package and asks for the gate
+    await BidOrchestrator().run_stage(
+        str(e["id"])
+    )  # assembles the real package and asks for the gate
 
     # --- 6. an already submitted bid with a recorded acknowledgement ----------------------------------
     f = await tender("Translation services", "Public Services and Procurement Canada", hours=24 * 3,
@@ -201,29 +215,81 @@ async def seed() -> None:
         [("Data analytics platform", "Health Canada"), ("Facility maintenance", "Public Works"),
          ("Security awareness training", "Canada Revenue Agency")], start=8,
     ):  # fmt: skip
-        x = await tender(t, dpt, hours=24 * (15 + i), value=70000 + i * 5000, naics="541990", sol=f"DEMO-{i:03d}")
+        x = await tender(
+            t, dpt, hours=24 * (15 + i), value=70000 + i * 5000, naics="541990", sol=f"DEMO-{i:03d}"
+        )
         await classify(db, x["id"], label="UNKNOWN", emails=())
 
     report = await sweep.run(db=db)  # the alerts a real sweep would raise for all of the above
     print(f"seeded 10 demo tenders; the sweep raised {report.notifications} notification(s)")
 
 
-async def prepare(database_url: str, do_seed: bool) -> None:
-    from govbid.auth import service as auth
+def app_url(owner_url: str) -> str:
+    """The connection the application uses: the unprivileged role, which row-level security binds."""
+    from psycopg.conninfo import make_conninfo
+
+    return make_conninfo(owner_url, user="govbid_app", password=APP_ROLE_PASSWORD)
+
+
+async def prepare(owner_url: str, do_seed: bool) -> None:
+    import psycopg
+
     from govbid.config import get_settings
     from govbid.db import close_db, get_db, open_db
     from govbid.db.migrate import migrate_up
+    from govbid.db.scope import platform_scope, tenant_scope
+    from govbid.tenancy import platform_auth
+    from govbid.tenancy import service as tenants
 
-    await migrate_up(database_url)
-    await open_db(database_url, min_size=1, max_size=4)
+    await migrate_up(owner_url)  # as the database owner
+    with psycopg.connect(
+        owner_url, autocommit=True
+    ) as c:  # the migration makes the role without a login
+        c.execute(f"ALTER ROLE govbid_app LOGIN PASSWORD '{APP_ROLE_PASSWORD}'")  # noqa: S608
+    await open_db(app_url(owner_url), min_size=1, max_size=4)
     try:
-        if not await get_db().fetch_val("SELECT count(*) FROM users"):
-            await auth.create_user(DEV_EMAIL, DEV_PASSWORD, role="admin")
+        db = get_db()
+        db.owner_dsn = owner_url  # type: ignore[attr-defined]  # (the seed's stage forcing is test-style setup)
+        # The demo business is whichever business the demo owner signs in to: a database made by an older
+        # version of this script already has that person, in the business the migration made for them.
+        mine = await db.fetch_one("SELECT tenant_id FROM auth_find_user(%s)", (DEV_EMAIL,))
+        demo_id = mine["tenant_id"] if mine else None
+        if demo_id is None:
+            demo_id = (
+                await tenants.create_tenant(
+                    "demo",
+                    "Demo Contracting Corp.",
+                    created_by="dev-stack",
+                    owner_email=DEV_EMAIL,
+                    owner_password=DEV_PASSWORD,
+                    db=db,
+                )  # fmt: skip
+            )["id"]
+        if not await db.fetch_one("SELECT 1 FROM auth_find_user(%s)", (OTHER_EMAIL,)):
+            await tenants.create_tenant(
+                "other-demo", "Other Demo Services Ltd.", created_by="dev-stack",
+                owner_email=OTHER_EMAIL, owner_password=DEV_PASSWORD, db=db,
+            )  # fmt: skip
+        with platform_scope():
+            if not await db.fetch_val("SELECT count(*) FROM platform_users"):
+                await platform_auth.create_staff(STAFF_EMAIL, DEV_PASSWORD, db=db)
         if do_seed:
-            await seed()
+            with tenant_scope(demo_id):
+                await seed()
     finally:
         await close_db()
     get_settings.cache_clear()
+
+
+def credential_key() -> str:
+    """A throwaway encryption key for the demo mailbox passwords, kept so a restart can still read them."""
+    from cryptography.fernet import Fernet
+
+    path = DATA / "credential.key"
+    if not path.exists():
+        DATA.mkdir(parents=True, exist_ok=True)
+        path.write_text(Fernet.generate_key().decode(), encoding="utf-8")
+    return path.read_text(encoding="utf-8").strip()
 
 
 def main() -> int:
@@ -234,11 +300,16 @@ def main() -> int:
     args = parser.parse_args()
 
     if os.environ.get("DATABASE_URL"):
-        print("refusing to run: DATABASE_URL is set. This script only ever uses its own local database.")
+        print(
+            "refusing to run: DATABASE_URL is set. This script only ever uses its own local database."
+        )
         return 2
     sys.path.insert(0, str(ROOT))
     url = start_postgres(args.reset)
-    os.environ["DATABASE_URL"] = url
+    os.environ["DATABASE_URL"] = app_url(url)
+    os.environ["DATABASE_MIGRATION_URL"] = url
+    os.environ["SESSION_COOKIE_SECURE"] = "false"  # plain http on localhost; production keeps it on
+    os.environ["CREDENTIAL_ENCRYPTION_KEY"] = credential_key()
     os.environ["APP_ENV"] = "development"
     os.environ["DOCUMENT_STORE_DIR"] = str(DATA / "documents")
     os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
@@ -249,11 +320,18 @@ def main() -> int:
 
     get_settings.cache_clear()
     asyncio.run(prepare(url, not args.no_seed))
-    print(f"\n  GovBid dev stack: http://127.0.0.1:{args.port}   sign in: {DEV_EMAIL} / {DEV_PASSWORD}\n")
+    print(
+        f"\n  GovBid dev stack: http://127.0.0.1:{args.port}   password for all accounts: {DEV_PASSWORD}"
+    )
+    print(f"    business owner: {DEV_EMAIL}   (the demo business, with the seeded tenders)")
+    print(f"    other business: {OTHER_EMAIL}   (a second business: it sees none of the above)")
+    print(f"    platform staff: {STAFF_EMAIL}   (sign in at /platform)\n")
     import uvicorn
 
     # our own asyncio.run, so the selector-loop policy set above applies (uvicorn.run would pick its own loop)
-    config = uvicorn.Config("govbid.main:app", host="127.0.0.1", port=args.port, log_level="warning", loop="none")
+    config = uvicorn.Config(
+        "govbid.main:app", host="127.0.0.1", port=args.port, log_level="warning", loop="none"
+    )
     asyncio.run(uvicorn.Server(config).serve())
     return 0
 

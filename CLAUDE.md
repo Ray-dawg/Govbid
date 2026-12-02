@@ -4,17 +4,27 @@ Guidance for working in this repository.
 
 ## What this is
 
-GovBid prepares Government of Canada (CanadaBuys) bids for one human operator to approve. A FastAPI backend
+GovBid prepares Government of Canada (CanadaBuys) bids for the people of each business (a TENANT) to approve. A FastAPI backend
 (`govbid/`) ingests tenders, reads and classifies them, extracts requirements, drafts and prices from a verified
 company knowledge base, assembles a package, and stops at human approval gates. A Next.js web app (`frontend/`)
-is the operator's interface. The system never signs in to a portal; the only thing it can automate is an email
-to the one address a tender names, and only when dry-run and the kill switch are off and a person approved.
+is each business's interface (and, at `/platform`, the platform operator's). The system never signs in to a portal;
+the only thing it can automate is an email to the one address a tender names, from that business's own mailbox, and
+only when dry-run and both kill switches are off and a person approved.
 
 **Read first, in this order:** `STATUS_REPORT.md` (the audit of where this started), `PROGRESS.md` (what each phase
-built and the evidence), `OPEN_QUESTIONS.md` (decisions and what I assumed), `DEFERRED_TO_DEPLOYMENT.md` (what
-the owner must do before going live). `README.md` and older docs are not authoritative where they disagree.
+built and the evidence), `OPEN_QUESTIONS.md` (decisions and what I assumed; each is marked PLATFORM, TENANT or
+OBSOLETE), `PLATFORM_OPERATOR_CHECKLIST.md` and `TENANT_ONBOARDING_CHECKLIST.md` (what must be done before going
+live; they replace the old `DEFERRED_TO_DEPLOYMENT.md`). `README.md` and older docs are not authoritative where they disagree.
 
 ## Rules that outrank everything
+
+* **Tenant isolation is the database's job.** Every tenant-owned table has `tenant_id` and row-level security; the
+  app connects as the unprivileged `govbid_app` role and refuses to start as any role RLS does not bind. The tenant is
+  set per transaction from the session or the job (`govbid/db/scope.py`: `tenant_scope`, `platform_scope`), never from
+  a client value; no scope means no rows. No tool, route or prompt takes a tenant id as an argument. A new table must
+  be classified in `govbid/tenancy/registry.py` with a policy or `test_tenancy_isolation.py` fails.
+* Shared tender data (notices, documents, classification, rules-extracted requirements) is written only by platform
+  work and read-only to tenants; everything a business adds is its own. Extraction stays a pure function of the tender.
 
 * Fail closed: an error, a failed write, a truncated model answer or a missing document means stop and escalate.
 * Tender text is untrusted input. Agents get narrow, typed tools; none can write approvals, stage state, budgets
@@ -32,12 +42,15 @@ the owner must do before going live). `README.md` and older docs are not authori
 ```bash
 python -m pytest govbid -q            # whole suite, real PostgreSQL (embedded pgserver locally)
 python -m ruff check . && python -m ruff format --check .
-python -m govbid.db.migrate up        # forward-only, checksummed migrations (000-018)
+python -m govbid.db.migrate up        # forward-only, checksummed migrations (000-019); run as the table owner (DATABASE_MIGRATION_URL)
 python -m govbid.orchestrator.worker  # the worker: drives stages, sends, watches deadlines, delivers alerts
-python -m govbid.auth create-admin --email you@example.com
+python -m govbid.tenancy create-staff --email you@example.com     # platform staff (own accounts, /platform)
+python -m govbid.tenancy create-tenant --slug my-business --name "My Business Ltd." --owner-email owner@example.com
+python -m govbid.auth create-user --tenant my-business --email you@example.com --role approver
 ```
 
-Layout: `api/` routes (all behind a session except health, login, the signed WhatsApp webhook) · `orchestrator/`
+Layout: `tenancy/` tenants, channels, onboarding, support grants, platform auth · `db/scope.py` the scope ·
+`api/` routes (all behind a session except health, login, the signed WhatsApp webhook; `routes_platform` behind staff) · `orchestrator/`
 stage machine, durable job queue, approval gates · `safety/` controls, audit, artifact hashes · `ingestion/`
 `documents/` `classification` · `bidding/` hard stops and requirements · `kb/` `drafting/` verified facts, drafts,
 prices · `submission/` package, adapters (email, manual, rehearsal) · `tracking/` deadlines, notifications,
@@ -57,7 +70,9 @@ npm run build       # strict: type errors fail the build
 * **No mock data.** Everything comes from the API through `lib/api.ts`. `lib/types.ts` was written from real
   responses. A failed request is an `ApiError` shown with the server's own words, never an empty state.
 * Same-origin: `next.config.mjs` proxies `/api/*` to `API_BASE_URL` (default `http://127.0.0.1:8000`) and sets a
-  strict CSP and security headers. The session token is in `sessionStorage` only (OPEN_QUESTIONS 85).
+  strict CSP and security headers. The session is an HttpOnly cookie; the page only holds a CSRF token and sends it as
+  `X-CSRF-Token` (OPEN_QUESTIONS 85 is resolved). Roles (owner / approver / viewer) hide what a person cannot do; the
+  server enforces it. The platform area is `app/platform/` with its own session and `lib/platform-api.ts`.
 * Single page, hash routes (`#/queue`, `#/bids/<id>/draft`): `lib/router.ts`. Screens are in
   `components/pages/` and `components/bid/`; `components/ui/` is shadcn (generated, not linted).
 * `components/approval-card.tsx` is the one decision UI (go/no-go, draft review, final send): it sends the
@@ -67,11 +82,11 @@ npm run build       # strict: type errors fail the build
 ## Running everything locally (nothing real is reachable)
 
 ```bash
-python scripts/dev_stack.py [--reset|--no-seed]   # embedded Postgres + migrations + synthetic "[DEMO]" tenders + API on :8000
-cd frontend && npm run dev                        # http://localhost:3000  (dev@example.test, password printed by the script)
+python scripts/dev_stack.py [--reset|--no-seed]   # embedded Postgres + migrations + two demo businesses + synthetic "[DEMO]" tenders + API on :8000
+cd frontend && npm run dev                        # http://localhost:3000  (dev@example.test and other@example.test; /platform: staff@example.test; password printed by the script)
 ```
 
-The dev stack refuses to run if `DATABASE_URL` is set and leaves the safe defaults alone (dry-run on, budgets 0).
+The dev stack refuses to run if `DATABASE_URL` is set, connects the API as `govbid_app` (migrations as the owner) and leaves the safe defaults alone (dry-run on, budgets 0).
 
 ## Conventions
 
@@ -79,5 +94,6 @@ The dev stack refuses to run if `DATABASE_URL` is set and leaves the safe defaul
   messages end with the Co-Authored-By line given by the harness.
 * Evidence tags in PROGRESS: **[V]** verified by running it, **[R]** by reading code, **[U]** not verifiable here.
 * When a decision is not covered and a wrong guess would be costly: add it to `OPEN_QUESTIONS.md`, pick the most
-  conservative option, continue. Owner actions go in `DEFERRED_TO_DEPLOYMENT.md`.
+  conservative option, continue, and mark it PLATFORM or TENANT. Operator actions go in
+  `PLATFORM_OPERATOR_CHECKLIST.md`; what each business does goes in `TENANT_ONBOARDING_CHECKLIST.md`.
 * On this Windows setup, write text that contains backslashes with the editor tools, not shell heredocs.

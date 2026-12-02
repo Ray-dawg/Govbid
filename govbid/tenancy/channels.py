@@ -300,6 +300,10 @@ async def put(
             raise ChannelError(
                 f"{', '.join(refused)} cannot be registered; contact the platform operator"
             )
+        # a number the business no longer lists stops routing at once (the registry follows the list)
+        for held in await db.fetch_all("SELECT number FROM my_whatsapp_numbers()"):
+            if held["number"] not in cleaned["numbers"]:
+                await db.fetch_val("SELECT release_my_whatsapp_number(%s)", (held["number"],))
         cleaned = {}  # the numbers live in the registry, not in the channel row
     await db.execute(
         """

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from govbid.auth import service as auth
+from govbid.auth.passwords import check_strength
 from govbid.db import Database, get_db
 from govbid.db.scope import platform_scope, tenant_scope
 from govbid.safety import audit
@@ -55,6 +56,13 @@ async def create_tenant(
         raise TenantError("a name is required")
     if bool(owner_email) != bool(owner_password):
         raise TenantError("give both an owner email and a password, or neither")
+    if owner_email:
+        # Everything about the owner is checked BEFORE the business exists, so a refusal leaves nothing behind
+        # (an address is one person in one business; the answer never says whose it is).
+        owner_email = auth.normalise_email(owner_email)  # ValueError: not an address
+        check_strength(owner_password or "")  # WeakPassword
+        if await db.fetch_one("SELECT 1 FROM auth_find_user(%s)", (owner_email,)):
+            raise TenantError("that email address already belongs to a user")
     with platform_scope(actor=created_by):
         exists = await db.fetch_val("SELECT 1 FROM tenants WHERE slug = %s", (slug,))
         if exists:

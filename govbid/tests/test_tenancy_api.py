@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet
 
 from govbid.config import get_settings
 from govbid.db import Database
-from govbid.db.scope import platform_scope, tenant_scope
+from govbid.db.scope import tenant_scope
 
 from .conftest import make_app, make_bid
 from .tenancy_helpers import PASSWORD, add_user, body, new_tenant, signed_in
@@ -401,6 +401,31 @@ async def test_a_whatsapp_number_routes_nowhere_until_the_platform_verifies_it(
         await platform_client.post("/api/platform/whatsapp-numbers/15145550123/verify")
     ).status_code == 404
 
+    # switching the business's WhatsApp channel off stops its verified number routing at once...
+    async with signed_in(a.email) as ca:
+        off = await ca.put(
+            "/api/tenant/channels/whatsapp",
+            json={"config": {"numbers": ["15145550123"]}, "enabled": False},
+        )
+        assert off.status_code == 200
+        assert await db.fetch_all("SELECT tenant_for_whatsapp(%s) AS t", ("15145550123",)) == []
+        on = await ca.put(
+            "/api/tenant/channels/whatsapp",
+            json={"config": {"numbers": ["15145550123"]}, "enabled": True},
+        )
+        assert on.status_code == 200
+        assert [
+            r["t"]
+            for r in await db.fetch_all("SELECT tenant_for_whatsapp(%s) AS t", ("15145550123",))
+        ] == [a.id]
+        # ...and a number the business stops listing is given up: it routes nowhere and is free again
+        gone = await ca.put(
+            "/api/tenant/channels/whatsapp", json={"config": {"numbers": []}, "enabled": True}
+        )
+        assert gone.status_code == 200
+        assert await db.fetch_all("SELECT tenant_for_whatsapp(%s) AS t", ("15145550123",)) == []
+        assert body(await ca.get("/api/tenant/channels"))["channels"]["whatsapp"]["numbers"] == []
+
 
 # ===================================================================== settings, onboarding
 
@@ -568,6 +593,33 @@ async def test_platform_staff_and_business_users_are_different_kinds_of_account(
         ).status_code == 401
     assert (await platform_client.get("/api/controls")).status_code == 401
     assert (await platform_client.get("/api/bids")).status_code == 401
+
+
+async def test_a_business_is_not_left_half_made_when_its_owner_is_refused(
+    db: Database, platform_client: httpx.AsyncClient
+):
+    """An address already in use, or a password too weak, refuses the WHOLE request: no business without an owner."""
+    taken = await new_tenant("occupied")
+    for slug, email, password in (
+        ("takes-it", taken.email, PASSWORD),  # the address belongs to someone else's business
+        ("takes-it", "TAKEN-too " + taken.email, PASSWORD),  # not an address at all
+        ("takes-it", "fresh@weak.example.test", "short"),  # too weak
+    ):
+        r = await platform_client.post(
+            "/api/platform/tenants",
+            json={
+                "slug": slug,
+                "name": "Never Made",
+                "owner_email": email,
+                "owner_password": password,
+            },
+        )
+        assert r.status_code == 422, r.text
+        assert (
+            taken.name not in r.text and "occupied" not in r.text
+        )  # and it says nothing about whose it is
+    listed = body(await platform_client.get("/api/platform/tenants"))["tenants"]
+    assert "takes-it" not in {t["slug"] for t in listed}
 
 
 async def test_platform_staff_create_suspend_and_resume_a_business_and_see_counts_not_content(
