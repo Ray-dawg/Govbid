@@ -23,6 +23,12 @@ working since the backup):
   5. put the business's files back, each checked against its checksum.
 
 Rows that belong to other businesses, or to nobody (the shared tender data), are not read or written at step 4.
+
+A restore never brings back ACCESS. A backup is a picture of an earlier moment: since then a person may have been
+deactivated, a grant revoked, a session ended, a password changed. So the business's sessions and support
+grants are not restored at all, and every restored user comes back DEACTIVATED, except the one owner the operator
+names (``--reactivate-owner``, after confirming who they are some other way). That owner signs in and decides who
+else comes back. The restore says so, in words, in the business's own audit trail and the platform's.
 """
 
 from __future__ import annotations
@@ -35,17 +41,23 @@ import shutil
 import subprocess
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.types.json import Jsonb
 
 SKIP_TABLES = (
     "tenants",
     "platform_audit_log",
 )  # the business's own row, and the platform's trail about it
+# Access, not data: never restored (a session or a grant from the past must not come back to life).
+ACCESS_TABLES = ("sessions", "support_grants")
+# Columns that describe who may sign in right now: left out of the fingerprint, because a restore sets them anew.
+VOLATILE_COLUMNS = {"users": ["is_active", "failed_attempts", "locked_until", "last_login_at"]}
 
 
 class BackupError(RuntimeError):
@@ -127,6 +139,11 @@ def tenant_tables(conn: psycopg.Connection) -> list[str]:
     return ordered
 
 
+def restorable_tables(conn: psycopg.Connection) -> list[str]:
+    """The tables a restore puts back: the business's data, not its access."""
+    return [t for t in tenant_tables(conn) if t not in ACCESS_TABLES]
+
+
 def _columns(conn: psycopg.Connection, table: str) -> list[str]:
     return [
         r[0]
@@ -140,12 +157,13 @@ def _columns(conn: psycopg.Connection, table: str) -> list[str]:
 
 def table_fingerprint(conn: psycopg.Connection, table: str, tenant: uuid.UUID) -> dict[str, Any]:
     """Row count and a checksum of the rows' exact text, whatever order they are read in."""
+    drop = VOLATILE_COLUMNS.get(table, [])
     row = conn.execute(
         sql.SQL(
-            "SELECT count(*), coalesce(md5(string_agg(x::text, E'\\n' ORDER BY x::text)), '') "
-            "FROM {} x WHERE tenant_id = %s"
+            "SELECT count(*), coalesce(md5(string_agg((to_jsonb(x) - %s::text[])::text, E'\\n' "
+            "ORDER BY (to_jsonb(x) - %s::text[])::text)), '') FROM {} x WHERE tenant_id = %s"
         ).format(sql.Identifier(table)),
-        (tenant,),
+        (drop, drop, tenant),
     ).fetchone()
     return {"rows": row[0], "md5": row[1]}
 
@@ -163,7 +181,7 @@ def file_fingerprints(store: Path, tenant: uuid.UUID) -> dict[str, Any]:
 def tenant_manifest(conn: psycopg.Connection, tenant: uuid.UUID, store: Path) -> dict[str, Any]:
     """Everything that says what this business has, comparable between a backup and a live database."""
     tables = {}
-    for t in tenant_tables(conn):
+    for t in restorable_tables(conn):
         fp = table_fingerprint(conn, t, tenant)
         if fp["rows"]:
             tables[t] = fp
@@ -220,7 +238,12 @@ def backup(owner_dsn: str, store: Path, out: Path) -> dict[str, Any]:
             "SELECT id, slug, status FROM tenants WHERE status <> 'deleted' ORDER BY slug"
         ):
             manifests[slug] = {"status": status, **tenant_manifest(conn, tid, out / "documents")}
-    body = {"tool": "govbid.ops.backup", "format": 1, "businesses": manifests}
+    body = {
+        "tool": "govbid.ops.backup",
+        "format": 2,
+        "taken_at": datetime.now(UTC).isoformat(),
+        "businesses": manifests,
+    }
     (out / "manifest.json").write_text(json.dumps(body, indent=1, sort_keys=True), encoding="utf-8")
     digest = hashlib.sha256((out / "database.dump").read_bytes()).hexdigest()
     (out / "database.dump.sha256").write_text(digest + "\n", encoding="utf-8")
@@ -278,8 +301,21 @@ def verify(owner_dsn: str, path: Path) -> dict[str, Any]:
 # ------------------------------------------------------------------------------ restore one business
 
 
-def restore_tenant(owner_dsn: str, path: Path, slug: str, store: Path) -> dict[str, Any]:
-    """Put ONE business's data back from a backup. See the module's description for the steps."""
+def restore_tenant(
+    owner_dsn: str,
+    path: Path,
+    slug: str,
+    store: Path,
+    *,
+    by: str,
+    reactivate_owner: str | None = None,
+) -> dict[str, Any]:
+    """Put ONE business's data back from a backup. See the module's description for the steps.
+
+    ``by`` is the operator doing it (it is written to both audit trails). ``reactivate_owner`` is the email of
+    the one owner who may sign in afterwards; everyone else comes back deactivated."""
+    if not (by or "").strip():
+        raise BackupError("say who is doing the restore (--by): it is written to the audit trails")
     manifest = _check_backup(path)
     if slug not in manifest["businesses"]:
         raise BackupError(f"the backup has no business {slug!r}")
@@ -293,10 +329,11 @@ def restore_tenant(owner_dsn: str, path: Path, slug: str, store: Path) -> dict[s
             if problems:
                 raise BackupError(f"the backup of {slug} is not intact: {problems}")
             # 3. never write over anything
-            tables = tenant_tables(live)
+            everything = tenant_tables(live)
+            tables = restorable_tables(live)
             there = [
                 t
-                for t in tables
+                for t in everything
                 if live.execute(
                     sql.SQL("SELECT 1 FROM {} WHERE tenant_id = %s LIMIT 1").format(
                         sql.Identifier(t)
@@ -310,7 +347,7 @@ def restore_tenant(owner_dsn: str, path: Path, slug: str, store: Path) -> dict[s
                 )
             if (store / "tenants" / str(tenant)).exists():
                 raise BackupError(f"{slug} still has stored files: nothing is restored over them")
-            others_before = _others(live, tables, tenant)
+            others_before = _others(live, everything, tenant)
             # 4. the rows, in one transaction
             try:
                 with live.transaction():
@@ -335,6 +372,22 @@ def restore_tenant(owner_dsn: str, path: Path, slug: str, store: Path) -> dict[s
                         )
                     for t in tables:
                         _copy(src, live, t, "tenant_id", tenant)
+                    # access does not come back: everyone is deactivated; only the named owner may be let in
+                    live.execute(
+                        "UPDATE users SET is_active = false, failed_attempts = 0, locked_until = NULL "
+                        "WHERE tenant_id = %s",
+                        (tenant,),
+                    )
+                    if reactivate_owner:
+                        n = live.execute(
+                            "UPDATE users SET is_active = true WHERE tenant_id = %s AND role = 'owner' "
+                            "AND lower(email) = lower(%s)",
+                            (tenant, reactivate_owner.strip()),
+                        ).rowcount
+                        if n != 1:
+                            raise BackupError(
+                                f"{reactivate_owner!r} is not an owner of {slug} in this backup"
+                            )
                     for t in guarded:
                         live.execute(
                             sql.SQL("ALTER TABLE {} ENABLE TRIGGER USER").format(sql.Identifier(t))
@@ -347,20 +400,54 @@ def restore_tenant(owner_dsn: str, path: Path, slug: str, store: Path) -> dict[s
                     problems = _differences(want, got)
                     if problems:
                         raise BackupError(f"the restored rows do not match the backup: {problems}")
-                    if _others(live, tables, tenant) != others_before:
+                    if _others(live, everything, tenant) != others_before:
                         raise BackupError("another business's rows changed during the restore")
+                    # say what was done, in both audit trails (the business's chain simply continues)
+                    note = {
+                        "backup": path.name,
+                        "backup_taken_at": manifest.get("taken_at"),
+                        "restored_by": by.strip(),
+                        "rows_restored": sum(v["rows"] for v in want["tables"].values()),
+                        "sessions_restored": 0,
+                        "support_grants_restored": 0,
+                        "users_deactivated": True,
+                        "owner_reactivated": reactivate_owner,
+                    }
+                    live.execute(
+                        "INSERT INTO audit_log (tenant_id, event_type, actor, subject, detail) "
+                        "VALUES (%s, 'tenant', %s, 'restored_from_backup', %s)",
+                        (tenant, f"operator:{by.strip()}", Jsonb(note)),
+                    )
+                    live.execute(
+                        "INSERT INTO platform_audit_log (event_type, actor, tenant_id, subject, detail) "
+                        "VALUES ('tenant', %s, %s, 'tenant_restored', %s)",
+                        (f"operator:{by.strip()}", tenant, Jsonb(note)),
+                    )
             except BackupError:
                 raise
             except psycopg.Error as exc:
                 raise BackupError(
                     f"the database refused the restore (nothing was changed): {exc}"
                 ) from None
+            people = [
+                {"email": r[0], "role": r[1], "active": r[2]}
+                for r in live.execute(
+                    "SELECT email, role, is_active FROM users WHERE tenant_id = %s ORDER BY email",
+                    (tenant,),
+                )
+            ]
         # 5. the files, each checked
         restored = _restore_files(path / "documents", store, tenant, want["files"])
         return {
             "tenant_id": str(tenant),
             "tables": {t: v["rows"] for t, v in want["tables"].items()},
             "files": restored,
+            "users": people,
+            "access": (
+                "No session or support grant was restored, and every user came back deactivated"
+                + (f" except the owner {reactivate_owner}" if reactivate_owner else "")
+                + ". Passwords are those of the backup: ask the owner to change theirs."
+            ),
         }
     finally:
         _drop(owner_dsn, name)
@@ -442,6 +529,13 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("restore-tenant", help="put one business's data back from a backup")
     r.add_argument("--backup", required=True, type=Path)
     r.add_argument("--slug", required=True)
+    r.add_argument(
+        "--by", required=True, help="who is doing the restore (written to the audit trails)"
+    )
+    r.add_argument(
+        "--reactivate-owner", default=None, metavar="EMAIL",
+        help="the one owner who may sign in afterwards (everyone else comes back deactivated)",
+    )  # fmt: skip
     args = p.parse_args(argv)
     s = get_settings()
     owner, store = s.migration_database_url(), Path(s.DOCUMENT_STORE_DIR)
@@ -451,7 +545,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             result = verify(owner, args.backup)
         else:
-            result = restore_tenant(owner, args.backup, args.slug, store)
+            result = restore_tenant(
+                owner,
+                args.backup,
+                args.slug,
+                store,
+                by=args.by,
+                reactivate_owner=args.reactivate_owner,
+            )
     except BackupError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -13,6 +13,7 @@ import shutil
 import uuid
 from pathlib import Path
 
+import httpx
 import psycopg
 import pytest
 from psycopg import sql
@@ -22,6 +23,7 @@ from govbid.db import Database
 from govbid.ops import backup as ops
 from govbid.ops.backup import BackupError
 
+from .conftest import make_app
 from .tenancy_helpers import signed_in
 from .test_tenancy_lifecycle import make_business, owner
 
@@ -76,6 +78,10 @@ def manifest(db: Database, tenant: uuid.UUID, store: Path) -> dict:
 async def drill(db: Database, store: Path, tmp_path: Path):
     a = await make_business(db, "drill-a", "Drill Alpha Ltd.")
     b = await make_business(db, "drill-b", "Drill Bravo Inc.")
+    # access that exists at the moment of the backup: a signed-in session and a support grant the owner gave
+    async with signed_in(a.email) as c:
+        made = await c.post("/api/tenant/support-grants", json={"reason": "help me", "hours": 48})
+        assert made.status_code == 201
     out = tmp_path / "backup-1"
     body = ops.backup(db.owner_dsn, store, out)  # type: ignore[attr-defined]
     return a, b, out, body
@@ -136,14 +142,17 @@ async def test_one_business_comes_back_exactly_and_the_other_is_untouched(
     b_before = manifest(db, b.id, store)
     assert b_before["tables"] != body["businesses"]["drill-b"]["tables"]  # B really has moved on
 
-    result = ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+    result = ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     assert result["tenant_id"] == str(a.id) and result["files"] >= 1
 
     now = manifest(db, a.id, store)
-    assert now["tables"] == want_a["tables"], (
-        "a table of the restored business differs from the backup"
-    )
-    assert now["audit"] == want_a["audit"] and now["audit"]["chain_intact"] is True
+    # every table is as it was, except the audit trail, which gained exactly one entry: the restore itself
+    assert {k: v for k, v in now["tables"].items() if k != "audit_log"} == {
+        k: v for k, v in want_a["tables"].items() if k != "audit_log"
+    }, "a table of the restored business differs from the backup"
+    assert now["tables"]["audit_log"]["rows"] == want_a["tables"]["audit_log"]["rows"] + 1
+    assert now["audit"]["tip_seq"] == want_a["audit"]["tip_seq"] + 1
+    assert now["audit"]["chain_intact"] is True
     assert now["files"] == want_a["files"]
     assert manifest(db, b.id, store) == b_before, "restoring A changed B"
     with tenant_scope(b.id):
@@ -166,12 +175,100 @@ async def test_one_business_comes_back_exactly_and_the_other_is_untouched(
         )
 
 
+async def test_a_restore_never_brings_back_access_and_says_so_in_both_audit_trails(
+    drill, db: Database, store: Path
+):
+    a, b, out, _ = drill
+    with owner(db) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM sessions WHERE tenant_id = %s", (a.id,)).fetchone()[
+                0
+            ]
+            >= 1
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM support_grants WHERE tenant_id = %s", (a.id,)
+            ).fetchone()[0]
+            == 1
+        )
+    wipe(db, a.id, store)
+    result = ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="ops@platform.test")  # type: ignore[attr-defined]
+    with owner(db) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM sessions WHERE tenant_id = %s", (a.id,)).fetchone()[
+                0
+            ]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM support_grants WHERE tenant_id = %s", (a.id,)
+            ).fetchone()[0]
+            == 0
+        )
+        assert conn.execute(
+            "SELECT count(*) FILTER (WHERE is_active), count(*) FROM users WHERE tenant_id = %s",
+            (a.id,),
+        ).fetchone() == (0, 1)
+        # the other business's own people were not touched
+        assert (
+            conn.execute(
+                "SELECT bool_and(is_active) FROM users WHERE tenant_id = %s", (b.id,)
+            ).fetchone()[0]
+            is True
+        )
+        mine = conn.execute(
+            "SELECT actor, detail FROM audit_log WHERE tenant_id = %s AND subject = 'restored_from_backup'",
+            (a.id,),
+        ).fetchall()
+        theirs = conn.execute(
+            "SELECT actor, detail FROM platform_audit_log WHERE tenant_id = %s AND subject = 'tenant_restored'",
+            (a.id,),
+        ).fetchall()
+    assert len(mine) == 1 and len(theirs) == 1 and mine[0][0] == "operator:ops@platform.test"
+    note = mine[0][1]
+    assert (
+        note["sessions_restored"] == 0
+        and note["support_grants_restored"] == 0
+        and note["users_deactivated"] is True
+    )
+    assert note["backup"] == "backup-1" and note["backup_taken_at"] and note["rows_restored"] > 10
+    assert result["users"] == [{"email": a.email, "role": "owner", "active": False}]
+    assert "deactivated" in result["access"] and "change theirs" in result["access"]
+    # nobody can sign in until the operator lets one named owner back
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=make_app()), base_url="http://t"
+    ) as c:
+        r = await c.post("/api/auth/login", json={"email": a.email, "password": a.password})
+        assert r.status_code == 401
+
+
+async def test_the_operator_can_let_one_named_owner_back_and_only_an_owner_of_that_business(
+    drill, db: Database, store: Path
+):
+    a, _, out, _ = drill
+    wipe(db, a.id, store)
+    with pytest.raises(BackupError, match="is not an owner"):
+        ops.restore_tenant(  # type: ignore[attr-defined]
+            db.owner_dsn, out, "drill-a", store, by="op", reactivate_owner="someone@else.example"
+        )
+    assert manifest(db, a.id, store)["tables"] == {}  # refused, and rolled back
+    with pytest.raises(BackupError, match="who is doing"):
+        ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by=" ")  # type: ignore[attr-defined]
+    ops.restore_tenant(
+        db.owner_dsn, out, "drill-a", store, by="op", reactivate_owner=a.email.upper()
+    )  # type: ignore[attr-defined]
+    async with signed_in(a.email) as c:
+        assert (await c.get("/api/bids")).json()["count"] >= 1
+
+
 async def test_a_restored_business_signs_in_and_carries_on_with_the_chain_unbroken(
     drill, db: Database, store: Path
 ):
     a, _, out, _ = drill
     wipe(db, a.id, store)
-    ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+    ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="op", reactivate_owner=a.email)  # type: ignore[attr-defined]
     async with signed_in(a.email) as c:
         bids = (await c.get("/api/bids")).json()
         assert bids["count"] >= 1  # its bid is back
@@ -195,16 +292,16 @@ async def test_nothing_is_ever_restored_over_a_business_that_still_has_data(
     a, _, out, _ = drill
     before = manifest(db, a.id, store)
     with pytest.raises(BackupError, match="still has data"):
-        ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     assert manifest(db, a.id, store) == before
     wipe(db, a.id, store)
     # rows are gone but a stray file is not: also refused
     (store / "tenants" / str(a.id)).mkdir(parents=True)
     (store / "tenants" / str(a.id) / "stray").write_bytes(b"x")
     with pytest.raises(BackupError, match="stored files"):
-        ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     with pytest.raises(BackupError, match="no business"):
-        ops.restore_tenant(db.owner_dsn, out, "nobody", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, out, "nobody", store, by="test-operator")  # type: ignore[attr-defined]
 
 
 async def test_a_restore_that_fails_part_way_changes_nothing(
@@ -223,7 +320,7 @@ async def test_a_restore_that_fails_part_way_changes_nothing(
 
     monkeypatch.setattr(ops, "_copy", fail_on_the_fifth_table)
     with pytest.raises(BackupError, match="nothing was changed"):
-        ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     assert len(calls) == 5
     assert manifest(db, a.id, store)["tables"] == {}  # still nothing: not half of it
     assert not (store / "tenants" / str(a.id)).exists()
@@ -236,7 +333,7 @@ async def test_a_restore_that_fails_part_way_changes_nothing(
             == 0
         )
     monkeypatch.setattr(ops, "_copy", real)  # the fault is gone: the same restore now succeeds
-    ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+    ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     assert manifest(db, a.id, store)["audit"]["chain_intact"] is True
 
 
@@ -262,7 +359,7 @@ async def test_a_damaged_or_doctored_backup_is_refused(
         ops.verify(db.owner_dsn, lie)  # type: ignore[attr-defined]
     wipe(db, a.id, store)
     with pytest.raises(BackupError, match="not intact"):
-        ops.restore_tenant(db.owner_dsn, lie, "drill-a", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, lie, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     assert manifest(db, a.id, store)["tables"] == {}  # refused before anything was written
     # a file in the backup that no longer matches its checksum
     tampered = tmp_path / "tampered"
@@ -272,7 +369,7 @@ async def test_a_damaged_or_doctored_backup_is_refused(
     )
     victim.write_bytes(b"not what was backed up")
     with pytest.raises(BackupError, match="not intact"):
-        ops.restore_tenant(db.owner_dsn, tampered, "drill-a", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, tampered, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
 
 
 async def test_a_business_deleted_for_good_cannot_be_restored(drill, db: Database, store: Path):
@@ -285,6 +382,6 @@ async def test_a_business_deleted_for_good_cannot_be_restored(drill, db: Databas
     backdate(db, a.id)
     await lifecycle.delete_due()
     with pytest.raises(BackupError, match="deleted for good"):
-        ops.restore_tenant(db.owner_dsn, out, "drill-a", store)  # type: ignore[attr-defined]
+        ops.restore_tenant(db.owner_dsn, out, "drill-a", store, by="test-operator")  # type: ignore[attr-defined]
     assert manifest(db, a.id, store)["tables"] == {}
     assert os.path.exists(out / "manifest.json")
