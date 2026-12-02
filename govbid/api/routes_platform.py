@@ -27,7 +27,7 @@ from govbid.config import get_settings
 from govbid.db import get_db
 from govbid.db.scope import platform_scope, tenant_scope
 from govbid.safety import audit
-from govbid.tenancy import lifecycle, platform_auth, support
+from govbid.tenancy import lifecycle, metering, platform_auth, support
 from govbid.tenancy import service as tenants
 from govbid.tenancy.platform_auth import StaffPrincipal
 
@@ -255,6 +255,30 @@ async def delete_for_good(tenant_id: str, staff: StaffPrincipal = Depends(requir
 async def usage(days: int = Query(1, ge=1, le=90), _: StaffPrincipal = Depends(require_staff)):
     since = datetime.now(UTC) - timedelta(days=days)
     return {"since": since, "usage": await tenants.usage(since)}
+
+
+@protected.get("/metering")
+async def metering_report(
+    start: str = Query(
+        ...,
+        description="start of the period, inclusive (a date, or a date and time with an offset)",
+    ),
+    end: str = Query(..., description="end of the period, exclusive"),
+    format: Literal["json", "csv"] = Query("json"),
+    _: StaffPrincipal = Depends(require_staff),
+):
+    """Per-business usage for billing: counts and sums, never content. The period is [start, end) in UTC."""
+    try:
+        report = await metering.platform_report(start, end)
+    except metering.PeriodError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if format == "csv":
+        return Response(
+            content=metering.to_csv(report), media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="govbid-usage.csv"',
+                     "X-Report-SHA256": report["report_sha256"]},
+        )  # fmt: skip
+    return report
 
 
 @protected.get("/health")

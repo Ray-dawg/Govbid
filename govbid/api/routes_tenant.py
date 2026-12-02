@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from govbid.api.deps import require_owner, require_user
@@ -18,7 +18,7 @@ from govbid.auth.passwords import WeakPassword
 from govbid.auth.service import Principal
 from govbid.config import ConfigError
 from govbid.db import get_db
-from govbid.tenancy import channels, onboarding, support
+from govbid.tenancy import channels, metering, onboarding, support
 from govbid.tenancy import service as tenants
 from govbid.tenancy import settings as tenant_settings
 
@@ -201,6 +201,30 @@ async def revoke_grant(grant_id: str, principal: Principal = Depends(require_own
     if not done:
         raise HTTPException(status_code=404, detail="No active grant with that id")
     return {"revoked": True}
+
+
+# ------------------------------------------------------------------------------ usage
+
+
+@router.get("/tenant/usage")
+async def my_usage(
+    start: str = Query(..., description="start of the period, inclusive"),
+    end: str = Query(..., description="end of the period, exclusive"),
+    format: Literal["json", "csv"] = Query("json"),
+    principal: Principal = Depends(require_user),
+):
+    """This business's own usage in a period (model calls and tokens, what it did): the same numbers the platform
+    would bill from. It can see nothing but its own."""
+    try:
+        report = await metering.tenant_report(principal.tenant_id, start, end)
+    except metering.PeriodError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if format == "csv":
+        return Response(
+            content=metering.to_csv(report), media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="usage.csv"'},
+        )  # fmt: skip
+    return report
 
 
 # ------------------------------------------------------------------------------ export

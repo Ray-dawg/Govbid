@@ -224,3 +224,56 @@ END;
 $$;
 REVOKE ALL ON FUNCTION tenants_due_for_deletion() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION tenants_due_for_deletion() TO govbid_app;
+
+-- ---------------------------------------------------------------------------
+-- 5. usage metering for billing: counts and sums per business, never content
+-- ---------------------------------------------------------------------------
+-- Model usage per business and model over [p_from, p_to). A call with no price is counted as unpriced, never as
+-- free: the report says how many there were so nobody bills a number that is missing part of itself.
+CREATE OR REPLACE FUNCTION platform_metering_llm(p_from timestamptz, p_to timestamptz)
+RETURNS TABLE (tenant_id uuid, model text, calls bigint, input_tokens bigint, output_tokens bigint,
+               cost_usd numeric, unpriced_calls bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NOT app_is_platform() THEN
+        RAISE EXCEPTION 'platform scope required' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN QUERY
+    SELECT u.tenant_id, u.model, count(*), coalesce(sum(u.input_tokens), 0)::bigint,
+           coalesce(sum(u.output_tokens), 0)::bigint, coalesce(sum(u.cost_usd), 0),
+           count(*) FILTER (WHERE u.cost_usd IS NULL)
+      FROM llm_usage u WHERE u.occurred_at >= p_from AND u.occurred_at < p_to
+     GROUP BY u.tenant_id, u.model ORDER BY u.tenant_id, u.model;
+END;
+$$;
+
+-- What a business did in the period: bids started, packages built, submissions (real and rehearsed), documents
+-- uploaded, jobs run, and how many people it has. Counts only.
+CREATE OR REPLACE FUNCTION platform_metering_activity(p_from timestamptz, p_to timestamptz)
+RETURNS TABLE (tenant_id uuid, bids_started bigint, packages_built bigint, submissions_sent bigint,
+               submissions_rehearsed bigint, documents_uploaded bigint, jobs_finished bigint,
+               active_users bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NOT app_is_platform() THEN
+        RAISE EXCEPTION 'platform scope required' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN QUERY
+    SELECT t.id,
+           (SELECT count(*) FROM bid_state b WHERE b.tenant_id = t.id AND b.created_at >= p_from AND b.created_at < p_to),
+           (SELECT count(*) FROM submission_packages p WHERE p.tenant_id = t.id AND p.created_at >= p_from AND p.created_at < p_to),
+           (SELECT count(*) FROM submissions s WHERE s.tenant_id = t.id AND s.mode = 'live' AND s.status = 'sent'
+               AND s.created_at >= p_from AND s.created_at < p_to),
+           (SELECT count(*) FROM submissions s WHERE s.tenant_id = t.id AND s.status = 'rehearsed'
+               AND s.created_at >= p_from AND s.created_at < p_to),
+           (SELECT count(*) FROM tender_documents d WHERE d.tenant_id = t.id AND d.origin = 'upload'
+               AND d.created_at >= p_from AND d.created_at < p_to),
+           (SELECT count(*) FROM jobs j WHERE j.tenant_id = t.id AND j.finished_at >= p_from AND j.finished_at < p_to),
+           (SELECT count(*) FROM users u WHERE u.tenant_id = t.id AND u.is_active)
+      FROM tenants t WHERE t.status <> 'deleted' ORDER BY t.id;
+END;
+$$;
+REVOKE ALL ON FUNCTION platform_metering_llm(timestamptz, timestamptz),
+                       platform_metering_activity(timestamptz, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION platform_metering_llm(timestamptz, timestamptz),
+                          platform_metering_activity(timestamptz, timestamptz) TO govbid_app;
