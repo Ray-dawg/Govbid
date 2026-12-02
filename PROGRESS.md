@@ -4,8 +4,10 @@ Working rules: read `STATUS_REPORT.md`, this file, and `OPEN_QUESTIONS.md` at th
 session; do the next incomplete phase only; branch `phase-N-<name>`; stop when the phase's exit
 criteria pass. `STATUS_REPORT.md` is the audit of the starting point and is not edited.
 
-**Owner actions and open questions from every phase are filed in `DEFERRED_TO_DEPLOYMENT.md`** (to be settled at
-deployment / "full testing"; each has a conservative default until then).
+**Owner actions are filed in `PLATFORM_OPERATOR_CHECKLIST.md` (for the operator of the service) and
+`TENANT_ONBOARDING_CHECKLIST.md` (for each business); every open question is marked PLATFORM, TENANT or OBSOLETE in
+`OPEN_QUESTIONS.md`.** `DEFERRED_TO_DEPLOYMENT.md` is now a pointer to those. Each has a conservative default until
+settled.
 
 Evidence tags: **[V]** verified by running it here, **[R]** by reading code only, **[U]** could not be
 verified in this environment.
@@ -24,7 +26,89 @@ verified in this environment.
 | 7 | Assembly and submission adapters (W13, W14) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-7-submission` |
 | 8 | Deadlines, notifications, tracking (W18) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-8-tracking` |
 | 9 | Frontend (W19) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9-frontend` |
+| 9M | Multi-tenancy | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9m-multitenancy` |
 | 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+
+## Phase 9M: Multi-tenancy
+
+Branch `phase-9m-multitenancy` (on top of `phase-9-frontend`; nothing pushed or merged). GovBid is now a service for
+several businesses (tenants), each bidding under its own legal entity. Nothing real was reachable: no real send, no
+production credential, no remote database, no deploy.
+
+**Baseline first.** Before any change: one clean, uninterrupted full backend run, **1148 passed in 906.53 s, exit 0**
+(this replaces the Phase 9 run that had one fixture timeout during a machine sleep). **[V]**
+
+### Exit criteria and evidence
+
+| Criterion | Result | How verified |
+|---|---|---|
+| Isolation enforced by the database | Every tenant-owned table has `tenant_id` and row-level security (the application role owns nothing, so it is bound by it); shared tender data is read-only to a business; the platform's own tables are closed to it. The application connects as `govbid_app` (not a superuser, `NOBYPASSRLS`, owns nothing) and refuses to start as any role row security does not bind (never in production). The tenant is set per transaction (`SET LOCAL app.tenant_id`) from the session or the job, never from a client value. No tenant set means no rows. | **[V]** `test_tenancy_isolation.py` (111), `test_tenancy_role.py` (21) |
+| A cross-tenant suite that fails if a table is added without a policy | Every table is classified in `govbid/tenancy/registry.py` as TENANT, MIXED (shared when `tenant_id` is NULL, written only by platform work), SHARED, PLATFORM or SYSTEM, and the guard checks the policy each kind requires. Business B cannot read, list, change, insert as, or detect business A's rows in any table or through any route: a sweep over **every API route** (a route that is not swept must be explained), guessed identifiers, search, the copilot and file downloads. A viewer of B is just as blind, and A still sees everything the sweep hid from B (so the test cannot pass by hiding everything). | **[V]** `test_the_guard_fails_when_a_table_is_added_without_a_policy`; `test_tenancy_isolation.py`, `test_tenancy_routes.py` (4), `test_tenancy_api.py` (29), `test_tenancy_files.py` (14) |
+| Tender text and a business's own upload each try to make an agent read another business's data, and fail | Tools are bound to one business when built; none takes a business or bid as an argument and every one rejects unknown fields; a model that names another business gets a refusal; a run built for one business cannot use a tool in another's scope; there is no run without a business; vector search filters by business in the query itself; what a run stores belongs to its business; the copilot answers from its own business's data only. | **[V]** `test_tenancy_agents.py` (10) with a scripted model (the only fake) |
+| The application database role cannot bypass row-level security | It owns nothing, cannot take row security or a guard away, cannot hand out access, turning row security off for the table does not turn it off for this role, a connection that names no tenant sees nothing, and the application refuses to start as a role row security does not bind. | **[V]** `test_tenancy_role.py` (21) |
+| Two businesses run the same tender through every stage in dry-run, concurrently, with different facts and rate cards; the overlap rule fires | Each business's model saw only its own marker facts and rates; neither's output, prompts, drafts, price or package contain a byte of the other's (every row of both businesses is scanned from an owner connection); the platform's registry records that both bid on the solicitation, neither is shown the other, and a bid that overlaps another is kept off the unattended path. | **[V]** `test_tenancy_pipeline.py` (6) |
+| Suspend and both kill-switch levels stop in-flight jobs | A business's own kill switch, the platform's, and suspension each stop work already running, and a suspended business is not offered to a worker at all. | **[V]** `test_each_way_of_stopping_a_business_stops_work_already_running`, `test_a_suspended_business_is_not_offered_to_a_worker_at_all` |
+| Files | Storage is `shared/ab/cd/<sha>` and `tenants/<id>/ab/cd/<sha>`; the tenant in the path is the scope's, never an argument; the same bytes from two businesses are two files; there is no URL to a file (downloads go through the API, which finds the row under row security first); a key is only ever a checksum. | **[V]** `test_tenancy_files.py` (14) |
+| Controls at two levels | Per business: kill switch, dry-run, budgets, value cap, autonomous channels. Platform: a global kill switch and a budget ceiling over all businesses, both overriding. A new business starts with **dry-run on, budgets 0, no channels, an empty knowledge base and autodrive off**. The platform ceiling defaults to 0 too (OPEN_QUESTIONS 103). | **[V]** `test_tenancy_api.py`, `test_tenancy_pipeline.py` |
+| Channels per business | Each business has its own bid mailbox, sending domain and alert recipients; the mailbox password is encrypted at rest (Fernet, the ciphertext names its tenant) and never returned by the API; a bid is sent only from the mailbox whose registered legal name is the one on the package (a mismatch is a hard failure). | **[V]** `test_tenancy_api.py` against a loopback SMTP server; **[U]** no real mailbox |
+| Platform admin | Staff (own accounts, sessions and cookies) create, suspend and export a business and see usage, health and overlaps; no access to bid content without an active, time-limited, audited support grant. The platform audit log records admin actions and support access; a business reads its own audit log, tamper-evident per business (hash chain). | **[V]** `test_tenancy_api.py` |
+| Frontend | Tenant-scoped sessions in an HttpOnly SameSite=Strict cookie with a CSRF double-submit token (OPEN_QUESTIONS 85 is resolved); owner screens for users and roles (owner / approver / viewer); an onboarding checklist (legal name, facts, rate card, mailbox, budgets); a separate platform admin area. | **[V]** frontend tests (184), the running dev stack (cookie login, CSRF 403 then 200, a business session gets 401 from the platform API, the second business sees no bids of the first) |
+| Migration | Migration 019 turns the single operator's data into tenant number one, forward only. The audit chain still verifies and a new event extends it; controls, users, facts, rates and bids carry over; a business created afterwards starts empty and sees none of it. | **[V]** `test_tenancy_migration.py` on a hand-populated legacy database built from migrations 000 to 018; the dev database was migrated in place after a backup |
+| Open questions classified; checklists rewritten | Every item 1 to 94 is marked PLATFORM, TENANT or OBSOLETE (counting items 95 to 108, which this phase added and all marked PLATFORM: 77 PLATFORM, 22 TENANT, 9 OBSOLETE). `DEFERRED_TO_DEPLOYMENT.md` is split into `PLATFORM_OPERATOR_CHECKLIST.md` and `TENANT_ONBOARDING_CHECKLIST.md` and is now a pointer. | **[R]** each claim checked against the code when written |
+| Full run, in one uninterrupted pass on commit `e0cbaec` | **Backend 1344 passed in 1151.89 s (exit 0)** (the 1148 baseline plus 196 new tenancy tests). `ruff check .` and `ruff format --check .` clean. **Frontend: `tsc` clean; `eslint` 0 errors (31 warnings); 184 tests pass (13 files); strict `next build` passes.** The machine was kept awake for the run. | **[V]** |
+
+### What changed
+
+* **Migration 019** (`govbid/db/migrations/019_multitenancy.sql`, generated and checked in): tenants, platform staff,
+  sessions and audit log, platform controls, the bid registry, support grants, WhatsApp numbers, per-tenant settings,
+  channels and matches; `tenant_id` and policies on every table; per-tenant keys (audit chain, controls, bid state);
+  SECURITY DEFINER helpers that each answer one narrow question (login lookup, is anyone else bidding, which business
+  owns this number); triggers that stop a row pointing at a row its writer cannot see.
+* **`govbid/db/scope.py` and `govbid/tenancy/`**: the scope, registry, service, channels, onboarding, support grants,
+  platform auth, tenant settings (interest filter, minimum hours to close, alert level) and fan-out.
+* **Pipeline split**: ingestion, parsing, classification and requirement extraction are platform work with no tenant
+  (extraction is a pure function of the tender); matching tenders to a business, hard stops, drafting, pricing,
+  packaging and sending are each business's own, in its scope.
+* **API and UI**: cookie sessions with CSRF; roles; `routes_tenant`, `routes_platform`; owner and platform screens.
+* **`scripts/dev_stack.py`**: two demo businesses and a platform staff account, connecting as `govbid_app`.
+
+### Review findings found and fixed during this phase
+
+Two automated reviews of the committed migration found real defects, both fixed and pinned by the migration test (each
+fails against the previous migration): (1) documents unpacked from the operator's upload (`origin = 'archive'`) and
+everything worked out over a public tender that carries a private document (requirements, extractions,
+classification) stayed shared, so a new business could read text the operator had uploaded; (2) reassigning such a
+tender's preparation to tenant one would have stopped the platform ever preparing it again (the table is keyed by the
+tender alone), so the shared row is now dropped and made again from the public documents. Earlier in the phase: an
+owner who was refused (weak password, duplicate email) used to leave a half-made business behind; a WhatsApp number was
+routed by a business whose channel was disabled; legacy private tenders stayed shared; the append-only classification
+guard blocked the backfill. Each has a test.
+
+### Deferred / not verified
+
+* **[U] Migration 019 on a copy of a real populated database.** It was tested on a hand-built legacy database and in
+  place on the local dev database after a backup. A copy of the dev data directory did not start in the time allowed (the
+  embedded server's start timeout, slow disk), so that route was abandoned; a copy of the real data is the operator's
+  first step (PLATFORM_OPERATOR_CHECKLIST Part 2).
+* **[R] Documents stored before tenancy are not moved on disk** (OPEN_QUESTIONS 102): reads fail closed until the
+  operator moves them into `shared/` or `tenants/<tenant one>/`. Not scripted.
+* **[R]** Isolation rests on the database role and a per-transaction setting. An attacker with arbitrary SQL as the
+  application role could set the tenant himself; nothing builds SQL from a client value, but that is a reading, not a
+  proof (100). Volume and timing are shared (101).
+* **[U]** No real mailbox, WhatsApp account, model or provider was used; the email adapter has only talked to a loopback
+  SMTP server. CI has never run. Screen-reader and cross-browser checks are not done (91).
+* The same-tender overlap rule leaks one bit (a held bid says "platform policy: a person releases this bid") (95).
+  Deletion and retention are not built, on instruction (97). No forced password change or multi-factor sign-in (107).
+* A scratch mutation script committed by mistake in an earlier commit was removed.
+
+### Owner actions for Phase 9M
+
+* Decide the PLATFORM items in `OPEN_QUESTIONS.md`, in particular **95** (overlap policy), **96** (suspension),
+  **97** (deletion and retention, filed as an owner decision), **98** (WhatsApp number verification), **104** (one shared
+  model key), **106** (support grants) and **108** (roles).
+* Work through `PLATFORM_OPERATOR_CHECKLIST.md`; each business then works through `TENANT_ONBOARDING_CHECKLIST.md`.
+* To look at it yourself: `python scripts/dev_stack.py`, then `cd frontend && npm run dev`; sign in as
+  `dev@example.test` or `other@example.test`, and as `staff@example.test` at `/platform` (the script prints the password).
 
 ## Phase 9: The web app (W19)
 
