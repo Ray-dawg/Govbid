@@ -99,6 +99,11 @@ def populate(owner_dsn: str) -> dict[str, Any]:
             "rationale, evidence, documents_complete, language, autonomous_eligible, decided_by) "
             "VALUES (%s, %s, 'd', 'DIRECT', %s, 'v1', 'because', %s::jsonb, true, 'en', %s, %s)"
         )
+        for key in ("feed", "clean", "private"):
+            c.execute(
+                "INSERT INTO tender_preparations (rfp_id, status, content_hash) VALUES (%s, 'done', 'h')",
+                (ids[key],),
+            )
         evidence = json.dumps([{"label": "DIRECT", "rule": "legacy"}])
         c.execute(cls, (ids["feed"], "h-feed", "rules", evidence, True, "rules"))
         c.execute(cls, (ids["feed"], "h-feed", "human", evidence, False, "ray"))
@@ -235,6 +240,15 @@ async def test_the_operators_data_becomes_tenant_one_and_nothing_private_becomes
         # and the shared pipeline makes the shared copy again; a tender with no private document keeps its own
         reqs = dict(c.execute("SELECT description, tenant_id FROM requirements").fetchall())
         assert reqs == {"rule from my upload": ONE, "my own requirement": ONE, "clean rule": None}
+        # a tender's preparation is keyed by the tender alone: a shared tender that carries a private document
+        # loses its old shared row (the platform makes it again from the public documents), so it cannot be left
+        # holding tenant one's; a clean shared tender keeps its own; tenant one's own tender keeps theirs
+        preps = dict(
+            c.execute(
+                "SELECT r.title, p.tenant_id FROM tender_preparations p JOIN rfps r ON r.id = p.rfp_id"
+            ).fetchall()
+        )
+        assert preps == {"Clean feed tender": None, "A PDF the operator forwarded": ONE}
         cls_rows = c.execute(
             "SELECT r.title, k.method, k.tenant_id FROM classifications k JOIN rfps r ON r.id = k.rfp_id"
         ).fetchall()

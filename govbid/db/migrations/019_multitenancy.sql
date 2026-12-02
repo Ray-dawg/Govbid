@@ -345,8 +345,13 @@ BEGIN
     UPDATE classifications SET tenant_id = one
      WHERE method <> 'rules' OR rfp_id IN (SELECT id FROM _private_rfps);
     ALTER TABLE classifications ENABLE TRIGGER USER;
+    -- A tender's preparation is keyed by the tender alone. The platform prepares every shared tender with no
+    -- tenant, so a shared tender must not be left holding tenant one's row (the platform could never write its own
+    -- again): its old row is dropped and made again from the public documents. Only tenant one's own tenders keep theirs.
+    DELETE FROM tender_preparations
+     WHERE rfp_id IN (SELECT id FROM _private_rfps) AND rfp_id IN (SELECT id FROM rfps WHERE tenant_id IS NULL);
     UPDATE tender_preparations SET tenant_id = one
-     WHERE rfp_id IN (SELECT id FROM _private_rfps);
+     WHERE rfp_id IN (SELECT id FROM rfps WHERE tenant_id = one);
 END
 $mig$;
 
