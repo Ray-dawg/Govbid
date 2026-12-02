@@ -1,7 +1,8 @@
 "use client"
 
 import { useState } from "react"
-import { EmptyState, ErrorNote, Note, PageHeader, Pill } from "@/components/kit"
+import { EmptyState, ErrorNote, Note, PageHeader, Panel, Pill } from "@/components/kit"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { fmtDateTime } from "@/lib/format"
 import { platformApi } from "@/lib/platform-api"
@@ -13,6 +14,58 @@ const WINDOWS = [
   { days: 7, label: "Last 7 days" },
   { days: 30, label: "Last 30 days" },
 ]
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/
+
+/** The first and last day of the previous calendar month (UTC), as dates: the usual billing period. */
+export function previousMonth(now: Date = new Date()): { start: string; end: string } {
+  const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+  const iso = (d: Date) => d.toISOString().slice(0, 10)
+  return { start: iso(first), end: iso(next) }
+}
+
+/** What is wrong with the period, in words, or null. The period is [start, end): the end day is not included. */
+export function periodProblem(start: string, end: string): string | null {
+  if (!DAY.test(start) || !DAY.test(end)) return "Give both days as YYYY-MM-DD."
+  if (!(start < end)) return "The period must end after it starts."
+  return null
+}
+
+/** Usage for billing: a fixed period, counts and sums per business, a checksum, as CSV. Nothing is invoiced here. */
+function BillingReport() {
+  const initial = previousMonth()
+  const [start, setStart] = useState(initial.start)
+  const [end, setEnd] = useState(initial.end)
+  const problem = periodProblem(start, end)
+  const href = problem ? undefined : `/api/platform/metering?${new URLSearchParams({ start, end, format: "csv" })}`
+  return (
+    <Panel title="Billing report">
+      <div className="grid gap-3 sm:grid-cols-3 sm:items-end">
+        <div className="grid gap-1.5">
+          <Label htmlFor="bill-start">From (included)</Label>
+          <Input id="bill-start" value={start} onChange={(e) => setStart(e.target.value)} placeholder="2026-03-01" />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="bill-end">Until (not included)</Label>
+          <Input id="bill-end" value={end} onChange={(e) => setEnd(e.target.value)} placeholder="2026-04-01" />
+        </div>
+        {href ? (
+          <a className="inline-flex h-9 items-center justify-center rounded-md border border-ink15 px-3 text-sm text-accent hover:bg-ink05" href={href} download="govbid-usage.csv">
+            Download CSV
+          </a>
+        ) : (
+          <span className="text-sm text-ink50" aria-disabled="true">Download CSV</span>
+        )}
+      </div>
+      {problem && <ErrorNote className="mt-3" error={problem} />}
+      <p className="mt-3 text-[12px] text-ink60">
+        One row per business for the period (UTC): model calls, tokens, cost, what it did. A call with no known price is counted as unpriced and the row says it is
+        incomplete: it is never counted as free. Usage is recorded here; nothing is invoiced.
+      </p>
+    </Panel>
+  )
+}
 
 /** Model usage per business. Counts and amounts only: never what was said. */
 export function UsagePanel() {
@@ -90,6 +143,7 @@ export function UsagePanel() {
           </>
         )}
       </Await>
+      <BillingReport />
     </div>
   )
 }

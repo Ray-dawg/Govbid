@@ -172,3 +172,32 @@ describe("ingestion", () => {
     expect(within(document.body).queryByText(/Started the/)).not.toBeInTheDocument()
   })
 })
+
+
+describe("usage: the billing report", () => {
+  it("offers a CSV for a fixed period, and refuses a period that cannot be billed from", async () => {
+    signedIn({ "GET /platform/usage": { status: 200, body: { since: "2026-03-01T00:00:00Z", usage: [] } } })
+    showPlatform("#/usage")
+    const from = await screen.findByLabelText("From (included)")
+    const until = screen.getByLabelText("Until (not included)")
+    await userEvent.clear(from)
+    await userEvent.type(from, "2026-03-01")
+    await userEvent.clear(until)
+    await userEvent.type(until, "2026-04-01")
+    const link = screen.getByRole("link", { name: "Download CSV" })
+    expect(link).toHaveAttribute("href", "/api/platform/metering?start=2026-03-01&end=2026-04-01&format=csv")
+    await userEvent.clear(until)
+    await userEvent.type(until, "2026-02-01")
+    expect(screen.queryByRole("link", { name: "Download CSV" })).not.toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent("must end after it starts")
+    await userEvent.clear(until)
+    await userEvent.type(until, "next month")
+    expect(screen.getByRole("alert")).toHaveTextContent("YYYY-MM-DD")
+  })
+
+  it("starts on the previous calendar month", async () => {
+    const { previousMonth } = await import("@/components/platform/usage-panel")
+    expect(previousMonth(new Date("2026-04-15T12:00:00Z"))).toEqual({ start: "2026-03-01", end: "2026-04-01" })
+    expect(previousMonth(new Date("2026-01-02T00:00:00Z"))).toEqual({ start: "2025-12-01", end: "2026-01-01" })
+  })
+})
