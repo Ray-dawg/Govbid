@@ -559,12 +559,16 @@ async def test_a_damaged_or_changed_backup_is_refused(
 
 
 async def test_a_manifest_that_lies_is_caught_even_when_the_operator_trusts_the_store(
-    drill, db: Database, store: Path, tmp_path: Path
+    drill, db: Database, store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    """An installation that has NO signing key may be told to trust an unsigned backup (it may be one made before
+    signing was set up); even then the manifest has to agree with the dump."""
     a, _, out, _ = drill
     lie = tmp_path / "lie-unsigned"
     shutil.copytree(out, lie)
     (lie / "signature.hmac").unlink()
+    monkeypatch.setenv("BACKUP_SIGNING_KEY", "")
+    get_settings.cache_clear()
     m = json.loads((lie / "manifest.json").read_text(encoding="utf-8"))
     m["businesses"]["drill-a"]["tables"]["audit_log"]["md5"] = "0" * 32
     (lie / "manifest.json").write_text(json.dumps(m), encoding="utf-8")

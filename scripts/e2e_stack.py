@@ -63,6 +63,26 @@ async def extras(owner_url: str) -> None:
         await close_db()
 
 
+def stop_stale_database() -> None:
+    """A previous run that was stopped hard (the test runner kills this process) leaves its database running and the
+    data directory locked, which makes the next start fail. Stop it before throwing the directory away."""
+    import subprocess
+
+    import pgserver
+
+    data = dev_stack.DATA / "pg"
+    if (data / "postmaster.pid").exists():
+        ctl = (
+            Path(pgserver.__file__).parent
+            / "pginstall"
+            / "bin"
+            / ("pg_ctl.exe" if os.name == "nt" else "pg_ctl")
+        )
+        subprocess.run(
+            [str(ctl), "stop", "-D", str(data), "-m", "immediate"], capture_output=True, check=False
+        )  # noqa: S603
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
@@ -72,6 +92,7 @@ def main() -> int:
             "refusing to run: DATABASE_URL is set. This script only ever uses its own local database."
         )
         return 2
+    stop_stale_database()
     url = dev_stack.start_postgres(True)  # always from scratch
     os.environ["DATABASE_URL"] = dev_stack.app_url(url)
     os.environ["DATABASE_MIGRATION_URL"] = url
