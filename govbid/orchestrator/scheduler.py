@@ -134,6 +134,36 @@ async def delete_closed_businesses() -> None:
         logger.exception("[scheduler] delete_closed_businesses failed")
 
 
+async def verify_audit_chains() -> None:
+    """Check every business's audit chain and the platform's. A broken one is logged as an error, counted in the
+    metrics (govbid_audit_chain_broken_tenants) and raised as an alert: someone changed history."""
+    import time
+
+    from govbid.observability import set_gauge
+
+    try:
+        from govbid.db import get_db
+        from govbid.db.scope import platform_scope
+
+        db = get_db()
+        broken: list[str] = []
+        with platform_scope(actor="system:scheduler"):
+            for r in await db.fetch_all("SELECT id FROM tenants WHERE status <> 'deleted'"):
+                if await db.fetch_all("SELECT * FROM platform_verify_tenant_audit(%s)", (r["id"],)):
+                    broken.append(str(r["id"]))
+            platform_bad = await db.fetch_all("SELECT * FROM platform_audit_verify()")
+        set_gauge(
+            "govbid_audit_chain_broken_tenants", float(len(broken) + (1 if platform_bad else 0))
+        )
+        set_gauge("govbid_audit_chain_checked_timestamp_seconds", time.time())
+        for tid in broken:
+            logger.error("AUDIT CHAIN BROKEN for business %s", tid)
+        if platform_bad:
+            logger.error("AUDIT CHAIN BROKEN for the platform's own log: %s", platform_bad[0])
+    except Exception:
+        logger.exception("[scheduler] verify_audit_chains failed")
+
+
 def setup_scheduler() -> AsyncIOScheduler:
     global _scheduler
     from govbid.config import get_settings
@@ -190,6 +220,17 @@ def setup_scheduler() -> AsyncIOScheduler:
         hour=4,
         id="refresh_benchmarks",
         name="Refresh pricing benchmarks",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        verify_audit_chains,
+        "cron",
+        hour=4,
+        minute=15,
+        id="verify_audit_chains",
+        name="Verify every audit chain",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

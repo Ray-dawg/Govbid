@@ -98,7 +98,8 @@ def _pg_env(dsn: str, database: str | None = None) -> dict[str, str]:
 
 
 def _run(args: list[str], env: dict[str, str]) -> None:
-    done = subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+    # a list of arguments, no shell; the program is pg_dump / pg_restore found by _bin(), the arguments are ours
+    done = subprocess.run(args, env=env, capture_output=True, text=True, check=False)  # noqa: S603
     if done.returncode != 0:
         raise BackupError(
             f"{Path(args[0]).name} failed: {(done.stderr or done.stdout).strip()[:600]}"

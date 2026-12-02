@@ -21,11 +21,19 @@ target-version = "py311"
 extend-exclude = [".venv", "frontend"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = ["E", "F", "W", "I", "B", "UP", "S"]  # S: the security rules (flake8-bandit)
 ignore = [
     "E501",   # line length is enforced by the formatter where it matters
     "B008",   # FastAPI Depends/File/Query defaults
     "UP007",  # keep Optional[...] where Pydantic/FastAPI introspection benefits
     "UP045",
     "UP042",  # (str, Enum) kept deliberately: str() formatting and JSON behaviour are relied on
+    "S101",   # assert: used for invariants the code relies on (the service is never run with python -O)
+    "S608",   # SQL built from strings: replaced by a stronger check, govbid/tests/test_no_dynamic_sql.py, which
+              # lists EVERY place SQL text is assembled (each one reviewed) and fails on a new one
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use fixed throwaway credentials, plain random, and string-built SQL on purpose.
+"govbid/tests/**" = ["S105", "S106", "S311", "S603", "S607"]
+"scripts/**" = ["S105", "S106", "S603", "S607"]

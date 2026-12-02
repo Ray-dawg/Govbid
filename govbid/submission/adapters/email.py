@@ -186,7 +186,7 @@ def smtp_transfer(
         except Exception:  # noqa: BLE001 - the message is already decided one way or the other
             try:
                 smtp.close()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110 - closing a connection that already failed: nothing more to do
                 pass
 
 

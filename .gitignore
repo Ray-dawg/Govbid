@@ -35,3 +35,8 @@ var/
 # Local development stack (embedded database, documents)
 .devdata/
 .playwright-mcp/
+
+# Browser end-to-end stack and its results
+.e2edata/
+frontend/test-results/
+frontend/playwright-report/

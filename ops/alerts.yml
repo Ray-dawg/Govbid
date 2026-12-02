@@ -1,0 +1,85 @@
+# Alert rules for the metrics the service exposes at /api/metrics (Prometheus rule format).
+# Scrape it with:   scrape_configs: - job_name: govbid
+#                     metrics_path: /api/metrics
+#                     authorization: { type: Bearer, credentials_file: /etc/govbid/metrics-token }
+# The test suite (govbid/tests/test_observability.py) checks that every metric named below is one the service
+# really exposes, so a rule cannot quietly watch something that does not exist.
+groups:
+  - name: govbid
+    rules:
+      - alert: GovBidDown
+        expr: up{job="govbid"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: The API is not answering its metrics scrape.
+      - alert: HighServerErrorRate
+        expr: sum(rate(govbid_http_requests_total{status=~"5.."}[5m])) / sum(rate(govbid_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: More than 5% of requests are failing on the server side.
+      - alert: SlowRequests
+        expr: histogram_quantile(0.95, sum by (le) (rate(govbid_http_request_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: The 95th-percentile request takes more than 2 seconds.
+      - alert: JobsNotBeingTaken
+        expr: govbid_oldest_queued_job_age_seconds > 900
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: A runnable job has waited over 15 minutes. The worker is probably not running.
+      - alert: JobsFailing
+        expr: govbid_jobs{status="failed"} > 5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: More than five jobs are in the failed state.
+      - alert: TenderFeedStale
+        expr: time() - govbid_last_ingestion_success_timestamp_seconds > 21600
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: The tender feed has not run successfully for six hours. (Ignore it if ingestion is switched off on purpose.)
+      - alert: PlatformKillSwitchOn
+        expr: govbid_platform_kill_switch == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: The platform kill switch is on, so nothing runs for any business.
+      - alert: UnattendedReleaseEnabled
+        expr: govbid_platform_unattended_release_enabled == 1
+        labels: { severity: warning }
+        annotations:
+          summary: The platform allows a bid to be released with no person. That is OFF by default; make sure it was meant.
+      - alert: AuditChainBroken
+        expr: govbid_audit_chain_broken_tenants > 0
+        labels: { severity: critical }
+        annotations:
+          summary: An audit chain failed verification. Somebody changed history. Investigate before anything else.
+      - alert: AuditChainNotChecked
+        expr: time() - govbid_audit_chain_checked_timestamp_seconds > 129600
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: The daily audit-chain check has not run for 36 hours.
+      - alert: ModelSpendNearCeiling
+        expr: govbid_platform_daily_token_ceiling > 0 and govbid_llm_tokens_today / govbid_platform_daily_token_ceiling > 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Today's model tokens are over 80% of the platform's daily ceiling.
+      - alert: ModelCallsUnpriced
+        expr: govbid_llm_unpriced_calls_today > 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: Model calls were made with no price configured, so cost totals are incomplete.
+      - alert: ManyItemsWaitingForAPerson
+        expr: govbid_open_escalations > 50
+        for: 1h
+        labels: { severity: info }
+        annotations:
+          summary: More than fifty items are waiting for a person across the businesses.

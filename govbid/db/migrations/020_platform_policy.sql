@@ -277,3 +277,18 @@ REVOKE ALL ON FUNCTION platform_metering_llm(timestamptz, timestamptz),
                        platform_metering_activity(timestamptz, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION platform_metering_llm(timestamptz, timestamptz),
                           platform_metering_activity(timestamptz, timestamptz) TO govbid_app;
+
+-- How long has the oldest runnable job waited? It grows when no worker is taking jobs. (A number, no content.)
+CREATE OR REPLACE FUNCTION platform_oldest_queued_job_seconds() RETURNS double precision
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NOT app_is_platform() THEN
+        RAISE EXCEPTION 'platform scope required' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN (SELECT extract(epoch FROM now() - min(j.run_after))::double precision
+              FROM jobs j JOIN tenants t ON t.id = j.tenant_id
+             WHERE j.status = 'queued' AND j.run_after <= now() AND t.status = 'active');
+END;
+$$;
+REVOKE ALL ON FUNCTION platform_oldest_queued_job_seconds() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION platform_oldest_queued_job_seconds() TO govbid_app;

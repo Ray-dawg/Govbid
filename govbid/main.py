@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -29,6 +30,7 @@ from fastapi.responses import JSONResponse
 from govbid.api.deps import RateLimiter, client_ip, require_user
 from govbid.config import get_settings
 from govbid.db import close_db, open_db
+from govbid.observability import accept_request_id, metrics, request_id_var, route_template
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,16 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        # which request, and which business's work, a line belongs to (ids only: never a name, never content)
+        if rid := request_id_var.get():
+            payload["request_id"] = rid
+        from govbid.db.scope import current_scope
+
+        scope = current_scope()
+        if scope.tenant_id is not None:
+            payload["tenant_id"] = str(scope.tenant_id)
+        elif scope.platform:
+            payload["scope"] = "platform"
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
         return json.dumps(payload, default=str)
@@ -172,16 +184,27 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def request_timing(request: Request, call_next) -> Response:
+        # outermost: the request ID is set before anything else logs, and even a refused request is counted
+        rid = accept_request_id(request.headers.get("x-request-id")) or uuid.uuid4().hex
+        token = request_id_var.set(rid)
         start = time.perf_counter()
-        response: Response = await call_next(request)
-        logger.info(
-            "method=%s path=%s status=%s duration_ms=%.1f",
-            request.method,
-            request.url.path,
-            response.status_code,
-            (time.perf_counter() - start) * 1000,
-        )
-        return response
+        status = 500
+        try:
+            response: Response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = rid
+            return response
+        finally:
+            seconds = time.perf_counter() - start
+            metrics.observe_request(request.method, route_template(request.scope), status, seconds)
+            logger.info(
+                "method=%s path=%s status=%s duration_ms=%.1f",
+                request.method,
+                request.url.path,
+                status,
+                seconds * 1000,
+            )
+            request_id_var.reset(token)
 
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:

@@ -313,7 +313,7 @@ def _parse_docx(data: bytes, settings: Settings) -> Parsed:
             try:
                 if not part.is_linked_to_previous:
                     lines.extend(walk(part._element))
-            except Exception:  # a missing header part is not a reason to fail the document
+            except Exception:  # noqa: S112 - a missing header part is not a reason to fail the document
                 continue
     text = clean("\n".join(lines))
     if not text:

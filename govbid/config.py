@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # --- Application -------------------------------------------------------
     APP_ENV: Literal["development", "test", "production"] = "development"
     LOG_LEVEL: str = "INFO"
+    # The secret a metrics scraper presents (Authorization: Bearer ...) to read /api/metrics. Unset = the metrics are
+    # not served at all (they are counts and timings of the service, never any business's content).
+    METRICS_TOKEN: str = ""
     SCHEDULER_ENABLED: bool = False
     CORS_ORIGINS: str = "http://localhost:3000"
 
