@@ -27,7 +27,84 @@ verified in this environment.
 | 8 | Deadlines, notifications, tracking (W18) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-8-tracking` |
 | 9 | Frontend (W19) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9-frontend` |
 | 9M | Multi-tenancy | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9m-multitenancy` |
-| 10 | Hardening, CI/CD, docs (W20, W21, W24, W26) | Not started | |
+| 10 | Hardening, CI/CD, docs (W20, W21, W24, W26), plus the 9M follow-ups | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-10-hardening` |
+
+## Phase 10: Hardening, delivery, operations
+
+Branch `phase-10-hardening` (on top of `phase-9m-multitenancy`, which is back at its accepted commit `6bd6ef5`; nothing
+pushed or merged). Scope: the 9M follow-ups (confirm five requirements, six owner decisions, the SQL check, concurrency,
+CSP, browser suite, restore drill, metering) and W20, W21, W24, W26, ending in `PRODUCTION_READINESS.md`. Nothing real was
+reachable: no real send, no production credential, no remote database, no deploy, no GitHub run.
+
+### Step 1: the five requirements 9M's summary did not mention
+
+All five were already built. Two had a gap in their tests, now closed: **the hard stop when the sending mailbox's legal
+entity differs from the package's** had no test of its own (six added; four fail when the checks are removed), and
+**"a new business starts safe"** was tested only through a helper that grants budgets (now a test on a bare
+`create_tenant`). Mailbox encryption and never-returned, the tenant filter inside the vector query (run as the table owner
+so only the query's own filter protects it), the platform audit log and the HttpOnly cookie with CSRF were found with
+tests. **[V]**
+
+### Step 2: owner decisions
+
+| Decision | Built | Evidence |
+|---|---|---|
+| Q95 unattended release off platform-wide | A platform switch, OFF, no business setting overrides it; the plan and `policy_release_allowed` both refuse; a held bid says the same words with or without an overlap | `test_tenancy_policy.py` **[V]** |
+| Q97 close, export, delete after a platform-set period | `terminate / reinstate / delete`, retention 30 days fixed per business, one all-or-nothing database function (every row with the business's id from the catalogue, embeddings included), files removed after it commits, a record of counts left behind | `test_tenancy_lifecycle.py` (real populated businesses, a canary in every table, another business unchanged) **[V]** |
+| Q98 WhatsApp off for businesses | A platform switch, OFF: nothing registered, routed or sent | `test_tenancy_policy.py` **[V]** |
+| Q106 support grants | Owner-granted, read-only, 72 h (database constraint too), revocable, logged to both trails, nothing for a suspended or closed business | `test_tenancy_policy.py`, `e2e/05-platform.spec.ts` **[V]** |
+| Q108 final send gate | The owner or a named person (`users.can_release`); every other path to a decision was searched | `test_tenancy_policy.py`, `e2e/04-roles-and-release.spec.ts` **[V]** / **[R]** |
+| Q102 no file move | Documented (production starts from a fresh database); **migration 019 stays unverified on real populated data** | `OPEN_QUESTIONS.md` 102, `PRODUCTION_READINESS.md` **[U]** |
+
+### Step 3: the work
+
+* **Q100, no outside text becomes SQL** (`test_no_dynamic_sql.py`): a reviewed list of all 72 places SQL text is assembled (an independent reviewer read each: every value bound, every identifier from a constant or allowlist), a ban on the scope settings outside `db/`, no generic query tool or route, and injection payloads through every field of every agent tool and every parameter of every read route, with the schema, businesses, audit trail and role checked afterwards. Mutation-tested. **[V]** Not a proof (Q100).
+* **CI** (`.github/workflows/ci.yml`): backend, a separate **Cross-tenant isolation** job, frontend, browser, Docker, and one **CI gate** that fails unless all passed; deploys need CI, `main` goes to staging, production only by hand, migrations first; images are non-root with health checks; ruff's security rules are on. `test_deployment_files.py` reads these files and fails if a net is removed. **[V]** that the files say this; **[U]** that GitHub and Docker run them (never run).
+* **Stale draft saves** are refused (`expected_version`; one lock per business, bid and section; six simultaneous saves, one wins); an agent run will not overwrite what someone changed after it began. **[V]**
+* **Nonce-based CSP** (no inline scripts; `proxy.ts`, every page rendered per request), proved in a real browser: HTML injected into the page does not run. **[V]**
+* **Browser suite** (`frontend/e2e`, 18 specs, Chromium, the real API on a throwaway database as the unprivileged role, a production build): sign-in and cookie flags, CSRF, the CSP, cross-tenant attempts, the roles and the final send gate in dry-run (a rehearsal), the platform area. **[V]**
+* **Backup restore drill** (`govbid/ops/backup.py`, a real `pg_dump`): one business restored from a signed, snapshot-consistent backup while another keeps working, rows, files and audit chain matching the fingerprint, nothing overwritten, a part-way failure changing nothing; **a restore never brings back access or in-flight work** (below). **[V]**
+* **Usage metering for billing** (`tenancy/metering.py`, platform and per-business, JSON and CSV, a download on the platform usage screen): half-open UTC periods that add up, an unpriced call flagged and never free, a checksum. **[V]**
+* **W24 observability:** request ids on responses and every log line (with the business's id, never a name or content), `/api/metrics` for a `METRICS_TOKEN` holder (bounded labels), `ops/alerts.yml` with a test that every rule names a real metric, a daily audit-chain check, a health check that reports what is set up without calling out. **[V]**
+* **W20:** the suite uses a real PostgreSQL throughout and `test_hygiene.py` forbids `sys.modules` tricks and mocked databases. **W26:** README rewritten (it described Supabase), `CLAUDE.md`, the environment reference, `OPEN_QUESTIONS` 95 to 116 (six decided, eight added), and both checklists updated. **`PRODUCTION_READINESS.md`** written.
+
+### Exit evidence: one uninterrupted run on commit `c1e6347` (working tree clean, nothing else running)
+
+| Check | Result |
+|---|---|
+| Backend, the whole suite on a clean snapshot, real PostgreSQL | **1447 passed in 1366.55 s, exit 0** (1344 at the end of 9M, plus 103 new) |
+| `ruff check .` (with the security rules) and `ruff format --check .` | clean, exit 0 |
+| Frontend `tsc --noEmit` | exit 0 |
+| Frontend lint | exit 0: 0 errors, 31 warnings (as before) |
+| Frontend unit and component tests | **212 passed in 15 files** (184 at the end of 9M) |
+| Frontend production build | exit 0 |
+| Browser end-to-end suite (Playwright, Chromium; starts its own API and web server) | **18 passed**, exit 0 |
+
+**[V]**. Two earlier runs in this phase found real problems, fixed before this one and kept here so the record is honest:
+the first (`6ea9cb8`: 1442 passed, 3 failed) found the new public metrics route missing from the reviewed public-route list,
+a metrics test that counted in a process-wide registry, and the route-closure test running into the general rate limit
+now that there are more than 120 routes; the second (`69b487b`: 1446 passed, 1 failed, and the browser suite refused to
+start) found a test that had not caught up with the stricter signature rule, and a leftover database from the previous
+browser run (the stack now stops a stale one). None was a defect in what shipped, but each was a real failure.
+
+### Findings fixed during the phase
+
+* **Independent review of deletion, restore and the release gate** (a read-only agent, adversarial): found that a restore **brought back in-flight work and old credentials**: an approved-but-unsent bid could have been sent a second time, a rotated password and a revoked release permission came back. Now the business returns halted (kill switch and dry-run ON, channels off, jobs cancelled, WhatsApp un-verified), passwords unusable but one named owner's new one, and every approved-but-unsent bid is put in front of a person. It also found: files deleted before the database step (a reinstated business could lose its files), a `NOT VALID` support-grant rule that would have stopped legacy grants being revoked, closing a business was not atomic, a backup and its fingerprint came from different moments, a failed `pg_restore` left a scratch database, files restored after the commit could fail half-way, an unsigned dump could be trusted, TLS options were dropped, a section lock shared across businesses, and table locks taken in no fixed order. All fixed and tested except one noted in Q111 (two runs of the same agent).
+* **Automated reviews of committed code (four):** a closed business's support grants and access (fixed, tested); unbounded metric label cardinality (bounded, tested); a restore bringing back sessions, grants and deactivated users (fixed, then superseded by the above); a signed installation accepting an unsigned backup and file names that could leave their directory (both closed, tested).
+* **Found by this phase's own tests:** an approver could be given the release permission and silently lose it when set on a viewer (now refused); the SQL payload sweep first filled only required fields (now every field); the CSP injection test first created its script from trusted code, which `strict-dynamic` allows by design (now real parser-inserted HTML); the cross-tenant browser spec ran after the approvals it attacks had been decided (reordered).
+
+### Deferred / not verified (full list: `PRODUCTION_READINESS.md` Part 3)
+
+* **[U]** CI on GitHub, the deploy workflow, the Docker images (never built: no daemon), branch protection and environments in GitHub.
+* **[U]** Migration 019 on a copy of a real populated database; a restore drill on a real backup; metrics and alerts reaching a person; several API instances and workers at once.
+* **[U]** No real model, mailbox, WhatsApp account or provider was used. Nothing model-facing has run against a real model.
+* **[R]** Q100 is strong evidence, not a proof. Backups outlive a deletion until rotated (Q112). A restore cannot know whether a bid was delivered after the backup (Q110). A closed business cannot export afterwards (Q97). No multi-factor sign-in or forced password change (Q107). Browser coverage is Chromium only; no screen-reader check.
+
+### Owner actions
+
+`PRODUCTION_READINESS.md` Part 4 (platform steps, per-business steps, if something goes wrong) and Part 5 (decisions still open:
+the retention period and backup retention, whether unattended release is ever turned on, a second staff approval, multi-factor
+sign-in, a database per business, robots.txt, data residency). The GitHub settings in Operator checklist 1.12 are the first things to do.
 
 ## Phase 9M: Multi-tenancy
 
