@@ -19,7 +19,7 @@ test("each business sees only its own bids, in the page", async ({ browser }) =>
   await b.ctx.close()
 })
 
-test("another business's bid, approval and files cannot be read, guessed or changed by id", async ({ browser }) => {
+test("another business's bid, approval and files cannot be read, guessed or changed by id", async () => {
   const mine = await apiAs(OWNER)
   const theirs = await apiAs(OTHER_OWNER)
   const bids = (await (await mine.get("/bids", { params: { limit: 100 } })).json()).bids as { id: string; solicitation_number: string }[]
