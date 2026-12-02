@@ -576,6 +576,40 @@ async def test_a_manifest_that_lies_is_caught_even_when_the_operator_trusts_the_
     assert manifest(db, a.id, store)["tables"] == {}
 
 
+async def test_removing_the_signature_does_not_downgrade_a_backup_while_this_installation_signs(
+    drill, db: Database, store: Path, tmp_path: Path
+):
+    a, _, out, _ = drill
+    stripped = tmp_path / "stripped"
+    shutil.copytree(out, stripped)
+    (stripped / "signature.hmac").unlink()
+    for allow in (
+        False,
+        True,
+    ):  # even "I trust where it was kept" cannot excuse a missing signature here
+        with pytest.raises(BackupError, match="no signature but this installation signs"):
+            ops.verify(db.owner_dsn, stripped, allow_unsigned=allow)  # type: ignore[attr-defined]
+    wipe(db, a.id, store)
+    with pytest.raises(BackupError, match="no signature but this installation signs"):
+        restore(db, stripped, store, allow_unsigned=True)
+    assert manifest(db, a.id, store)["tables"] == {}
+
+
+def test_a_file_name_that_leaves_the_business_directory_is_never_staged(tmp_path: Path):
+    tenant = uuid.uuid4()
+    src = tmp_path / "backup" / "tenants" / str(tenant)
+    src.mkdir(parents=True)
+    store = tmp_path / "store"
+    (store / "tenants").mkdir(parents=True)
+    (tmp_path / "backup" / "evil").write_bytes(b"x")
+    digest = hashlib.sha256(b"x").hexdigest()
+    for rel in ("../../evil", "../evil", "/etc/passwd", "a/../../b", ""):
+        with pytest.raises(BackupError, match="leaves the business|could not be staged"):
+            ops._stage_files(tmp_path / "backup", store, tenant, {"files": {rel: digest}})
+        assert [p for p in (store / "tenants").glob(".restore*")] == []  # nothing is left behind
+    assert not (store / "evil").exists() and not (tmp_path / "evil").exists()
+
+
 async def test_an_unsigned_backup_is_refused_unless_the_operator_says_to_trust_where_it_was_kept(
     db: Database, store: Path, tmp_path: Path, monkeypatch
 ):

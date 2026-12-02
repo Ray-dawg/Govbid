@@ -331,6 +331,13 @@ def _check_backup(path: Path, *, allow_unsigned: bool = False) -> dict[str, Any]
             raise BackupError(
                 "the signature does not match: the backup was changed since it was made, or it was made with another key"
             )
+    elif _signing_key():
+        # This installation signs its backups, so a backup with no signature is not one of ours: someone took the
+        # signature away. --allow-unsigned is for backups made before signing was set up, never for this.
+        raise BackupError(
+            "this backup has no signature but this installation signs its backups: it is not one of ours, or the "
+            "signature was removed. --allow-unsigned does not apply while BACKUP_SIGNING_KEY is set"
+        )
     elif not allow_unsigned:
         raise BackupError(
             "this backup is not signed, so nothing proves it is the one that was made: anyone who can write to the "
@@ -578,10 +585,19 @@ def _stage_files(source: Path, store: Path, tenant: uuid.UUID, files: dict[str, 
     staging.mkdir(parents=True)
     try:
         for rel, digest in files["files"].items():
+            parts = Path(rel).parts
+            if Path(rel).is_absolute() or rel.startswith(("/", "\\")) or ".." in parts or not parts:
+                raise BackupError(
+                    f"the backup lists a file name that leaves the business's directory: {rel!r}"
+                )
             data = (root_src / rel).read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
                 raise BackupError(f"stored file {rel} in the backup does not match its checksum")
             target = staging / rel
+            if staging.resolve() not in target.resolve().parents:
+                raise BackupError(
+                    f"the backup lists a file name that leaves the business's directory: {rel!r}"
+                )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
     except BaseException as exc:
