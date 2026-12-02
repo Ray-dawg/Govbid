@@ -28,6 +28,7 @@ from govbid.submission.adapters import (
 )
 from govbid.submission.adapters.base import (
     Authorization,
+    MailboxMismatch,
     NotSent,
     OutboundMessage,
     Unauthorized,
@@ -231,6 +232,79 @@ async def test_the_sender_must_be_the_configured_one(smtp_sink: SinkHandler):
     with pytest.raises(Unauthorized):
         await EmailAdapter().deliver(auth(), message(sender="attacker@evil.example"))
     assert smtp_sink.messages == []
+
+
+async def test_a_mailbox_that_belongs_to_a_different_legal_entity_sends_nothing(
+    smtp_sink: SinkHandler,
+):
+    """The package names Alpha Ltd.; the mailbox on file belongs to Test Contracting Corp. Hard stop."""
+    with pytest.raises(MailboxMismatch, match="different legal entity"):
+        await EmailAdapter().deliver(auth(legal_name="Alpha Ltd."), message())
+    assert smtp_sink.messages == []
+
+
+async def test_a_package_that_names_no_legal_entity_sends_nothing(smtp_sink: SinkHandler):
+    with pytest.raises(MailboxMismatch):
+        await EmailAdapter().deliver(auth(legal_name=""), message())
+    assert smtp_sink.messages == []
+
+
+async def test_a_mailbox_that_states_no_legal_entity_sends_nothing(
+    db: Database, smtp_sink: SinkHandler
+):
+    await set_channels(db, SUBMISSION_LEGAL_NAME="")
+    with pytest.raises(MailboxMismatch):
+        await EmailAdapter().deliver(auth(), message())
+    assert smtp_sink.messages == []
+
+
+async def test_only_case_and_spacing_may_differ_between_the_mailbox_and_the_package_name(
+    db: Database, smtp_sink: SinkHandler
+):
+    await EmailAdapter().deliver(auth(legal_name="  TEST   contracting corp. "), message())
+    assert len(smtp_sink.messages) == 1
+
+
+async def test_an_authorisation_issued_for_one_business_cannot_send_from_another_businesss_mailbox(
+    db: Database, smtp_sink: SinkHandler
+):
+    from govbid.db.scope import tenant_scope
+
+    from .tenancy_helpers import new_tenant
+
+    other = await new_tenant("elsewhere")
+    granted = auth()  # issued inside this test's own business
+    with tenant_scope(other.id):
+        await set_channels(
+            db,
+            SMTP_HOST="127.0.0.1",
+            SMTP_SECURITY="none",
+            SUBMISSION_FROM=FROM,
+            SUBMISSION_LEGAL_NAME=LEGAL_NAME,
+        )  # the other business even has a mailbox that would pass every other check
+        with pytest.raises(MailboxMismatch, match="not for the business"):
+            await EmailAdapter().deliver(granted, message())
+    assert smtp_sink.messages == []
+
+
+def test_the_service_names_the_entity_a_mailbox_belongs_to_when_it_is_not_the_one_on_the_package():
+    from govbid.submission.service import channel_problems
+    from govbid.tenancy.channels import ChannelView
+
+    view = ChannelView(
+        SMTP_HOST="mail.example",
+        SUBMISSION_FROM=FROM,
+        SUBMISSION_LEGAL_NAME="Alpha Ltd.",
+        bid_email_enabled=True,
+    )
+    plan = type("P", (), {"channel": EMAIL})()
+    assert channel_problems(view, plan, "Alpha Ltd.") == []
+    [problem] = channel_problems(view, plan, "Bravo Inc.")
+    assert "Alpha Ltd." in problem and "Bravo Inc." in problem
+    [stated] = channel_problems(
+        ChannelView(SMTP_HOST="mail.example", SUBMISSION_FROM=FROM), plan, "Bravo Inc."
+    )
+    assert "no stated entity" in stated
 
 
 async def test_an_unconfigured_channel_cannot_send(db: Database):

@@ -451,6 +451,34 @@ async def test_a_business_sets_its_own_filters_and_may_ask_for_more_time_never_l
         assert (await o.put("/api/tenant/settings", json={"surprise": 1})).status_code == 422
 
 
+async def test_a_business_made_by_the_platform_has_every_safe_default_and_nothing_else(
+    db: Database,
+):
+    """No helper grants anything here: this is exactly what ``create_tenant`` leaves behind."""
+    from govbid.safety import controls
+    from govbid.tenancy import service as tenants
+
+    row = await tenants.create_tenant(
+        "bare", "Bare Ltd.", created_by="test", owner_email="o@bare.example.test",
+        owner_password=PASSWORD,
+    )  # fmt: skip
+    with tenant_scope(row["id"]):
+        c = await controls.get_controls()
+        assert (c.dry_run, c.kill_switch, c.autonomous_channels) == (True, False, ())
+        assert (c.daily_token_budget, c.per_bid_token_budget) == (0, 0)
+        assert (c.daily_spend_budget_usd, c.per_bid_spend_budget_usd) == (0, 0)
+        assert c.unattended_value_cap == 0
+        with pytest.raises(controls.BudgetExceeded):
+            await controls.assert_can_spend()  # budgets of 0 spend nothing
+        for table in (
+            "tenant_channels", "kb_facts", "rate_card", "company_profile", "bid_state",
+            "tender_bid_registry",
+        ):  # fmt: skip
+            n = await db.fetch_val(f"SELECT count(*) FROM {table}")  # noqa: S608
+            assert n == 0, f"a new business already has rows in {table}"
+        assert await db.fetch_val("SELECT count(*) FROM jobs") == 0
+
+
 async def test_a_new_business_starts_safe_and_the_onboarding_checklist_says_what_is_left(
     db: Database,
 ):
