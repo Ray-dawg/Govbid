@@ -14,8 +14,10 @@ ceiling override anything a business sets. A business's data, settings and files
 each item below is done, the default shown is what happens, and it always means the system does less: nothing
 spends, nothing sends, nothing is asserted, a person decides.
 
-Who does what: the **owner** can do everything. An **approver** can decide approval gates and enter or edit facts,
-rates and drafts, but cannot verify them or change settings, channels, controls or users. A **viewer** can only read.
+Who does what: the **owner** can do everything, including **releasing a bid** (the final approval to send). An
+**approver** can decide the earlier approval gates, reject any gate, and enter or edit facts, rates and drafts, but
+cannot verify them, change settings, channels, controls or users, **or release a bid unless the owner has ticked "may
+release" for them** (Settings, Team). A **viewer** can only read.
 
 ---
 
@@ -25,7 +27,7 @@ rates and drafts, but cannot verify them or change settings, channels, controls 
 |---|---|---|---|
 | 1.1 | **Acknowledge where your data goes (Q8, Q40).** Tender and company text is sent to the platform's language-model and embedding providers; documents are stored by the platform. Read what the platform operator tells you about regions before you enter facts | You decide whether that is acceptable for your business | Nothing is sent anywhere until a model is configured by the platform and you set a budget |
 | 1.2 | **Legal name (Q1, Q65).** Enter and verify a `corporate` fact with key `legal_name` and the exact registered name; add the business number | A bid cannot be packaged without it, and the name on the package must match the legal name the sending mailbox is registered to (a mismatch is a hard failure) | No bid can be packaged |
-| 1.3 | **Owner account.** Change the temporary password you were given; add the other people and give each a role (owner / approver / viewer). One email address belongs to one business (Q99) | Everyone signs in to this business only | Owner only |
+| 1.3 | **Owner account.** Change the temporary password you were given; add the other people and give each a role (owner / approver / viewer). **Decide who may release a bid**: it is the owner, plus any approver you name by ticking "may release" in Settings, Team; nobody has it by default (Q108). One email address belongs to one business (Q99) | Everyone signs in to this business only | Owner only |
 | 1.4 | Decide who will **verify** facts (an owner does; entering can be an approver) and whether you want a second person to do it (Q59) | The person who enters a fact can be a different person from the one who verifies it | An owner can verify what they entered |
 
 ## Part 2. Company facts only you can supply (and verify, with a source)
@@ -62,7 +64,7 @@ Each is implemented with the default shown; change it in settings if you want so
 | 4.1 | **Token budgets** per bid and per day; spend budgets in USD if the platform has set model prices (Q11) | 0 (nothing may spend) | The platform also has a ceiling over all businesses, so a budget alone may not be enough |
 | 4.2 | **Dry-run** | **On** | Nothing leaves while it is on; the message that WOULD have gone is kept as evidence |
 | 4.3 | **Kill switch** | Off | Yours; the platform's switch and suspension also stop you |
-| 4.4 | Unattended value cap and autonomous channels (Q3, Q67) | Cap 0, no channels | Leave off until a real send to your own mailbox has been seen working. Even then a bid also needs a Government of Canada address, opt-in, nothing open in the queue, and **no other business bidding on the same tender** (the platform holds those for a person, Q95) |
+| 4.4 | Unattended value cap and autonomous channels (Q3, Q67). **Today these do nothing: the platform has switched unattended release off for everyone (Q95), so every bid is released by a person** | Cap 0, no channels | Leave off until a real send to your own mailbox has been seen working. Even then a bid also needs a Government of Canada address, opt-in, nothing open in the queue, and **no other business bidding on the same tender** (the platform holds those for a person, Q95) |
 
 ## Part 5. Channels (none is configured; none can send)
 
@@ -70,7 +72,7 @@ Each is implemented with the default shown; change it in settings if you want so
 |---|---|---|---|
 | 5.1 | **Bid mailbox** (Q61–Q71) | In settings: SMTP host, port, security, username, **password** (encrypted and never shown again), `from_address`, `sending_domain` (must be the domain of the From address, with SPF and DKIM set up by you), optional `copy_to`, and the **legal name** this mailbox belongs to | With no mailbox, live mode refuses to ask for approval; manual hand-off still works. **A bid is sent only from the mailbox of the business whose legal name is on the package** |
 | 5.2 | **Alert email** (Q72) | The `notify` channel: recipient address and From address; optionally `notify_min_severity` (never below the platform's floor) and `notify_max_per_day` | Alerts stay in the in-app inbox |
-| 5.3 | **WhatsApp alerts and replies** (Q13, Q73, Q98), only if the platform offers the channel | The `whatsapp` channel: the numbers you list. **The platform must verify each number before it routes anywhere**; a number another business asked for first is "unavailable" | Off. Free-form text works only inside Meta's 24-hour window |
+| 5.3 | **WhatsApp.** **Not available: the platform has WhatsApp switched off for every business (Q98).** Alerts reach you by email and in the Inbox. Skip this item | Off |
 | 5.4 | **Buyer replies** (Q78) | Optionally a dedicated mailbox | Not read; you record acknowledgements yourself |
 | 5.5 | **Support access** (Q106) | Grant platform staff time-limited, read-only access to your bid content only if you want help; revoke it any time | None. Staff cannot see your bid content without an active grant, and every use is audited in your log |
 
@@ -79,7 +81,8 @@ Each is implemented with the default shown; change it in settings if you want so
 * [ ] **A real alert**: send a test alert to your own address with dry-run off (Q82).
 * [ ] **A real send** to **your own mailbox**, dry-run off, one bid, watched, before any real tender (Q71). Check what arrived and record the acknowledgement.
 * [ ] Read the audit log after your first drafts to see what the writer did and what the prose check blocked (Q54, Q58).
-* [ ] Download your **export** and confirm it contains your data and nothing else.
+* [ ] Download your **export** and confirm it contains your data and nothing else. **Take a fresh one before you ever leave:** when the platform closes a business nobody there can sign in, and its data is deleted for good after the retention period (30 days unless your contract says otherwise).
+* [ ] **Support access.** If you ever ask the platform's staff for help, you give them read-only access from Settings, for up to 72 hours, and you can see in your audit log exactly what they looked at and take it back at any time. They have no access otherwise.
 * [ ] Sign in as a viewer and an approver to confirm each sees only what you intend.
 
 ## Part 7. Your first supervised run: the order I recommend

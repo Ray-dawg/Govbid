@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -69,7 +68,9 @@ class BackupError(RuntimeError):
 
 def _bin(name: str) -> str:
     """``pg_dump`` / ``pg_restore``: from PG_BIN_DIR when set, otherwise from the PATH."""
-    folder = os.environ.get("PG_BIN_DIR", "")
+    from govbid.config import get_settings
+
+    folder = get_settings().PG_BIN_DIR
     for candidate in [Path(folder) / name, Path(folder) / f"{name}.exe"] if folder else []:
         if candidate.is_file():
             return str(candidate)
@@ -84,7 +85,9 @@ def _bin(name: str) -> str:
 def _pg_env(dsn: str, database: str | None = None) -> dict[str, str]:
     """The connection as environment variables, so a password is never on a command line."""
     parts = conninfo_to_dict(dsn)
-    env = dict(os.environ)
+    from govbid.config import process_environment
+
+    env = process_environment()
     for key, var in (
         ("host", "PGHOST"),
         ("port", "PGPORT"),

@@ -14,7 +14,8 @@ only when dry-run and both kill switches are off and a person approved.
 **Read first, in this order:** `STATUS_REPORT.md` (the audit of where this started), `PROGRESS.md` (what each phase
 built and the evidence), `OPEN_QUESTIONS.md` (decisions and what I assumed; each is marked PLATFORM, TENANT or
 OBSOLETE), `PLATFORM_OPERATOR_CHECKLIST.md` and `TENANT_ONBOARDING_CHECKLIST.md` (what must be done before going
-live; they replace the old `DEFERRED_TO_DEPLOYMENT.md`). `README.md` and older docs are not authoritative where they disagree.
+live; they replace the old `DEFERRED_TO_DEPLOYMENT.md`), and `PRODUCTION_READINESS.md` (what is verified and how, what
+needs live credentials, the exact steps to go live). `README.md` and older docs are not authoritative where they disagree.
 
 ## Rules that outrank everything
 
@@ -23,6 +24,13 @@ live; they replace the old `DEFERRED_TO_DEPLOYMENT.md`). `README.md` and older d
   set per transaction from the session or the job (`govbid/db/scope.py`: `tenant_scope`, `platform_scope`), never from
   a client value; no scope means no rows. No tool, route or prompt takes a tenant id as an argument. A new table must
   be classified in `govbid/tenancy/registry.py` with a policy or `test_tenancy_isolation.py` fails.
+* **Three things only the platform decides, off by default, that no business setting can override** (`platform_controls`):
+  unattended release (every bid is released by a person), WhatsApp (email alerts only), and the retention period for a
+  closed business. The **final send gate** needs the owner or a person the owner named (`users.can_release`); an approver
+  can still reject. Platform staff see no bid content without a support grant the owner gave (72 hours at most, read-only).
+* **Nothing outside `db/` may build SQL from outside text or set the business** (`test_no_dynamic_sql.py`: a reviewed list
+  of every place SQL text is assembled, a ban on the scope settings elsewhere, and injection payloads through every tool
+  and read route). Adding a non-literal SQL call fails that test until it is reviewed and listed.
 * Shared tender data (notices, documents, classification, rules-extracted requirements) is written only by platform
   work and read-only to tenants; everything a business adds is its own. Extraction stays a pure function of the tender.
 
@@ -42,14 +50,15 @@ live; they replace the old `DEFERRED_TO_DEPLOYMENT.md`). `README.md` and older d
 ```bash
 python -m pytest govbid -q            # whole suite, real PostgreSQL (embedded pgserver locally)
 python -m ruff check . && python -m ruff format --check .
-python -m govbid.db.migrate up        # forward-only, checksummed migrations (000-019); run as the table owner (DATABASE_MIGRATION_URL)
+python -m govbid.db.migrate up        # forward-only, checksummed migrations (000-020); run as the table owner (DATABASE_MIGRATION_URL)
 python -m govbid.orchestrator.worker  # the worker: drives stages, sends, watches deadlines, delivers alerts
 python -m govbid.tenancy create-staff --email you@example.com     # platform staff (own accounts, /platform)
 python -m govbid.tenancy create-tenant --slug my-business --name "My Business Ltd." --owner-email owner@example.com
 python -m govbid.auth create-user --tenant my-business --email you@example.com --role approver
+python -m govbid.ops.backup backup --out DIR | verify --backup DIR | restore-tenant --backup DIR --slug S --by YOU   # as the table owner
 ```
 
-Layout: `tenancy/` tenants, channels, onboarding, support grants, platform auth · `db/scope.py` the scope ·
+Layout: `tenancy/` tenants, channels, onboarding, support grants, platform auth, closing and deleting a business (`lifecycle.py`), usage metering (`metering.py`) · `ops/` backup, verify, restore one business · `observability.py` request ids, structured logs, metrics (`ops/alerts.yml` has the alert rules) · `db/scope.py` the scope ·
 `api/` routes (all behind a session except health, login, the signed WhatsApp webhook; `routes_platform` behind staff) · `orchestrator/`
 stage machine, durable job queue, approval gates · `safety/` controls, audit, artifact hashes · `ingestion/`
 `documents/` `classification` · `bidding/` hard stops and requirements · `kb/` `drafting/` verified facts, drafts,
@@ -65,12 +74,14 @@ npm run typecheck   # tsc --noEmit
 npm run lint        # eslint (0 errors; warnings are tracked)
 npm test            # vitest: unit and component tests (the HTTP boundary is faked)
 npm run build       # strict: type errors fail the build
+npm run e2e         # real browser (Chromium) against the real API and a production build; `npm run e2e:install` once. E2E_REUSE=1 reuses a running stack
 ```
 
 * **No mock data.** Everything comes from the API through `lib/api.ts`. `lib/types.ts` was written from real
   responses. A failed request is an `ApiError` shown with the server's own words, never an empty state.
-* Same-origin: `next.config.mjs` proxies `/api/*` to `API_BASE_URL` (default `http://127.0.0.1:8000`) and sets a
-  strict CSP and security headers. The session is an HttpOnly cookie; the page only holds a CSRF token and sends it as
+* Same-origin: `next.config.mjs` proxies `/api/*` to `API_BASE_URL` (default `http://127.0.0.1:8000`) and sets the fixed security
+  headers; `proxy.ts` builds the Content-Security-Policy fresh for every page request around a one-time nonce
+  (`lib/csp.ts`; no inline scripts; every page is rendered per request because of it). The session is an HttpOnly cookie; the page only holds a CSRF token and sends it as
   `X-CSRF-Token` (OPEN_QUESTIONS 85 is resolved). Roles (owner / approver / viewer) hide what a person cannot do; the
   server enforces it. The platform area is `app/platform/` with its own session and `lib/platform-api.ts`.
 * Single page, hash routes (`#/queue`, `#/bids/<id>/draft`): `lib/router.ts`. Screens are in

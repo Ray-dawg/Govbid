@@ -27,7 +27,10 @@ live run.
 | 1.7 | Web and API: HTTPS in front of both; `SESSION_COOKIE_SECURE=true` (the default); `API_BASE_URL` for the web app; explicit `CORS_ORIGINS`; `TRUSTED_PROXY_HOPS` = number of proxies in front of the API; a shared rate-limit store (Q16, Q87) | Plain-http local only |
 | 1.8 | Run the worker as its **own process**: `python -m govbid.orchestrator.worker`. One worker serves every business. With none running nothing is driven, watched or alerted (Q25, Q81) | Nothing is driven |
 | 1.9 | Create platform staff accounts: `python -m govbid.tenancy create-staff --email you@example.com`. Staff sign in at `/platform` with their own sessions and cannot sign in to a business | No staff, no admin area |
-| 1.10 | Never run `scripts/dev_stack.py` in or near production (it prints a public password and seeds demo data) (Q89) | Refuses if `DATABASE_URL` is set |
+| 1.10 | Never run `scripts/dev_stack.py` or `scripts/e2e_stack.py` in or near production (they print a public password and seed demo data) (Q89) | Refuse if `DATABASE_URL` is set |
+| 1.11 | **Metrics and alerts (Q114).** Set `METRICS_TOKEN` (a long random secret), point a Prometheus at `/api/metrics` with it as a bearer credential, load `ops/alerts.yml`, and route the alerts to a person who will see them (an alert manager, a pager, an email). Without a token nothing is served; without a scraper nothing is watched | No metrics, no alerts |
+| 1.12 | **GitHub settings that enforce the pipeline (Q116).** Branch protection on `main` requiring the check **CI gate** (and requiring branches to be up to date, and no direct pushes); create the `staging` and `production` environments, give each its own `RAILWAY_TOKEN` and `DATABASE_MIGRATION_URL`, and require a reviewer for `production`. Check the Railway service names in `deploy.yml` (`govbid-api`, `govbid-api-staging`) are yours. None of this can be set from a file | Nothing is enforced; CI has never run |
+| 1.13 | **Backups (Q110, Q112).** Back up the whole database and the document store on a schedule with `python -m govbid.ops.backup backup --out <dir>` (needs `pg_dump`; set `PG_BIN_DIR` if it is not on the PATH), copy them off the host, and **prove they restore**: `python -m govbid.ops.backup verify --backup <dir>` restores into a scratch database and checks every business against its fingerprint. Rotate backups out no later than your deletion promise (3.4). Keep the encryption key (1.3) apart from the backups | No backups |
 
 ## Part 2. Upgrading a database that held the single operator's data (migration 019)
 
@@ -37,11 +40,11 @@ live run.
 2. Stop the API and the worker. Run `python -m govbid.db.migrate up` as the table owner.
 3. Check tenant one: its name (taken from its verified `legal_name` fact when there is one), its owner account, and that its
    controls (kill switch, dry-run, budgets, cap, channels) carried over unchanged.
-4. **Move the stored documents (Q102).** Originals now live under `shared/ab/cd/<sha>` (public tender documents) and
-   `tenants/<tenant one id>/ab/cd/<sha>` (uploads, packages, evidence) inside `DOCUMENT_STORE_DIR`. The migration changes
-   database rows, not files, and **nothing moves the old flat files**: until you do, a document read fails closed ("stored
-   document is missing") and the tender goes to a person. The database says which documents are shared and which belong to
-   tenant one. This move is not scripted.
+4. **Move the stored documents (Q102). Not needed if production starts from a fresh database, which is the plan.**
+   If you do upgrade a database that already holds documents: originals now live under `shared/ab/cd/<sha>` (public
+   tender documents) and `tenants/<tenant one id>/ab/cd/<sha>` (uploads, packages, evidence) inside `DOCUMENT_STORE_DIR`.
+   The migration changes database rows, not files, and **nothing moves the old flat files**: until you do, a document
+   read fails closed ("stored document is missing") and the tender goes to a person. This move is not scripted.
 5. Re-enter the mailbox password for tenant one (the old environment SMTP settings are no longer read; a business's
    mailbox is its own channel) and re-list its WhatsApp numbers if used (platform staff must verify them again, Q98).
 6. Start the API, then the worker. Check `GET /api/health`, sign in as tenant one's owner, and look at the audit log.
@@ -52,15 +55,15 @@ live run.
 |---|---|---|
 | 3.1 | **robots.txt (Q36). Read this one.** Both tender-document hosts tell generic clients `Disallow: /`. Is automatic fetching of (a) the open-data feed files and (b) tender documents acceptable? Do you want to ask CanadaBuys for a sanctioned route? Legal review of automated access and terms (W25) | Feed ingestion is allowed once switched on; **document downloads are blocked** and every tender goes to a person until documents are uploaded or `DOCUMENT_FETCH_IGNORE_ROBOTS` is set |
 | 3.2 | Data residency (Q8, Q40): tender and company text goes to the model and embedding providers, and documents sit on your storage. Which providers and regions; may documents leave Canada. Decide what to tell each business (the onboarding checklist asks them to acknowledge it) | Nothing is sent anywhere |
-| 3.3 | **Same-tender overlap policy (Q95).** When two businesses hold a bid on one solicitation the platform holds both out of the unattended path and tells each only "platform policy: a person releases this bid". That leaks one bit. Accept it, tell both plainly, or let a business opt out? | Both held; one bit leaked |
-| 3.4 | **Deletion and retention (Q19, Q97).** Export and suspension exist; **deletion does not**. How long is a business's data and audit log kept after it leaves; may it ask for deletion; what of a bid that has outcomes | Nothing is ever deleted |
-| 3.5 | Suspension (Q96): what its users are told, how long it may last, who reinstates | Users get "This business is suspended"; data is kept |
-| 3.6 | Support access (Q106): the longest a business may grant (`SUPPORT_GRANT_MAX_HOURS`, 72; the database caps at 7 days) and whether a second staff approval is needed | One staff member, 72 hours, audited in both logs |
-| 3.7 | Should the WhatsApp channel exist at all (Q7, Q98)? One Meta app and webhook serves every business | Off: the webhook refuses everything until `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN` are set |
+| 3.3 | **Same-tender overlap and unattended release (Q95). DECIDED:** unattended release is off platform-wide (`platform_controls`, off by default), so every bid is released by a person and a business learns nothing about any other. Do not turn it on before taking legal advice and deciding what a business is told when two of them bid on one tender | Off |
+| 3.4 | **Closing a business and deleting its data (Q19, Q97). Built.** Closing ends access and starts a retention clock (**30 days by default; a platform setting**, fixed per business when it is closed); deletion is then permanent (rows, embeddings, files) and leaves only a record of counts. **Confirm the 30 days with your lawyer and your contract, and make backup retention (1.13) no longer than that** (Q112). Closing needs the name of who confirmed the business has taken its export (it cannot sign in afterwards) | 30 days; backups are not touched by a deletion |
+| 3.5 | Suspension (Q96): what its users are told, how long it may last, who reinstates | Users get "This business is not active (suspended or closed)"; data is kept; a suspended business gives staff no support access |
+| 3.6 | Support access (Q106). **DECIDED:** owner-granted, read-only, 72 hours at most (the database refuses more), revocable at any time, every view in both audit logs. Whether a second staff approval is needed is still yours | One staff member, 72 hours, audited in both logs |
+| 3.7 | WhatsApp (Q7, Q98). **DECIDED:** off for every business (`platform_controls.whatsapp_enabled`); alerts go by email and the inbox. Turning it on later also needs `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and a way for staff to verify each number | Off |
 | 3.8 | Identity (Q99, Q107): one email address belongs to one business; no forced password change; no multi-factor sign-in. Accept, or build before launch | Strength checked when a password is set |
-| 3.9 | Roles (Q108): owner, approver, viewer. In particular, any approver may approve the final gate that releases a bid | As built |
+| 3.9 | Roles (Q108). **DECIDED:** owner, approver, viewer; the final send gate needs the owner or an approver the owner named (`may release`); no approver starts with it; any approver may still reject | As built |
 | 3.10 | One shared platform model key versus a key per business (Q104) | One shared key, usage metered per business |
-| 3.11 | Is "isolation by row-level security and a per-transaction setting" enough, or do you want a database per business (Q100, Q101)? | Row-level security |
+| 3.11 | Is "isolation by row-level security and a per-transaction setting" enough, or do you want a database per business (Q100, Q101)? Phase 10 added checks that no outside text becomes SQL, which is strong evidence and not a proof | Row-level security |
 | 3.12 | A second person to verify certifications or high-value facts (Q59); malware scanning of uploaded forms (Q70) | Owner-only verification, no scan |
 | 3.13 | Hard stops: `BID_MIN_HOURS_TO_CLOSE` (72, the floor a business may raise but not lower), the security-requirement exclusion, whether any override should ever exist (Q45, Q51) | 72 h; security-gated tenders excluded; no override |
 | 3.14 | DIRECT definition ("one stated email address") and whether "email A and B" is correctly sent to a person (Q37) | As written |
@@ -89,8 +92,9 @@ live run.
 ## Part 6. Audit and backups
 
 * The audit logs are tamper-evident (hash chain per business; `audit_log_verify`), not tamper-proof. Copy them off the host and decide retention (Q19, 3.4).
-* Take database backups; keep the encryption key separately (1.3); run a restore drill (Q5).
-* Dependency, secret and static analysis in CI. **CI has never run** (GitHub Actions, Python 3.12, Docker); all results so far are local on Python 3.11 with an embedded PostgreSQL.
+* Take database backups (1.13); keep the encryption key separately (1.3). **To bring one business back:** `python -m govbid.ops.backup restore-tenant --backup <dir> --slug <slug> --by <you> [--reactivate-owner <email>]`. It refuses if the business still has data, verifies the result against the backup or changes nothing, never restores sessions or support grants, and brings every user back **deactivated** except the one owner you name (confirm who they are by another route first, and ask them to change their password, Q110).
+* The daily jobs (scheduler, so `SCHEDULER_ENABLED=true`): verify every audit chain (alert `AuditChainBroken`) and delete closed businesses whose retention has ended. Run the API with the scheduler in exactly one place.
+* Dependency, secret and static analysis in CI (ruff's security rules are on). **CI has never run** (GitHub Actions, Python 3.12, Docker); all results so far are local on Python 3.11 with an embedded PostgreSQL.
 
 ## Part 7. Things that could not be verified here (`[U]`): do these on the real systems
 
@@ -99,7 +103,9 @@ live run.
 * [ ] **A real alert** (`POST /api/notifications/test`) and, if used, a real WhatsApp message (Q73, Q82).
 * [ ] Migration 019 on a copy of a **real populated** database (Part 2).
 * [ ] Isolation checks against your real deployment: sign in as two test businesses and confirm each sees nothing of the other.
-* [ ] Screen-reader and cross-browser checks; an end-to-end suite (Q91). OCR and file-type limits on real documents (Q39, Q41).
+* [ ] Screen-reader and cross-browser checks (the browser suite runs Chromium only). OCR and file-type limits on real documents (Q39, Q41).
+* [ ] **CI on GitHub** (never run), the Docker images (never built here) and the deploy workflow (never run), with the settings in 1.12.
+* [ ] A **restore drill on a real backup** of a real database (1.13), and metrics and alerts reaching a person (1.11).
 * [ ] The CanadaBuys feed shape over time (Q28, Q33); closing times use a fixed UTC-05:00 so near a closing hour in summer a bid may be an hour tighter than it looks (Q68).
 
 ## Part 8. Creating a business
@@ -109,8 +115,7 @@ live run.
    **dry-run on, budgets 0, no channels, an empty knowledge base and autodrive off**, and the owner is made first.
 2. Hand the owner their temporary password by a channel other than email to a shared address; they will follow
    `TENANT_ONBOARDING_CHECKLIST.md`.
-3. If the business uses WhatsApp, **verify the number** it requested before it routes anywhere (Q98). Check that the
-   person really controls the number first.
+3. WhatsApp is off for every business (3.7). If you ever turn it on and a business asks for numbers, **verify each** before it routes anywhere (Q98), after checking the person really controls it.
 4. A business's budgets stay 0 until its owner sets them *and* the platform ceiling (1.6) allows it.
 
 ## Part 9. First supervised live run: the order I recommend
@@ -132,6 +137,6 @@ live run.
 | # | Decision | Default |
 |---|---|---|
 | 9.1 | Anything removed from the prototype you want back: win score, drag between stages, Analytics / Contracts pages, AI-strategy toggles, email digest (Q86) | Removed: nothing behind them |
-| 9.2 | Nonce-based CSP (Q88); screen-reader and cross-browser check; end-to-end suite (Q91) | Phase 10 |
+| 9.2 | Nonce-based CSP (Q88) and the end-to-end suite (Q91): **built in Phase 10.** Screen-reader and cross-browser checks are not | Chromium only |
 | 9.3 | Will people use it on a phone (Q90)? | Desktop layout with a simple menu |
 | 9.4 | Saving a draft section has no version check, so a second tab or job can overwrite it (Q92) | Screen warns, cannot prevent |

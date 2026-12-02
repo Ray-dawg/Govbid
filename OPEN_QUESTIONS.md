@@ -10,7 +10,7 @@ within a phase.
 > **[TENANT]** (each business decides; it is a tenant setting or tenant-owned data with the conservative default
 > shown) or **[OBSOLETE]** (answered or no longer applies; kept for the record). Items 1-94 were classified in this
 > phase and 95-108 were added by it: **77 PLATFORM, 22 TENANT, 9 OBSOLETE** (108 in
-> all). Where a TENANT item says a setting is "not built", the default shown is what happens today.
+> all). **Phase 10 decided 95, 97, 98, 102, 106 and 108 (the owner's answers are written into them) and added 109-116, all PLATFORM** (so 116 in all: 85 PLATFORM, 22 TENANT, 9 OBSOLETE). Where a TENANT item says a setting is "not built", the default shown is what happens today.
 > The checklists that replace `DEFERRED_TO_DEPLOYMENT.md` are `PLATFORM_OPERATOR_CHECKLIST.md` and
 > `TENANT_ONBOARDING_CHECKLIST.md`.
 
@@ -814,37 +814,52 @@ within a phase.
 Every item below is **PLATFORM** unless it says otherwise: these are decisions about how the service treats its
 businesses, so the owner decides once. Each was checked against the code when it was written.
 
-95. **[PLATFORM] Two businesses on the same tender.** When more than one business has a bid on the same
-    solicitation, the platform records that in `tender_bid_registry`, which only platform staff and the
-    database's own helper functions can read (keyed on the lower-cased, whitespace-stripped solicitation or
-    reference number). Neither business is shown the other's name or bid. The bids are held out of the unattended
-    path (`policy_release_allowed` includes `NOT bid_overlap`, and `submission/plan.py` checks it), so a person at
-    each business releases them. *What a business sees:* only "platform policy: a person releases this bid",
-    worded without a reason, and only when everything else would have allowed an unattended release. That
-    still leaks **one bit** (an unattended-eligible bid was held, so someone else probably bids on the tender).
-    *Owner:* decide whether that one bit is acceptable, whether the platform should tell both businesses
-    plainly, and whether a business may opt out of the hold. The registry matches on the solicitation or
-    reference number only; a tender published under two different numbers is not detected (see 32).
+95. **[PLATFORM] Two businesses on the same tender.** **DECIDED (Phase 10): unattended release is disabled
+    platform-wide.** It is a platform switch (`platform_controls.unattended_release_enabled`, OFF by default,
+    changed only by platform staff and recorded in the platform's audit log) that no business setting can
+    override: the plan refuses first on it (`submission/plan.py`), and the database refuses a policy release while
+    it is off (`policy_release_allowed`, migration 020). Because every bid then needs a person, a held bid says
+    nothing about anyone else: the business sees the same "platform policy: a person releases this bid" with or
+    without an overlap (`test_tenancy_policy.py` proves the words are identical). The overlap is still recorded in
+    `tender_bid_registry` (platform-only) and in the platform's audit log, and is still checked when the switch is
+    turned back on. *Still open:* the registry matches on the solicitation or reference number only, so a tender
+    published under two numbers is not detected (see 32); and the owner should take legal advice before ever
+    turning unattended release on.
 
 96. **[PLATFORM] A suspended business.** Suspension stops its jobs, sends and logins for the business, and the
-    effective kill switch is tenant OR platform OR suspended. A suspended business's users get a 403 with
-    "This business is suspended" rather than a login failure; its data is kept and still exportable by staff.
-    *Owner:* confirm that its users should be told it is suspended (not "not found"), how long a suspension may
-    last, and who reinstates.
+    effective kill switch is tenant OR platform OR suspended. A suspended business's users get a 403 ("This
+    business is not active (suspended or closed)") rather than a login failure; its data is kept. A suspended
+    business gives platform staff no support access either (a grant works only for an active business).
+    *Owner:* confirm that its users should be told, how long a suspension may last, and who reinstates.
 
-97. **[PLATFORM] Deletion and retention are not built.** Export and suspension exist; deleting a business does
-    not, by instruction. The audit log cannot be deleted by the database. *Owner:* decide how long a business's data
-    and audit log are kept after it leaves, whether it may ask for deletion, and what happens to a bid that
-    has outcomes (the database refuses to delete those). Until then nothing is ever deleted.
+97. **[PLATFORM] Closing a business and deleting its data.** **DECIDED and built (Phase 10).** A business can
+    export everything it owns at any time (owner, Settings, Export; no secrets, nothing of anyone else's).
+    Platform staff *close* it (`POST /api/platform/tenants/{id}/terminate`, with a reason and the name of the person
+    who confirmed it has its export): its sessions and support grants end at once and it is halted exactly like a
+    suspended business. The data is kept, unreadable, for the **retention period, a platform setting (30 days by
+    default, 1 to 3650), fixed when the business is closed** so a later change never moves anyone's date. Until the
+    date a closed business can be reinstated. Then a daily sweep (or staff, on the day) *deletes it for good*:
+    one database function that refuses to run early, to a business that is not closed, or twice, deletes every row
+    carrying the business's id (found from the catalogue, so a table added later is covered; embeddings are in those
+    rows), checks that none is left, and the stored files under `tenants/<id>/` are removed first. All or nothing.
+    It leaves one record, on the business's row and in the platform's audit log: when, by whom, row counts per
+    table, the file count and the tip of the business's audit chain, never any content. Proved in
+    `test_tenancy_lifecycle.py` (a real populated business and one beside it that must not change).
+    *Open for the owner and a lawyer:* (a) **the 30 days and what a contract says about it**; (b) **backups**: deletion
+    is from the live database and the live store, and a backup taken before it still holds the business until that
+    backup is rotated out, so backup retention must be no longer than the promise you make (see 112);
+    (c) the business's name stays on its row (it is a business name, not a person's, but say if it should be
+    blanked); (d) a closed business's owner cannot sign in to export, so the export must be taken before closing
+    (the close form asks who confirmed it); an after-the-fact export is not built.
 
-98. **[PLATFORM] WhatsApp numbers.** A business *requests* a number, and it routes nowhere until platform
-    staff *verify* it (`whatsapp_numbers.verified_at`); it is also routed only while that business's `whatsapp`
-    channel is enabled and lists it, and removing it from the list releases it. One number belongs to one
-    business; a request for a number someone else asked for first answers "unavailable", which tells the
-    second business that the number is claimed (one bit). The check that a business really controls the
-    number is a person at the platform doing it by hand: there is no automatic code to the number. All businesses
-    share one Meta app and webhook secret. *Owner:* decide how staff verify a number (a code sent to it is the
-    obvious way), or drop the channel (Q7).
+98. **[PLATFORM] WhatsApp.** **DECIDED (Phase 10): WhatsApp is disabled for businesses; alerts go by email and
+    the in-app inbox only.** It is a platform switch (`platform_controls.whatsapp_enabled`, OFF by default). While
+    it is off a business cannot register a number or enable the channel (the API says so), no number routes
+    (`tenant_for_whatsapp` returns nothing, even for a number verified earlier), alerts are never sent by WhatsApp,
+    and the business's screens show no WhatsApp fields. The earlier machinery (a business requests a number, staff
+    verify it, a number belongs to one business) is built and tested for the day the switch is turned on, and its
+    leak of "that number is claimed" (one bit) remains. *Owner:* if WhatsApp is ever turned on, decide how staff
+    verify a number (a code sent to it is the obvious way).
 
 99. **[PLATFORM] One email address, one business.** A person's email is unique across the platform, so a
     consultant working for two businesses needs two addresses. I chose this because login needs no business
@@ -852,25 +867,31 @@ businesses, so the owner decides once. Each was checked against the code when it
     several businesses.
 
 100. **[PLATFORM] Isolation rests on the database role and the per-transaction setting.** Row-level security
-     reads `app.tenant_id`, which the application sets per transaction from the session or job and never from
-     a client value. The application role cannot bypass row security and owns nothing. An attacker who could run
-     arbitrary SQL as that role could `SET app.tenant_id` himself. I treat that as outside the model: nothing
-     builds SQL from a client value, and the tests prove the role cannot bypass policies but not that arbitrary
-     SQL is impossible. *Owner:* if arbitrary SQL by a tenant is a threat you want covered, the next step is a
-     separate database or schema per business, which is a different design.
+     reads `app.tenant_id`, which the application sets per transaction from the session or job and never from a
+     client value. The application role cannot bypass row security and owns nothing. An attacker who could run
+     arbitrary SQL as that role could set `app.tenant_id` himself. **Phase 10 turned the assumption into checks**
+     (`test_no_dynamic_sql.py`): (1) every place the code passes non-literal text to the database as SQL (72 call
+     sites, 62 functions) was read by an independent reviewer, found to interpolate only code constants and fixed
+     allowlists with every value bound, and is listed in `tests/dynamic_sql_reviewed.json`, so a new one fails the
+     build until someone reviews it; (2) nothing outside `db/` may mention the scope settings, `set_config`, `SET
+     ROLE`; (3) no agent tool or route is a generic query, and any tool field that picks a table or column is a fixed
+     list of choices; (4) SQL-injection payloads go into every field of every agent tool and every query parameter of
+     every read route, and afterwards the schema, the businesses' status, the audit trail, the role and the policies
+     are intact and another business's data is still invisible. **This is strong evidence, not a proof**: a path no
+     test names and no reviewer saw is still possible. *Owner:* if arbitrary SQL by a tenant is a threat you want
+     covered by construction, the next step is a separate database or schema per business, a different design.
 
 101. **[PLATFORM] Volume and sequence side channels.** Row counts, identifier sequences and query timing are
      shared by every business in the database. I did not try to hide them. Identifiers are random UUIDs, so a
      business cannot count another's rows from them, but a very noisy neighbour could slow others (no per-tenant
      rate limit on the database). *Owner:* accept, or ask for per-tenant quotas.
 
-102. **[PLATFORM] Documents stored before tenancy are not moved on disk.** Files now live under
-     `shared/ab/cd/<sha>` and `tenants/<id>/ab/cd/<sha>`. Migration 019 changes database rows only. A
-     deployment that already has files at `<DOCUMENT_STORE_DIR>/ab/cd/<sha>` would find them missing: reads fail
-     closed with "stored document is missing" and the tender goes to a person, they are not read from the old
-     place. *Owner/operator:* before the first start after migration, move each original into `shared/` (public
-     tender documents) or `tenants/<tenant one id>/` (uploads, packages). The database says which. The local
-     development store holds only synthetic documents, so nothing was moved. I did not write the move.
+102. **[PLATFORM] Documents stored before tenancy are not moved on disk.** **DECIDED (Phase 10): no move is
+     needed, because production starts from a fresh database.** Files live under `shared/ab/cd/<sha>` and
+     `tenants/<id>/ab/cd/<sha>`; migration 019 changes database rows only. **Migration 019 has not been run on a
+     copy of a real populated database** (only on a hand-built legacy database and on the development database
+     after a backup); that is recorded in PRODUCTION_READINESS.md. If it is ever run on real data, the old files
+     must first be moved: reads fail closed ("stored document is missing") and the tender goes to a person.
 
 103. **[PLATFORM] The platform's own budget ceiling defaults to 0.** `platform_controls.daily_token_ceiling` and
      `daily_spend_ceiling_usd` are 0, and every model call must pass both the business's own budget and the
@@ -892,22 +913,85 @@ businesses, so the owner decides once. Each was checked against the code when it
      fact when there is one. *Owner:* check that the migrated name and owner are what you want before adding
      others.
 
-106. **[PLATFORM] Support grants.** A business owner grants platform staff read-only access to its bid content for
-     at most `SUPPORT_GRANT_MAX_HOURS` (default 72; the database itself refuses anything over 7 days), and every
-     use is audited in both logs. The grant may name one staff member or any. A single staff member is enough;
-     there is no second approver on the staff side. *Owner:* decide whether the maximum should be shorter and
-     whether a second staff approval is required.
+106. **[PLATFORM] Support grants.** **DECIDED and built (Phase 10): owner-granted, read-only, 72 hours at most,
+     revocable at any time, every view logged to both audit logs.** Only a business's owner can give or revoke a
+     grant (an approver gets 403). The 72 hours is a database constraint on every new grant as well as the
+     configured limit (a setting above 72 is refused at start-up). The support routes have no write method at all.
+     Every staff view writes to the business's own audit trail (which the owner can read, naming the staff
+     member) and to the platform's. A grant gives nothing for a business that is suspended or closed, and closing a
+     business revokes the grants it gave. A single staff member is enough on the platform's side; there is no
+     second approver. *Owner:* decide whether a second staff approval is required.
 
 107. **[PLATFORM] No forced password change.** The platform admin or a business owner sets a new user's
      password, and nothing makes the user change it at first login. Strength is checked when it is set.
      *Owner:* decide whether to force a change and whether to add multi-factor sign-in before launch.
 
-108. **[PLATFORM] Who may do what.** Owner: everything, including users, settings, channels, controls, fact and rate
-     verification (and un-verifying, retiring, restoring) and support grants. Approver: everything a viewer can,
-     plus decide approval gates and edit drafts, facts and rates, but not verify them or change controls, settings,
-     channels or users. Viewer: read only (the server refuses every write except logout). The screens hide what a
-     role cannot do; the server enforces it. *Owner:* confirm this split, in particular that any approver (not
-     only an owner) may approve the final gate that releases a bid.
+108. **[PLATFORM] Who may do what.** **DECIDED and built (Phase 10): the final send gate needs the owner, or a
+     person the owner gave the release permission to by name.** Owner: everything, including users, settings,
+     channels, controls, fact and rate verification and support grants, and releasing a bid. Approver: everything a
+     viewer can, plus decide the earlier approval gates, reject any gate, and edit drafts, facts and rates, but not
+     verify them or change controls, settings, channels or users, **and not release a bid unless the owner ticked
+     "may release" for that person** (`users.can_release`; checked when the approval is made, so taking it away
+     takes effect at once even in a signed-in session; only owners and approvers can hold it, and demoting someone
+     to viewer removes it). Viewer: read only. The screens hide what a role cannot do (the final gate shows an
+     approver why they cannot approve it and still lets them reject it); the server enforces it. No approver
+     starts with the permission.
+
+## Phase 10 (hardening, delivery, operations)
+
+Every item is **PLATFORM**. Each was checked against the code when it was written.
+
+109. **[PLATFORM] Support access is for active businesses only.** A grant works only while the business is
+     active, so a suspended business cannot be looked into even with a grant that has not expired. If staff need
+     to help a suspended business, resume it first. The automated review of the closing code asked for this.
+
+110. **[PLATFORM] Restoring one business never restores access.** `python -m govbid.ops.backup restore-tenant`
+     (run as the table owner; it takes the business's tables briefly and sets the history guards aside for one
+     transaction) puts a business's data back from a backup, refuses if it still has any data, and verifies the
+     result against the backup's fingerprint or changes nothing. A backup is a picture of an earlier moment, so
+     **sessions and support grants are not restored, every restored user comes back deactivated, and only the one
+     owner the operator names (`--reactivate-owner`) can sign in**, who then decides who else comes back.
+     Passwords are those of the backup: the restore tells the operator to ask the owner to change theirs (see 107).
+     The restore is written to both audit trails. A business deleted for good cannot be restored.
+
+111. **[PLATFORM] Draft saves check the version being edited.** A person's save of a section names the version
+     they were editing (`expected_version`, 0 for a new section) and the server refuses any other with 409; the
+     check and the write share a per-section lock, so two saves at the same moment cannot both win. An agent run
+     refuses to overwrite a section that someone else changed after the run began (it compares the section's
+     `updated_at` with the run's start on the application's clock, so a database on another host with a clock
+     seconds away could allow or refuse wrongly at the edges; keep the hosts' clocks in step).
+
+112. **[PLATFORM] Backups outlive deletion.** Deleting a business removes it from the live database and the live
+     store. A backup taken before that still contains it until the backup is rotated out. *Owner and lawyer:* make
+     backup retention no longer than the promise you make about deletion, and say in the contract that backups
+     are cleared on that schedule. Nothing in the code can enforce this; PLATFORM_OPERATOR_CHECKLIST.md lists it.
+
+113. **[PLATFORM] The browser policy keeps `style-src 'unsafe-inline'`.** Scripts run only with the request's
+     one-time nonce (no `unsafe-inline`, no `unsafe-eval` in production; a script or event handler injected into the
+     page's HTML is blocked, proved in a real browser). React writes inline style attributes and the component
+     library injects style elements, and a style cannot run code, so styles are not nonced. `'strict-dynamic'` is on,
+     as Next's own guidance recommends: a script that the app's own trusted code creates is allowed.
+
+114. **[PLATFORM] Metrics are for the platform, per route, not per business.** `/api/metrics` is served only to a
+     holder of `METRICS_TOKEN` and not at all when it is unset. It counts requests by route template (never a raw
+     path), jobs, escalations, model tokens and cost, the platform's switches, feed freshness and audit-chain
+     health; the number of distinct series is capped. There is no per-business metric (a noisy neighbour shows up in
+     the usage report, not live). Alert rules are in `ops/alerts.yml`; a test checks that each names a metric that
+     exists. Nothing receives them until someone points a Prometheus and an alert manager at it.
+
+115. **[PLATFORM] Usage is recorded, not billed.** `GET /api/platform/metering` and a business's own
+     `GET /api/tenant/usage` give, for a half-open UTC period, model calls, tokens, cost, and what the business did.
+     A call with no configured price is counted as unpriced and the report says `complete: false`: it is never
+     free. Cost uses the per-token prices in settings (`LLM_*_USD_PER_MTOK`), so a billing run before those are set
+     has no cost to bill. Each report carries a checksum. Billing, invoices and taxes are out of scope.
+
+116. **[PLATFORM] The delivery pipeline is in the repository; its enforcement is in GitHub.** CI runs everything
+     (including a separate cross-tenant job) and the **CI gate** job passes only if every job did; deploys need CI,
+     go to staging from `main`, and to production only by hand. Tests read these files and fail if a net is
+     removed. But *requiring* the gate before merge, creating the staging and production environments, giving each
+     its secrets and requiring a reviewer for production are settings in GitHub that no file can make. The
+     Railway service names (`govbid-api`, `govbid-api-staging`) are assumed. CI has never run (nothing has been
+     pushed), and the Docker images have never been built here (no Docker daemon).
 
 ## Environment notes (not decisions)
 

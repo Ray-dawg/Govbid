@@ -15,6 +15,7 @@ Fail-closed conventions:
 from __future__ import annotations
 
 import logging
+import os
 from functools import lru_cache
 from typing import Literal
 
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
     # The secret a metrics scraper presents (Authorization: Bearer ...) to read /api/metrics. Unset = the metrics are
     # not served at all (they are counts and timings of the service, never any business's content).
     METRICS_TOKEN: str = ""
+    # Where the PostgreSQL client tools (pg_dump, pg_restore) are, for `python -m govbid.ops.backup`. Empty = the PATH.
+    PG_BIN_DIR: str = ""
     SCHEDULER_ENABLED: bool = False
     CORS_ORIGINS: str = "http://localhost:3000"
 
@@ -319,6 +322,11 @@ class Settings(BaseSettings):
                 "configuration and is intentionally never defaulted in code."
             )
         return self.ANTHROPIC_API_KEY, self.LLM_MODEL
+
+
+def process_environment() -> dict[str, str]:
+    """A copy of the process's environment, for a program the service starts (the one place that reads it)."""
+    return dict(os.environ)
 
 
 @lru_cache(maxsize=1)

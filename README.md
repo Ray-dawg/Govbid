@@ -1,172 +1,82 @@
-# GovBid AI
+# GovBid
 
-AI-powered government bid management platform for Canadian federal procurement. GovBid AI automates the discovery, qualification, decomposition, and drafting of responses to government RFPs sourced from CanadaBuys.
+GovBid prepares Government of Canada (CanadaBuys) bids for **people to approve**. It is a service for several
+businesses at once: each business (a *tenant*) bids under its own legal entity, and one business can never read,
+infer or change another's data. The database enforces that, and the test suite proves it.
 
-## Architecture Overview
+It reads tenders, decides which are worth a look, extracts the requirements, drafts a response from the business's
+own *verified* facts, prices it from the business's own rate card, assembles the package, and stops at a human
+approval gate. The only thing it can ever automate is an email to the one address a tender names, from that
+business's own mailbox, and only when dry-run is off, both kill switches are off, and a person released it. It never
+signs in to a portal and never invents a fact, a price or a certification.
+
+> **Read first, in this order:** `STATUS_REPORT.md` (the audit of where this started), `PROGRESS.md` (what each phase
+> built and the evidence), `OPEN_QUESTIONS.md` (decisions and what was assumed), `PLATFORM_OPERATOR_CHECKLIST.md` and
+> `TENANT_ONBOARDING_CHECKLIST.md` (what to do before going live), `PRODUCTION_READINESS.md` (what is verified, what
+> still needs live credentials, and the steps to go live). Where older documents disagree with these, these win.
+
+## The rules it keeps
+
+- **Fail closed.** An error, a failed write, a truncated model answer or a missing document means stop and hand it to a person.
+- **Tender text is untrusted.** Agents get narrow, typed tools; none can write approvals, stage state, budgets or settings, and none takes a business or a bid as an argument. The copilot is read-only in code.
+- **Every company fact carries *verified / source / expiry*.** A draft may assert only verified facts.
+- **One approval per gate, bound to the exact artifact version** the person saw. The final send gate needs the business's owner, or a person the owner named.
+- **Safe defaults:** dry-run ON, token and spend budgets 0, unattended release OFF platform-wide, WhatsApp OFF, an append-only hash-chained audit log per business and one for the platform.
+- **No real sends, no production credentials, nothing deployed, no remote database** from this repository's tooling.
+
+## How it is built
 
 ```
-┌─────────────┐     ┌──────────────────┐     ┌───────────┐
-│  Next.js UI  │────▶│  FastAPI Backend  │────▶│  Supabase │
-└─────────────┘     └────────┬─────────┘     └───────────┘
-                             │
-                    ┌────────▼─────────┐
-                    │   Orchestrator    │
-                    └────────┬─────────┘
-          ┌──────────────────┼──────────────────┐
-          ▼                  ▼                  ▼
-   ┌────────────┐    ┌────────────┐     ┌────────────┐
-   │  8 Agents  │    │ Anthropic  │     │  Tools     │
-   │ (AI tasks) │    │ Claude API │     │ (scraping) │
-   └────────────┘    └────────────┘     └────────────┘
+ browser ──▶ Next.js (nonce CSP, HttpOnly session cookie + CSRF) ──/api/*──▶ FastAPI ──▶ PostgreSQL 16 + pgvector
+                                                                              │            (row-level security;
+                                          worker + scheduler (durable job queue,           the app role cannot bypass it)
+                                          stage machine, approval gates, tracking)
 ```
 
-**Stack:** FastAPI + Anthropic SDK + Supabase + 8 specialised AI agents + orchestrator
+- **`govbid/`** (Python 3.11+, FastAPI, psycopg 3): `api/` routes · `orchestrator/` stage machine, job queue, gates · `agents/` and `tools/` the model-facing side · `ingestion/` `documents/` `classification/` `bidding/` reading and judging tenders · `kb/` `drafting/` verified facts, drafts, prices · `submission/` package, adapters (email, manual, rehearsal) · `tracking/` deadlines, alerts, outcomes · `tenancy/` businesses, channels, support grants, closing a business, usage metering · `safety/` controls, audit, artifact hashes · `ops/` backup and restore.
+- **`frontend/`** (Next 16, React 19, strict TypeScript): the business's app, and the platform operator's at `/platform`. No mock data: everything comes from the API.
+- **Tenancy:** every tenant-owned table has `tenant_id` and row-level security; the tenant comes from the session or the job, never from a client value; no scope means no rows. A new table without a classification and policy fails the build (`govbid/tenancy/registry.py`, `test_tenancy_isolation.py`).
 
-### Agent Pipeline
-
-Bids progress through seven stages managed by dedicated agents:
-
-| Stage | Agent | Purpose |
-|---|---|---|
-| Discovered | Ingestion | Scrapes CanadaBuys, creates new bid records |
-| Qualified | Qualification | Scores fit against company profile |
-| Decomposition | Decomposer | Breaks RFP into mandatory/rated criteria |
-| Drafting | Writer + Pricing | Generates narrative sections and cost tables |
-| Review | Compliance + Architecture | Validates compliance matrix and solution design |
-| Ready | Copilot | Interactive Q&A for final polish |
-| Submitted | Award Intel | Post-submission tracking and debrief analysis |
-
-## Quick Start
+## Run it locally (nothing real is reachable)
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/your-org/govbid-ai.git
-cd govbid-ai
-
-# 2. Create a virtual environment
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Configure environment
-cp .env.example .env
-# Edit .env with your Supabase and Anthropic keys
-
-# 5. Run the API server
-uvicorn govbid.main:app --reload
+python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+python scripts/dev_stack.py          # embedded PostgreSQL, migrations, two demo businesses, synthetic "[DEMO]" tenders, API on :8000
+cd frontend && npm ci && npm run dev  # http://localhost:3000   (accounts and password are printed by the script)
 ```
 
-The API will be available at `http://localhost:8000`. Interactive docs at `http://localhost:8000/docs`.
+The dev stack refuses to run if `DATABASE_URL` is set, connects the API as the unprivileged `govbid_app` role, and leaves
+the safe defaults alone. To run for real you need a PostgreSQL with `pgvector`: see `PLATFORM_OPERATOR_CHECKLIST.md`
+and `govbid/docs/env.md` (every setting; `.env.example` lists them all and a test keeps the two in step).
 
-## Development Commands
+## Checks
 
 ```bash
-# Start dev server with hot reload
-uvicorn govbid.main:app --host 0.0.0.0 --port 8000 --reload
-
-# Run tests
-pytest --tb=short -q
-
-# Run tests with coverage
-pytest --cov=govbid --cov-report=term-missing
-
-# Lint
-ruff check .
-
-# Auto-format
-ruff format .
-
-# Docker (local)
-docker compose up --build
+python -m pytest govbid -q                         # the whole backend suite, real PostgreSQL, no mocked database
+python -m ruff check . && python -m ruff format --check .   # includes the security rules
+cd frontend && npm run typecheck && npm run lint && npm test && npm run build
+cd frontend && npm run e2e:install && npm run e2e  # real browser, real API, real database: sign-in, approvals, the final gate, cross-tenant attempts
 ```
 
-## Directory Structure
+CI (`.github/workflows/ci.yml`) runs all of it on every change; the single check to require before merging is **CI gate**,
+which includes a separate **Cross-tenant isolation** job. Deploys go to staging from `main` after CI, and to production
+only by hand (`.github/workflows/deploy.yml`).
 
-```
-.
-├── govbid/
-│   ├── main.py              # FastAPI application entrypoint
-│   ├── config.py             # Pydantic settings (env vars)
-│   ├── agents/               # 8 AI agents
-│   │   ├── base.py           # Base agent class
-│   │   ├── ingestion.py      # CanadaBuys scraper
-│   │   ├── qualification.py  # Bid-fit scoring
-│   │   ├── decomposer.py     # RFP criteria extraction
-│   │   ├── writer.py         # Narrative generation
-│   │   ├── pricing.py        # Cost-table builder
-│   │   ├── compliance.py     # Compliance matrix checker
-│   │   ├── architecture.py   # Solution design agent
-│   │   ├── copilot.py        # Interactive Q&A agent
-│   │   └── award_intel.py    # Post-submission tracking
-│   ├── orchestrator/         # Agent pipeline orchestrator
-│   ├── api/                  # FastAPI route modules
-│   │   ├── routes_bids.py    # Bid CRUD endpoints
-│   │   ├── routes_copilot.py # Copilot chat endpoints
-│   │   └── routes_approvals.py
-│   ├── models/               # Pydantic data models
-│   ├── services/             # Business logic layer
-│   ├── supabase/             # Database client and queries
-│   ├── tools/                # Shared utilities (scraping, PDF)
-│   ├── prompts/              # Agent prompt templates
-│   ├── tests/                # Pytest test suite
-│   └── docs/                 # Internal documentation
-├── frontend/                 # Next.js dashboard (see frontend/README)
-├── shared/                   # Shared types / contracts
-├── requirements.txt          # Python dependencies
-├── Dockerfile                # Multi-stage production build
-├── docker-compose.yml        # Local development setup
-├── .env.example              # Environment variable template
-└── .github/workflows/        # CI/CD pipelines
-```
+## Operating it
 
-## API Endpoints
+| | |
+|---|---|
+| Create a business / a person | `python -m govbid.tenancy create-tenant ...`, `python -m govbid.auth create-user ...` |
+| Run the worker | `python -m govbid.orchestrator.worker` |
+| Migrations (as the table owner) | `python -m govbid.db.migrate up` (forward-only, checksummed) |
+| Back up, verify, restore one business | `python -m govbid.ops.backup backup / verify / restore-tenant` |
+| Metrics and alerts | `GET /api/metrics` with `METRICS_TOKEN`; rules in `ops/alerts.yml` |
+| Close a business (export, then deletion after the retention period) | the platform area, *Businesses* |
+| Usage for billing | `GET /api/platform/metering?start=...&end=...` (JSON or CSV); each business reads its own at `GET /api/tenant/usage` |
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/bids` | List all bids with optional stage/priority filters |
-| `GET` | `/api/bids/{id}` | Get bid details |
-| `POST` | `/api/bids` | Create a new bid |
-| `PATCH` | `/api/bids/{id}` | Update bid fields or advance stage |
-| `DELETE` | `/api/bids/{id}` | Archive a bid |
-| `POST` | `/api/bids/{id}/qualify` | Run qualification agent |
-| `POST` | `/api/bids/{id}/decompose` | Run decomposition agent |
-| `POST` | `/api/bids/{id}/draft` | Run writer + pricing agents |
-| `POST` | `/api/bids/{id}/review` | Run compliance + architecture agents |
-| `POST` | `/api/copilot/chat` | Send a message to the copilot agent |
-| `GET` | `/api/copilot/history/{bid_id}` | Get copilot chat history for a bid |
-| `POST` | `/api/approvals` | Create a stage-gate approval |
-| `PATCH` | `/api/approvals/{id}` | Approve or reject |
+## Status
 
-## Deployment
-
-### Docker
-
-```bash
-docker build -t govbid-ai .
-docker run -p 8000:8000 --env-file .env govbid-ai
-```
-
-### Railway
-
-The repository includes a GitHub Actions workflow (`.github/workflows/deploy.yml`) that auto-deploys to Railway on pushes to `main`.
-
-1. Create a Railway project and link a service.
-2. Add `RAILWAY_TOKEN` to your GitHub repository secrets.
-3. Push to `main` -- the deploy workflow handles the rest.
-
-### Render / Fly.io
-
-Both platforms support Dockerfiles natively:
-
-- **Render:** Create a new Web Service, point it at the repo, set the Docker build path to `.`, and configure env vars in the dashboard.
-- **Fly.io:** Run `fly launch` from the repo root, then `fly deploy`.
-
-## Environment Variables
-
-See [`.env.example`](.env.example) for the full template and [`govbid/docs/env.md`](govbid/docs/env.md) for detailed descriptions of each variable.
-
-## License
-
-Proprietary. All rights reserved.
+Phases 0 to 10 are built and recorded in `PROGRESS.md`, each on its own branch; nothing has been pushed or merged to
+`main`. What is **not** verified (it needs live credentials, a real mailbox, a real model key, a real populated
+database, or a decision that is the owner's) is listed, with how to verify it, in `PRODUCTION_READINESS.md`.
