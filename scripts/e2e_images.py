@@ -34,6 +34,14 @@ def run(cmd: list[str], *, env: dict[str, str], cwd: Path = ROOT, check: bool = 
     return done.returncode
 
 
+def open_up(directory: Path) -> None:
+    """The containers run as an unprivileged user (uid 10001), not as whoever runs this script. On Linux a bind-mounted
+    directory keeps its owner, so without this the API could read what the seed wrote but could not write beside it.
+    (It is a throwaway directory of synthetic demo files; nothing else is ever put in it.)"""
+    for path in [directory, *directory.rglob("*")]:
+        path.chmod(0o777 if path.is_dir() else 0o666)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--keep", action="store_true", help="leave the stack running")
@@ -81,6 +89,7 @@ def main() -> int:
             ],
             env=env,
         )
+        open_up(documents)
         npm = "npm.cmd" if os.name == "nt" else "npm"
         status = run(
             [npm, "run", "e2e", "--", *args.specs],

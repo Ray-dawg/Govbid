@@ -62,7 +62,9 @@ async def enrol(db, who, factors: dict) -> None:
         if who.kind == "user":
             await db.execute("UPDATE user_mfa SET last_used_step = 0 WHERE user_id = %s", (who.id,))
         else:
-            await db.execute("UPDATE platform_user_mfa SET last_used_step = 0 WHERE staff_id = %s", (who.id,))
+            await db.execute(
+                "UPDATE platform_user_mfa SET last_used_step = 0 WHERE staff_id = %s", (who.id,)
+            )
     factors[who.email] = {"secret": enrolment.secret, "recovery_codes": codes}
 
 
@@ -99,12 +101,17 @@ async def extras(owner_url: str) -> None:
             await platform_auth.create_staff(FRESH_STAFF, PASSWORD, db=db)
         factors: dict = {}
         for tenant_id, emails in (
-            (mine["tenant_id"], (OWNER, RELEASER, SESSION_OWNER, RECOVERY_OWNER, LOCKOUT_OWNER, RESET_TARGET)),
+            (
+                mine["tenant_id"],
+                (OWNER, RELEASER, SESSION_OWNER, RECOVERY_OWNER, LOCKOUT_OWNER, RESET_TARGET),
+            ),
             (other["tenant_id"], (OTHER_OWNER,)),
         ):
             for email in emails:
                 with tenant_scope(tenant_id):
-                    uid = await db.fetch_val("SELECT id FROM users WHERE lower(email) = lower(%s)", (email,))
+                    uid = await db.fetch_val(
+                        "SELECT id FROM users WHERE lower(email) = lower(%s)", (email,)
+                    )
                 await enrol(db, mfa.Who("user", str(uid), email, str(tenant_id)), factors)
         with platform_scope(actor="e2e-seed"):
             staff_id = await db.fetch_val(

@@ -110,7 +110,7 @@ def test_the_images_are_exercised_as_a_whole_stack_by_the_browser_suite_and_the_
     assert "scripts/e2e_images.py" in text and "playwright install" in text
     assert "images-e2e" in ci["jobs"]["gate"]["needs"]
     # the image's own libraries are enough to load the application (it once lacked `httpx`)
-    assert 'import govbid.main' in steps_text(ci["jobs"]["docker"])
+    assert "import govbid.main" in steps_text(ci["jobs"]["docker"])
 
 
 def test_the_compose_stack_runs_the_images_the_way_a_deployment_does():
@@ -122,16 +122,28 @@ def test_the_compose_stack_runs_the_images_the_way_a_deployment_does():
     assert api_env["APP_ENV"] == "production"
     assert "MFA_ALLOW_UNENROLLED" not in api_env and "SMTP_ALLOW_PRIVATE_HOSTS" not in api_env
     assert "govbid_app" in api_env["DATABASE_URL"]
-    assert "govbid_app" not in api_env["DATABASE_MIGRATION_URL"]  # migrations run as the table owner
+    assert (
+        "govbid_app" not in api_env["DATABASE_MIGRATION_URL"]
+    )  # migrations run as the table owner
     assert api_env["WORKER_ENABLED"] == "false"  # the worker is its own service
     # migrations finish, and the application's role gets its login, before the API or the worker start
-    assert services["migrate"]["command"][-2:] == ["migrate", "up"] or "migrate" in str(services["migrate"]["command"])
+    assert services["migrate"]["command"][-2:] == ["migrate", "up"] or "migrate" in str(
+        services["migrate"]["command"]
+    )
     for name in ("api", "worker"):
-        assert services[name]["depends_on"]["app-role"]["condition"] == "service_completed_successfully"
-    assert services["app-role"]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+        assert (
+            services[name]["depends_on"]["app-role"]["condition"]
+            == "service_completed_successfully"
+        )
+    assert (
+        services["app-role"]["depends_on"]["migrate"]["condition"]
+        == "service_completed_successfully"
+    )
     # the worker serves no port, so the image's health check (which asks the API's port) is replaced by its own
     assert services["worker"]["healthcheck"]["test"][-1] == "--health"
-    assert "healthcheck" not in services["api"]  # the image's applies: API, database, pgvector and migrations
+    assert (
+        "healthcheck" not in services["api"]
+    )  # the image's applies: API, database, pgvector and migrations
     # nothing listens on anything but this machine
     for name in ("db", "api", "web"):
         assert all(str(p).startswith("127.0.0.1:") for p in services[name]["ports"])
