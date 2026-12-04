@@ -24,6 +24,14 @@ needs live credentials, the exact steps to go live). `README.md` and older docs 
   set per transaction from the session or the job (`govbid/db/scope.py`: `tenant_scope`, `platform_scope`), never from
   a client value; no scope means no rows. No tool, route or prompt takes a tenant id as an argument. A new table must
   be classified in `govbid/tenancy/registry.py` with a policy or `test_tenancy_isolation.py` fails.
+* **A second sign-in factor (TOTP, with recovery codes) is required of every platform staff member, every business owner
+  and everyone who holds the release permission** (`govbid/auth/mfa.py`, `totp.py`, `secretbox.py`; migration 021). A password
+  alone never makes a session for them: it makes a sealed five-minute challenge, and the session exists only after a code.
+  Who must have one follows from who the person is and is checked on **every request** (`principal_for_token`). Losing a
+  factor is recoverable only by a recovery code, another owner of the same business, or the operator at the command line
+  (`python -m govbid.auth reset-mfa`); **a support grant can do none of it, and no staff route touches anyone's factor**.
+  `MFA_ALLOW_UNENROLLED` waives the requirement for development and tests only (refused in production); the browser suite
+  and the container stack run without it.
 * **Three things only the platform decides, off by default, that no business setting can override** (`platform_controls`):
   unattended release (every bid is released by a person), WhatsApp (email alerts only), and the retention period for a
   closed business. The **final send gate** needs the owner or a person the owner named (`users.can_release`); an approver
@@ -50,7 +58,7 @@ needs live credentials, the exact steps to go live). `README.md` and older docs 
 ```bash
 python -m pytest govbid -q            # whole suite, real PostgreSQL (embedded pgserver locally)
 python -m ruff check . && python -m ruff format --check .
-python -m govbid.db.migrate up        # forward-only, checksummed migrations (000-020); run as the table owner (DATABASE_MIGRATION_URL)
+python -m govbid.db.migrate up        # forward-only, checksummed migrations (000-021); run as the table owner (DATABASE_MIGRATION_URL)
 python -m govbid.orchestrator.worker  # the worker: drives stages, sends, watches deadlines, delivers alerts
 python -m govbid.tenancy create-staff --email you@example.com     # platform staff (own accounts, /platform)
 python -m govbid.tenancy create-tenant --slug my-business --name "My Business Ltd." --owner-email owner@example.com

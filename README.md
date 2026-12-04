@@ -50,6 +50,17 @@ The dev stack refuses to run if `DATABASE_URL` is set, connects the API as the u
 the safe defaults alone. To run for real you need a PostgreSQL with `pgvector`: see `PLATFORM_OPERATOR_CHECKLIST.md`
 and `govbid/docs/env.md` (every setting; `.env.example` lists them all and a test keeps the two in step).
 
+## Run it from the Docker images
+
+```bash
+export CREDENTIAL_ENCRYPTION_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+docker compose up --build --wait       # database, migrations, the application's own login, API, worker, web
+python scripts/e2e_images.py           # the same, on throwaway ports, seeded, with the whole browser suite run against it
+```
+
+The images run as an unprivileged user and have health checks (the API's fails when its database is down; the worker has its
+own `--health` command). The compose file is for a laptop or CI: throwaway passwords, plain http, ports on this machine only.
+
 ## Checks
 
 ```bash
@@ -72,11 +83,12 @@ only by hand (`.github/workflows/deploy.yml`).
 | Migrations (as the table owner) | `python -m govbid.db.migrate up` (forward-only, checksummed) |
 | Back up, verify, restore one business | `python -m govbid.ops.backup backup / verify / restore-tenant` |
 | Metrics and alerts | `GET /api/metrics` with `METRICS_TOKEN`; rules in `ops/alerts.yml` |
+| Second factor lost (operator, last resort) | `python -m govbid.auth reset-mfa --email ... --by ... --reason ... --confirmed-identity ...` |
 | Close a business (export, then deletion after the retention period) | the platform area, *Businesses* |
 | Usage for billing | `GET /api/platform/metering?start=...&end=...` (JSON or CSV); each business reads its own at `GET /api/tenant/usage` |
 
 ## Status
 
-Phases 0 to 10 are built and recorded in `PROGRESS.md`, each on its own branch; nothing has been pushed or merged to
+Phases 0 to 11 are built and recorded in `PROGRESS.md`, each on its own branch (the latest, `phase-11-shakedown`, is pushed to GitHub and CI runs on it); nothing is merged to
 `main`. What is **not** verified (it needs live credentials, a real mailbox, a real model key, a real populated
 database, or a decision that is the owner's) is listed, with how to verify it, in `PRODUCTION_READINESS.md`.

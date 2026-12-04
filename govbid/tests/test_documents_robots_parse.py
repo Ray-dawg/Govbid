@@ -237,7 +237,15 @@ def scanned_pdf(text_lines: list[str]) -> bytes:
 
     image = Image.new("RGB", (1200, 100 + 90 * len(text_lines)), "white")
     draw = ImageDraw.Draw(image)
-    font = ImageFont.truetype("arial.ttf", 44)
+    font = None
+    for name in ("arial.ttf", "DejaVuSans.ttf"):  # whichever this system has (Windows, Linux)
+        try:
+            font = ImageFont.truetype(name, 44)
+            break
+        except OSError:
+            continue
+    if font is None:  # none installed (a bare CI runner): the scalable font Pillow ships with
+        font = ImageFont.load_default(size=44)
     for i, line in enumerate(text_lines):
         draw.text((30, 40 + 90 * i), line, fill="black", font=font)
     png = io.BytesIO()
