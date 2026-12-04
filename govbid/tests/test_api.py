@@ -41,6 +41,25 @@ async def test_health_reports_unhealthy_when_the_database_is_gone(
     assert r.json()["status"] == "unhealthy" and r.json()["database"] is False
 
 
+async def test_health_answers_503_promptly_when_the_database_hangs_instead_of_refusing(
+    client: httpx.AsyncClient, db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    """With the database gone the connection pool waits for a connection for up to half a minute. A health check
+    that waits with it never answers, which is no better to a load balancer than being wrong. (Found by stopping the
+    database under the real containers: the API went unhealthy but its endpoint stopped answering.)"""
+    import asyncio
+    import time
+
+    async def never(*args, **kwargs):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(db, "fetch_val", never)
+    started = time.monotonic()
+    r = await client.get("/api/health")
+    assert r.status_code == 503 and r.json()["status"] == "unhealthy"
+    assert time.monotonic() - started < 8, "the health check waited for the hung database"
+
+
 async def test_health_reports_degraded_when_migrations_are_pending(
     client: httpx.AsyncClient, db: Database
 ):

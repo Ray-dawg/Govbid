@@ -13,6 +13,8 @@ __pycache__
 .ruff_cache
 .devdata
 .e2edata
+.imagedata
+.shakedown-*.log
 .playwright-mcp
 var
 frontend

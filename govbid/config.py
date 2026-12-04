@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     # process instead: ``python -m govbid.orchestrator.worker``. Several workers are safe.
     WORKER_ENABLED: bool = False
     WORKER_POLL_SECONDS: float = Field(default=2.0, gt=0)
+    # A file the worker touches whenever the database answered (after a whole tick, and during a long job). The
+    # container health check (`python -m govbid.orchestrator.worker --health`) fails when it is missing or stale.
+    WORKER_HEARTBEAT_FILE: str = "var/worker.heartbeat"
     # A running job holds a lease; a worker that stops heartbeating loses it after this long and
     # the job is retried by another worker. Must comfortably exceed one heartbeat interval.
     JOB_LEASE_SECONDS: int = Field(default=120, ge=10)
@@ -203,6 +206,16 @@ class Settings(BaseSettings):
         default=72, ge=1, le=72
     )  # the database refuses more than 72
 
+    # --- Second factor (TOTP) -----------------------------------------------------------
+    # Required of every platform staff member, every business owner and everyone who holds the release permission
+    # (govbid.auth.mfa). The name an authenticator app shows next to the code.
+    MFA_ISSUER: str = "GovBid"
+    # How long a sign-in that has shown its password may take to show its second factor.
+    MFA_CHALLENGE_SECONDS: int = Field(default=300, ge=60, le=900)
+    # Local development and tests only: a person who is REQUIRED to have a factor but has not set one up may sign in
+    # with the password alone. (A person who has set one up is always asked.) Refused when APP_ENV is production.
+    MFA_ALLOW_UNENROLLED: bool = False
+
     # --- Authentication and abuse protection ----------------------------------
     # Users and sessions live in the database (see govbid.auth). There is NO shared key and no
     # default-open mode: every route except /api/health, /api/auth/login and the signed
@@ -256,7 +269,11 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _production_keeps_its_guards(self) -> Settings:
         if self.APP_ENV == "production":
-            for name in ("SMTP_ALLOW_PRIVATE_HOSTS", "DB_ALLOW_PRIVILEGED_ROLE"):
+            for name in (
+                "SMTP_ALLOW_PRIVATE_HOSTS",
+                "DB_ALLOW_PRIVILEGED_ROLE",
+                "MFA_ALLOW_UNENROLLED",
+            ):
                 if getattr(self, name):
                     raise ValueError(f"{name} must not be set in production")
         return self

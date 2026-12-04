@@ -68,8 +68,13 @@ def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Itera
     # the suite's mail and WhatsApp stand-ins are on this machine, which a business may not use in production
     monkeypatch.setenv("SMTP_ALLOW_PRIVATE_HOSTS", "true")
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")  # the in-process client speaks plain http
+    # Most of the suite signs in as an owner with a password and tests something else. The second factor is tested by
+    # test_mfa*.py, which turn this off (as the shipped default is) and sign in the way a person does; the browser
+    # suite and the container stack run with it off, as production must.
+    monkeypatch.setenv("MFA_ALLOW_UNENROLLED", "true")
     # Documents a test stores go to a private directory, never into the working tree.
     monkeypatch.setenv("DOCUMENT_STORE_DIR", str(tmp_path / "documents"))
+    monkeypatch.setenv("WORKER_HEARTBEAT_FILE", str(tmp_path / "worker.heartbeat"))
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

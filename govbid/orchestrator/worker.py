@@ -51,6 +51,46 @@ from govbid.tenancy import fanout
 logger = logging.getLogger(__name__)
 
 
+# ------------------------------------------------------------------------------- is it alive?
+#
+# A worker that cannot reach the database does not crash: it logs and tries again (that is deliberate, the database
+# may come back). From outside, that looks exactly like a healthy idle worker, so a container platform would never
+# replace it. The worker therefore leaves a heartbeat: a file touched only after something that needed the
+# database worked (a whole tick, or the lease heartbeat of a long job). ``python -m govbid.orchestrator.worker
+# --health`` is the container health check; it fails when the file is missing or stale.
+
+
+def _heartbeat_path() -> str:
+    return get_settings().WORKER_HEARTBEAT_FILE
+
+
+def beat() -> None:
+    """Record that the database was reachable just now. Never raises: a heartbeat must not stop the work."""
+    path = _heartbeat_path()
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "a", encoding="utf-8"):
+            pass
+        os.utime(path)
+    except OSError:
+        logger.warning("could not write the worker heartbeat file %s", path)
+
+
+def heartbeat_age_seconds(now: float | None = None) -> float | None:
+    """Seconds since the last heartbeat, or None if there has never been one."""
+    try:
+        return (now if now is not None else time.time()) - os.stat(_heartbeat_path()).st_mtime
+    except OSError:
+        return None
+
+
+def is_healthy(now: float | None = None) -> bool:
+    """Healthy = the database was reachable recently. 'Recently' is several poll intervals, never under a minute."""
+    age = heartbeat_age_seconds(now)
+    limit = max(60.0, 10 * get_settings().WORKER_POLL_SECONDS)
+    return age is not None and age <= limit
+
+
 @dataclass(frozen=True)
 class JobReport:
     job_id: str
@@ -349,6 +389,7 @@ class Worker:
                 if not await queue.heartbeat(job, db=self.db):
                     logger.warning("job %s: heartbeat refused, the lease is gone", job.id)
                     return
+                beat()  # a long job is not a dead worker: the database answered
             except Exception:
                 logger.exception("job %s: heartbeat failed; will try again", job.id)
 
@@ -361,6 +402,7 @@ class Worker:
             report: JobReport | None = None
             try:
                 report = await self.tick()
+                beat()  # only after a whole tick worked: a tick that needed the database and could not has raised
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -396,10 +438,21 @@ async def _amain() -> None:
         await close_db()
 
 
-def main() -> None:  # pragma: no cover - process entry point
+def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process entry point
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
+    if args == [
+        "--health"
+    ]:  # the container health check: exit 0 only if the database answered recently
+        return 0 if is_healthy() else 1
+    if args:
+        print("usage: python -m govbid.orchestrator.worker [--health]")
+        return 2
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(_amain())
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover
-    main()
+    raise SystemExit(main())

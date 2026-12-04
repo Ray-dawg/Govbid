@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import time
@@ -19,6 +20,7 @@ router = APIRouter()
 
 _START_TIME = time.monotonic()
 _VERSION = "0.1.0"
+HEALTH_DATABASE_TIMEOUT_SECONDS = 3.0  # under the container probe's own 4-second timeout
 
 
 @router.get("/health")
@@ -38,7 +40,8 @@ async def health_check():
         "llm_configured": bool(get_settings().ANTHROPIC_API_KEY),
         "credential_key_configured": bool(get_settings().CREDENTIAL_ENCRYPTION_KEY.strip()),
     }
-    try:
+
+    async def probe() -> None:
         db = get_db()
         await db.fetch_val("SELECT 1")
         body["database"] = True
@@ -51,6 +54,12 @@ async def health_check():
         body["migrations_pending"] = sorted(
             m.version for m in discover() if m.version not in applied
         )
+
+    try:
+        # Bounded: with the database gone the connection pool waits for a connection for up to half a minute, and a
+        # health check that hangs is a health check that does not answer. A database that does not answer in this
+        # long is, for the purpose of "can this instance serve", down.
+        await asyncio.wait_for(probe(), timeout=HEALTH_DATABASE_TIMEOUT_SECONDS)
     except Exception:
         logger.exception("health check failed")
         body["status"] = "unhealthy"

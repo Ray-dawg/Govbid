@@ -1,7 +1,45 @@
-# Local development stack: PostgreSQL 16 + pgvector, a one-shot migration runner, and the API.
-# NOTE (Phase 0/2): written but not executed in the audit environment (Docker daemon was not
-# running there). The same schema is exercised daily by the test suite via an embedded
-# PostgreSQL 16 + pgvector 0.6.2. Verify `docker compose up --build` before relying on it.
+# The whole service built from its two images, the way a deployment runs it: a database, a one-shot migration, the
+# application's own database login, the API, the worker and the web app. Nothing here can reach anything real: no
+# model key, no mailbox, no WhatsApp; dry-run is ON and every budget is 0 (the database defaults, which nothing
+# here changes).
+#
+#   export CREDENTIAL_ENCRYPTION_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+#   docker compose up --build --wait
+#   # the web app on http://127.0.0.1:3000, the API on http://127.0.0.1:8000/api/health
+#   # create a business and its owner (as platform staff do it):
+#   docker compose exec api python -m govbid.tenancy create-tenant --slug my-business --name "My Business Ltd." --owner-email you@example.com
+#
+# The browser end-to-end suite runs against this same stack: `python scripts/e2e_images.py`.
+#
+# Local only. The passwords below are throwaway values for a database that listens on this machine's loopback address
+# only; a real deployment gives every one of them its own secret (PLATFORM_OPERATOR_CHECKLIST.md).
+
+x-api: &api
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: govbid-api:local
+  environment: &api-env
+    APP_ENV: production
+    # the application's own login: not the table owner, so row-level security binds it
+    DATABASE_URL: postgresql://govbid_app:dev-app-role-not-a-secret@db:5432/govbid
+    DATABASE_MIGRATION_URL: postgresql://govbid:govbid-dev-only@db:5432/govbid
+    CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?set CREDENTIAL_ENCRYPTION_KEY, see the top of this file}
+    METRICS_TOKEN: ${METRICS_TOKEN:-local-metrics-token-not-a-secret}
+    BACKUP_SIGNING_KEY: ${BACKUP_SIGNING_KEY:-local-backup-key-not-a-secret}
+    # plain http on a local machine: a real deployment is behind HTTPS and keeps this on
+    SESSION_COOKIE_SECURE: "false"
+    # the web app's server sits in front of the API: one trusted hop, so a person's address (not the web
+    # container's) is what the rate limits and the audit log see
+    TRUSTED_PROXY_HOPS: "1"
+    CORS_ORIGINS: http://127.0.0.1:${WEB_PORT:-3000},http://localhost:${WEB_PORT:-3000}
+    WORKER_ENABLED: "false"       # the worker is its own service below
+    SCHEDULER_ENABLED: "false"    # on exactly one instance: the API below
+    RATE_LIMIT_LOGIN: ${RATE_LIMIT_LOGIN:-5/minute}
+    RATE_LIMIT_DEFAULT: ${RATE_LIMIT_DEFAULT:-120/minute}
+  volumes:
+    - ${DOCUMENT_STORE_VOLUME:-govbid-documents}:/app/var/documents
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -10,7 +48,7 @@ services:
       POSTGRES_PASSWORD: govbid-dev-only
       POSTGRES_DB: govbid
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - govbid-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,50 +57,71 @@ services:
       timeout: 5s
       retries: 20
 
+  # Forward-only, checksummed migrations as the table owner. They finish before anything else starts.
   migrate:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    <<: *api
     command: ["python", "-m", "govbid.db.migrate", "up"]
-    environment:
-      DATABASE_URL: postgresql://govbid:govbid-dev-only@db:5432/govbid
     depends_on:
       db:
         condition: service_healthy
 
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    command: ["uvicorn", "govbid.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-    ports:
-      - "8000:8000"
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      DATABASE_URL: postgresql://govbid:govbid-dev-only@db:5432/govbid
-    volumes:
-      - .:/app
+  # The migration makes the application's role without a login; this gives it one (go-live step 2).
+  app-role:
+    image: pgvector/pgvector:pg16
+    command:
+      - psql
+      - "postgresql://govbid:govbid-dev-only@db:5432/govbid"
+      - "-v"
+      - "ON_ERROR_STOP=1"
+      - "-c"
+      - "ALTER ROLE govbid_app LOGIN PASSWORD 'dev-app-role-not-a-secret'"
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  api:
+    <<: *api
+    environment:
+      <<: *api-env
+      SCHEDULER_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      app-role:
+        condition: service_completed_successfully
+    # the image's own health check applies: healthy only while the database, pgvector and migrations are in order
 
   # The stage-driving worker: claims queued jobs and runs bids one stage at a time. Safe to scale
   # (`docker compose up --scale worker=3`): the queue hands each job to exactly one worker.
   worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    <<: *api
     command: ["python", "-m", "govbid.orchestrator.worker"]
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      DATABASE_URL: postgresql://govbid:govbid-dev-only@db:5432/govbid
     depends_on:
-      migrate:
+      app-role:
         condition: service_completed_successfully
+    # The image's health check probes the API's port, which a worker does not serve, so a worker needs its own: healthy
+    # only while the database has answered it recently.
+    healthcheck:
+      test: ["CMD", "python", "-m", "govbid.orchestrator.worker", "--health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+
+  web:
+    build:
+      context: frontend
+      dockerfile: Dockerfile
+      args:
+        # compiled into the build: the web app forwards /api/* to this address
+        API_BASE_URL: http://api:8000
+    image: govbid-web:local
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   govbid-pgdata:
+  govbid-documents:
