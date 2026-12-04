@@ -287,7 +287,7 @@ export const platformApi = {
   mfaEnrolConfirm: (challenge: string, code: string) =>
     request<LoginAnswer & { recovery_codes: string[] }>("POST", "/auth/mfa/challenge/enrol/confirm", { challenge, code }),
   // for a signed-in member of the staff (the Security screen)
-  mfaBegin: () => request<PlatformEnrolment>("POST", "/auth/mfa/enrol/begin", {}),
+  mfaBegin: (code?: string) => request<PlatformEnrolment>("POST", "/auth/mfa/enrol/begin", code ? { code } : {}),
   mfaConfirm: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/enrol/confirm", { code }),
   mfaRecoveryCodes: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/recovery-codes", { code }),
   me: () => request<PlatformStaff>("GET", "/auth/me"),

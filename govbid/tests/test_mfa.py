@@ -561,6 +561,138 @@ async def test_without_the_encryption_key_nobody_who_needs_a_factor_gets_in_and_
     assert await sessions(db, t.id) == 1  # only the one made while the key was there
 
 
+# ============================================================================ changing it, with a session in hand
+
+
+async def test_replacing_the_authenticator_needs_a_code_from_the_current_one_not_just_a_session(
+    db: Database,
+):
+    """A session that showed a factor at sign-in (a stolen one, an unlocked laptop) must not be able to swap in its own
+    device and lock the owner out."""
+    t = await new_tenant("alpha")
+    async with client() as c:
+        old_secret, session = await enrol(c, t.email)
+        h = bearer_from(session)
+        tick()
+        none = await c.post("/api/auth/mfa/enrol/begin", headers=h)
+        assert none.status_code == 422 and "current authenticator" in none.json()["detail"]
+        wrong = await c.post("/api/auth/mfa/enrol/begin", json={"code": "000000"}, headers=h)
+        assert wrong.status_code == 422 and wrong.json()["detail"] == "That code did not work"
+        # a recovery code is not a code from the authenticator
+        rc = await c.post(
+            "/api/auth/mfa/enrol/begin", json={"code": session["recovery_codes"][0]}, headers=h
+        )
+        assert rc.status_code == 422
+        with tenant_scope(t.id):
+            assert (
+                await db.fetch_val("SELECT pending_secret_enc FROM user_mfa") is None
+            )  # nothing was started
+        begun = await c.post(
+            "/api/auth/mfa/enrol/begin", json={"code": code_for(old_secret)}, headers=h
+        )
+        assert begun.status_code == 200
+        new_secret = begun.json()["secret"]
+        # the old one is still the one that works until the new one is confirmed
+        tick()
+        assert (await sign_in(c, t.email, code_for(old_secret))).status_code == 200
+        done = await c.post(
+            "/api/auth/mfa/enrol/confirm", json={"code": code_for(new_secret)}, headers=h
+        )
+        assert done.status_code == 200 and len(done.json()["recovery_codes"]) == 10
+        tick()
+        assert (await sign_in(c, t.email, code_for(old_secret))).status_code == 401  # replaced
+        tick()
+        assert (await sign_in(c, t.email, code_for(new_secret))).status_code == 200
+        # the old recovery codes died with it
+        assert (await sign_in(c, t.email, session["recovery_codes"][1])).status_code == 401
+    with tenant_scope(t.id):
+        events = await db.fetch_all(
+            "SELECT detail FROM audit_log WHERE subject = 'mfa_enrolled' ORDER BY seq"
+        )
+    assert [bool(e["detail"]["replaced"]) for e in events] == [
+        False,
+        True,
+    ]  # the replacement is on the record
+
+
+async def test_the_first_setup_of_an_optional_factor_still_needs_no_code(db: Database):
+    t = await new_tenant("alpha")
+    await add_user(t, "appr@alpha.example.test", "approver")
+    async with client() as c:
+        h = bearer(await login(c, "appr@alpha.example.test"))
+        begun = await c.post("/api/auth/mfa/enrol/begin", headers=h)
+        assert begun.status_code == 200  # there is nothing yet to prove
+
+
+async def test_wrong_codes_on_the_signed_in_routes_count_toward_the_lockout_and_end_every_session(
+    db: Database,
+):
+    """Whoever holds a session can otherwise guess the current code at the rate limit alone, and a right guess lets
+    them mint recovery codes or replace the device. Counted like a wrong password: at the limit the account is locked
+    and every session of the person ends."""
+    t = await new_tenant("alpha")
+    limit = get_settings().LOGIN_MAX_FAILURES
+    async with client() as c:
+        secret, session = await enrol(c, t.email)
+        h = bearer_from(session)
+        other = None
+        tick()
+        # a second session of the same person (the legitimate one, say)
+        other = await sign_in(c, t.email, code_for(secret))
+        assert other.status_code == 200
+        for i in range(limit):
+            path, body = (
+                ("/api/auth/mfa/recovery-codes", {"code": "000000"})
+                if i % 2 == 0
+                else ("/api/auth/mfa/enrol/begin", {"code": "111111"})
+            )
+            r = await c.post(path, json=body, headers=h)
+            assert r.status_code == 422, (i, r.text)
+        # locked: this session is over, and so is the other one, and nothing signs in
+        assert (await c.get("/api/auth/me", headers=h)).status_code == 401
+        assert (await c.get("/api/auth/me", headers=bearer(other))).status_code == 401
+        tick()
+        assert (await login(c, t.email)).status_code == 401
+    with tenant_scope(t.id):
+        log = await db.fetch_all(
+            "SELECT detail FROM audit_log WHERE subject = 'mfa_proof_failed' ORDER BY seq"
+        )
+    assert (
+        len(log) == limit
+        and log[-1]["detail"]["locked"] is True
+        and not any(e["detail"]["locked"] for e in log[:-1])
+    )
+
+
+async def test_the_same_holds_for_platform_staff(db: Database):
+    limit = get_settings().LOGIN_MAX_FAILURES
+    async with client() as c:
+        secret, s = await _staff_signed_in(c)
+        sh = {"Authorization": f"Bearer {s['access_token']}"}
+        tick()
+        none = await c.post("/api/platform/auth/mfa/enrol/begin", headers=sh)
+        assert none.status_code == 422 and "current authenticator" in none.json()["detail"]
+        for _ in range(limit):
+            r = await c.post(
+                "/api/platform/auth/mfa/recovery-codes", json={"code": "000000"}, headers=sh
+            )
+            assert r.status_code == 422
+        assert (
+            await c.get("/api/platform/auth/me", headers=sh)
+        ).status_code == 401  # their sessions are over
+        tick()
+        r = await c.post(
+            "/api/platform/auth/login",
+            json={
+                "email": "staff@platform.example.test",
+                "password": PASSWORD,
+                "transport": "bearer",
+            },
+        )
+        assert r.status_code == 401  # and they are locked
+    assert secret
+
+
 # ============================================================================ losing a factor
 
 

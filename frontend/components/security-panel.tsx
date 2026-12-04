@@ -13,12 +13,17 @@ import type { Enrolment, SecondFactorState } from "@/lib/types"
 
 export interface SecurityApi {
   status: () => Promise<SecondFactorState | undefined>
-  begin: () => Promise<Enrolment>
+  /** `code`: from the CURRENT authenticator, needed only to replace one that is already set up */
+  begin: (code?: string) => Promise<Enrolment>
   confirm: (code: string) => Promise<{ recovery_codes: string[] }>
   newCodes: (code: string) => Promise<{ recovery_codes: string[] }>
 }
 
-type Mode = { kind: "idle" } | { kind: "key"; enrolment: Enrolment } | { kind: "ask-code" } | { kind: "codes"; codes: string[]; title: string }
+type Mode =
+  | { kind: "idle" }
+  | { kind: "key"; enrolment: Enrolment }
+  | { kind: "ask-code"; for: "recovery" | "replace" }
+  | { kind: "codes"; codes: string[]; title: string }
 
 export function SecurityPanel({ api, canChange = true, who }: { api: SecurityApi; canChange?: boolean; who: "you" | "staff" }) {
   const [state, setState] = useState<SecondFactorState | null | undefined>(undefined) // undefined: loading
@@ -62,9 +67,12 @@ export function SecurityPanel({ api, canChange = true, who }: { api: SecurityApi
     }
   }
 
-  const begin = async () => {
-    const got = await guarded(() => api.begin())
-    if (got) setMode({ kind: "key", enrolment: got })
+  const begin = async (current?: string) => {
+    const got = await guarded(() => api.begin(current))
+    if (got) {
+      setCode("")
+      setMode({ kind: "key", enrolment: got })
+    }
   }
   const confirm = async (typed: string) => {
     const got = await guarded(() => api.confirm(typed))
@@ -73,8 +81,15 @@ export function SecurityPanel({ api, canChange = true, who }: { api: SecurityApi
       await load()
     }
   }
-  const newCodes = async (e: FormEvent) => {
+  // Changing the factor, or getting new recovery codes, asks for a code from the CURRENT authenticator now: a session that
+  // showed one when it was made is not enough.
+  const askedCode = async (e: FormEvent) => {
     e.preventDefault()
+    if (mode.kind !== "ask-code") return
+    if (mode.for === "replace") {
+      await begin(code.trim())
+      return
+    }
     const got = await guarded(() => api.newCodes(code.trim()))
     if (got) {
       setCode("")
@@ -125,11 +140,16 @@ export function SecurityPanel({ api, canChange = true, who }: { api: SecurityApi
 
           {canChange && mode.kind === "idle" && (
             <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" disabled={busy} onClick={() => void begin()}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => (state.enrolled ? setMode({ kind: "ask-code", for: "replace" }) : void begin())}
+              >
                 {state.enrolled ? "Replace my authenticator" : "Set up an authenticator"}
               </Button>
               {state.enrolled && (
-                <Button type="button" variant="outline" disabled={busy} onClick={() => setMode({ kind: "ask-code" })}>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => setMode({ kind: "ask-code", for: "recovery" })}>
                   Get new recovery codes
                 </Button>
               )}
@@ -147,8 +167,12 @@ export function SecurityPanel({ api, canChange = true, who }: { api: SecurityApi
           )}
 
           {mode.kind === "ask-code" && (
-            <form onSubmit={newCodes} className="space-y-3 rounded-md border border-ink15 p-4">
-              <p className="text-xs leading-relaxed text-ink70">New codes replace all the old ones, which stop working. Enter the 6-digit code from your authenticator app to confirm it is you.</p>
+            <form onSubmit={askedCode} className="space-y-3 rounded-md border border-ink15 p-4">
+              <p className="text-xs leading-relaxed text-ink70">
+                {mode.for === "replace"
+                  ? "Enter the 6-digit code from the authenticator you are replacing, to confirm it is you. Then you will add the new one; the old one stops working once the new one is confirmed."
+                  : "New codes replace all the old ones, which stop working. Enter the 6-digit code from your authenticator app to confirm it is you."}
+              </p>
               <div className="grid max-w-xs gap-1.5">
                 <Label htmlFor="newcodes-code">6-digit code</Label>
                 <Input id="newcodes-code" inputMode="numeric" autoComplete="one-time-code" autoFocus required maxLength={12} value={code} onChange={(e) => setCode(e.target.value)} />
@@ -156,7 +180,7 @@ export function SecurityPanel({ api, canChange = true, who }: { api: SecurityApi
               {error && <ErrorNote error={error} />}
               <div className="flex gap-2">
                 <Button type="submit" disabled={busy || !code.trim()}>
-                  {busy ? "Checking…" : "Get new codes"}
+                  {busy ? "Checking…" : mode.for === "replace" ? "Continue" : "Get new codes"}
                 </Button>
                 <Button type="button" variant="outline" onClick={() => { setMode({ kind: "idle" }); setError(null); setCode("") }}>
                   Cancel

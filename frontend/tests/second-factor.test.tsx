@@ -287,8 +287,8 @@ describe("the Security screen", () => {
     const calls: string[] = []
     const a: SecurityApi = {
       status: async () => state,
-      begin: async () => {
-        calls.push("begin")
+      begin: async (code) => {
+        calls.push(code ? `begin:${code}` : "begin")
         return ENROLMENT
       },
       confirm: async (code) => {
@@ -313,15 +313,47 @@ describe("the Security screen", () => {
     expect(screen.getByText(/Platform support access cannot do it/)).toBeInTheDocument()
   })
 
-  it("replaces the authenticator: key, then a code, then the new recovery codes", async () => {
+  it("replaces the authenticator: a code from the current one first, then the new key, a code, and the new recovery codes", async () => {
     const { a, calls } = secApi({ enrolled: true, required: true, recovery_codes_left: 9 })
     render(<SecurityPanel api={a} who="you" />)
     await userEvent.click(await screen.findByRole("button", { name: "Replace my authenticator" }))
+    // nothing is started until the person shows they hold the one being replaced
+    expect(calls).toEqual([])
+    expect(screen.queryByLabelText("Setup key")).not.toBeInTheDocument()
+    const go = screen.getByRole("button", { name: "Continue" })
+    expect(go).toBeDisabled()
+    await userEvent.type(screen.getByLabelText("6-digit code"), "654321")
+    await userEvent.click(go)
     expect(await screen.findByLabelText("Setup key")).toBeInTheDocument()
     await userEvent.type(screen.getByLabelText("6-digit code"), "123456")
     await userEvent.click(screen.getByRole("button", { name: "Replace it" }))
     expect(await screen.findByRole("list", { name: "Recovery codes" })).toBeInTheDocument()
-    expect(calls).toEqual(["begin", "confirm:123456"])
+    expect(calls).toEqual(["begin:654321", "confirm:123456"])
+  })
+
+  it("a wrong current code is refused in the server's words and no new key is shown", async () => {
+    const { a } = secApi(
+      { enrolled: true, required: true, recovery_codes_left: 9 },
+      {
+        begin: async () => {
+          throw new ApiError(422, "That code did not work")
+        },
+      },
+    )
+    render(<SecurityPanel api={a} who="you" />)
+    await userEvent.click(await screen.findByRole("button", { name: "Replace my authenticator" }))
+    await userEvent.type(screen.getByLabelText("6-digit code"), "000000")
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("That code did not work")
+    expect(screen.queryByLabelText("Setup key")).not.toBeInTheDocument()
+  })
+
+  it("setting one up for the first time asks for no code (there is nothing yet to prove)", async () => {
+    const { a, calls } = secApi({ enrolled: false, required: false, recovery_codes_left: 0 })
+    render(<SecurityPanel api={a} who="you" />)
+    await userEvent.click(await screen.findByRole("button", { name: "Set up an authenticator" }))
+    expect(await screen.findByLabelText("Setup key")).toBeInTheDocument()
+    expect(calls).toEqual(["begin"])
   })
 
   it("new recovery codes need a current code from the authenticator", async () => {

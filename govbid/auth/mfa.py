@@ -56,6 +56,10 @@ class InvalidChallenge(MfaError):
     """The half-finished sign-in is not valid any more (too old, damaged, or for something else)."""
 
 
+class CodeRequired(MfaError):
+    """Replacing an active factor needs a code from the current one, and none was given. Not a wrong guess."""
+
+
 class AlreadyEnrolled(MfaError):
     """A factor is already active. Replacing it needs a session that has shown the current one."""
 
@@ -343,9 +347,35 @@ async def is_enrolled(who: Who, *, db: Database | None = None) -> bool:
     return bool(row and row["confirmed_at"] is not None and row["secret_enc"])
 
 
-async def begin(who: Who, *, replace: bool = False, db: Database | None = None) -> Enrolment:
-    """Start setting up a factor: a new secret, shown once. Nothing is active until a code from it is shown."""
+async def prove_current(who: Who, code: str, *, db: Database | None = None) -> None:
+    """Show that this person holds their CURRENT authenticator right now: a code from it, not a recovery code, and the
+    step is spent. This is the re-authentication that changing the factor, or minting recovery codes, needs: a session
+    that showed a factor hours ago (or was stolen since) is not enough. Raises :class:`InvalidCode`."""
     db = db or get_db()
+    with scope_for(who):
+        row = await _row(db, who)
+        if row is None or row["confirmed_at"] is None or not row["secret_enc"]:
+            raise InvalidCode
+        step = totp.check(
+            _open_secret(who, row["secret_enc"]), code, last_used_step=int(row["last_used_step"])
+        )
+        if step is None or not await _advance(db, who, step):
+            raise InvalidCode
+
+
+async def begin(
+    who: Who, *, replace: bool = False, current_code: str | None = None, db: Database | None = None
+) -> Enrolment:
+    """Start setting up a factor: a new secret, shown once. Nothing is active until a code from it is shown.
+
+    Replacing an ACTIVE factor needs ``current_code``, a code from the authenticator being replaced: the session's having
+    shown one at sign-in is not enough, or whoever held the session (a stolen one, an unlocked laptop) could swap in
+    their own device and lock the person out. The first setup has nothing to ask for."""
+    db = db or get_db()
+    if replace and await is_enrolled(who, db=db):
+        if not current_code:
+            raise CodeRequired
+        await prove_current(who, current_code, db=db)
     secret = totp.new_secret()
     sealed = _seal_secret(who, secret)  # fails closed before anything is written if there is no key
     with scope_for(who):
@@ -435,15 +465,8 @@ async def regenerate_recovery_codes(
 ) -> list[str]:
     """New recovery codes (the old ones stop working), after showing a current authenticator code."""
     db = db or get_db()
+    await prove_current(who, code, db=db)  # a recovery code cannot be used to mint more of them
     with scope_for(who):
-        row = await _row(db, who)
-        if row is None or row["confirmed_at"] is None or not row["secret_enc"]:
-            raise InvalidCode
-        step = totp.check(
-            _open_secret(who, row["secret_enc"]), code, last_used_step=int(row["last_used_step"])
-        )
-        if step is None or not await _advance(db, who, step):
-            raise InvalidCode  # a recovery code cannot be used to mint more of them
         codes = [totp.new_recovery_code() for _ in range(totp.RECOVERY_COUNT)]
         hashed = []
         for c in codes:

@@ -126,6 +126,9 @@ def test_the_compose_stack_runs_the_images_the_way_a_deployment_does():
         "govbid_app" not in api_env["DATABASE_MIGRATION_URL"]
     )  # migrations run as the table owner
     assert api_env["WORKER_ENABLED"] == "false"  # the worker is its own service
+    # nothing is in front of the web app here and its server forwards a client's X-Forwarded-For untouched, so the
+    # header must not be trusted (a client could pick its own rate-limit address)
+    assert api_env["TRUSTED_PROXY_HOPS"] == "0"
     # migrations finish, and the application's role gets its login, before the API or the worker start
     assert services["migrate"]["command"][-2:] == ["migrate", "up"] or "migrate" in str(
         services["migrate"]["command"]

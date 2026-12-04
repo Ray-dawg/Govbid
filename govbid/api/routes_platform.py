@@ -255,13 +255,31 @@ async def staff_me(staff: StaffPrincipal = Depends(require_staff)):
     }
 
 
+class StaffBeginBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(
+        default="", max_length=64
+    )  # a code from the CURRENT authenticator, to replace it
+
+
 @protected.post("/auth/mfa/enrol/begin", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
-async def staff_mfa_enrol_begin(staff: StaffPrincipal = Depends(require_staff)):
-    """Replace one's own second factor (needs a session that showed the current one)."""
+async def staff_mfa_enrol_begin(
+    body: StaffBeginBody | None = None, staff: StaffPrincipal = Depends(require_staff)
+):
+    """Replace one's own second factor: needs a session that showed the current one AND a code from it now."""
     try:
-        return _enrolment_body(await platform_auth.begin_mfa_enrolment(staff))
+        return _enrolment_body(
+            await platform_auth.begin_mfa_enrolment(staff, (body.code if body else "") or None)
+        )
     except ConfigError as exc:
         raise _sign_in_unavailable(exc) from None
+    except mfa.CodeRequired:
+        raise HTTPException(
+            status_code=422, detail="Enter a code from your current authenticator to replace it."
+        ) from None
+    except mfa.InvalidCode:
+        raise HTTPException(status_code=422, detail="That code did not work") from None
     except mfa.AlreadyEnrolled:
         raise HTTPException(
             status_code=409,

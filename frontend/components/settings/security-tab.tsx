@@ -9,7 +9,7 @@ import type { Enrolment, Me } from "@/lib/types"
 
 const businessSecurityApi: SecurityApi = {
   status: async () => (await api.get<Me>("/auth/me")).second_factor,
-  begin: () => api.post<Enrolment>("/auth/mfa/enrol/begin"),
+  begin: (code) => api.post<Enrolment>("/auth/mfa/enrol/begin", code ? { code } : {}),
   confirm: (code) => api.post<{ recovery_codes: string[] }>("/auth/mfa/enrol/confirm", { code }),
   newCodes: (code) => api.post<{ recovery_codes: string[] }>("/auth/mfa/recovery-codes", { code }),
 }

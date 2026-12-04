@@ -83,22 +83,22 @@ function markSpent(who: string, step: number) {
 }
 
 /**
- * A code the server will accept now. A code is single use, so a second sign-in as the same person needs a LATER
- * step than the first; the server accepts one step ahead of its own clock, so two sign-ins fit in a moment and after
- * that this waits for the clock to move on (as a person would have to).
+ * A code the server will accept now. A code is single use, so a second sign-in as the same person needs a LATER step
+ * than the first, which means waiting for the clock to move on (as a person would have to).
+ *
+ * Only the CURRENT step is ever used, never the next one: the server accepts one step either side of ITS clock, and its
+ * clock is not this one (the containers' ran 2.7 seconds behind this machine's, which is ordinary). The current step is
+ * good whether the server is a little behind or a little ahead; the next one is good only if it is not behind.
  */
 export async function freshCode(who: string, secret: string): Promise<string> {
   for (;;) {
     const now = Math.floor(Date.now() / 1000 / STEP)
-    // The CURRENT step (not an earlier one): the server accepts one step either side of its own clock, so the current
-    // step stays good whether the server's clock is a little behind or a little ahead of this one, or ticks over
-    // between here and there. (An earlier step is only good until the server's clock moves on.)
     const want = Math.max(now, spent(who) + 1)
-    if (want <= now + 1) {
+    if (want <= now) {
       markSpent(who, want)
       return hotp(secret, want)
     }
-    await new Promise((r) => setTimeout(r, 1000))
+    await new Promise((r) => setTimeout(r, 500))
   }
 }
 

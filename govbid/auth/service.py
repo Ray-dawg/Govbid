@@ -279,6 +279,39 @@ async def _refuse_if_barred(db: Database, user: dict[str, Any], client_ip: str |
         raise InvalidCredentials
 
 
+async def _count_failure(db: Database, user_id: Any) -> bool:
+    """A wrong code counts toward the same lock-out as a wrong password. True if the person is now locked out."""
+    settings = get_settings()
+    row = await db.fetch_one(
+        """
+        UPDATE users
+           SET failed_attempts = failed_attempts + 1,
+               locked_until = CASE WHEN failed_attempts + 1 >= %s
+                                   THEN now() + make_interval(mins => %s)
+                                   ELSE locked_until END
+         WHERE id = %s
+        RETURNING (locked_until IS NOT NULL AND locked_until > now()) AS locked
+        """,
+        (settings.LOGIN_MAX_FAILURES, settings.LOGIN_LOCKOUT_MINUTES, user_id),
+    )
+    return bool(row and row["locked"])
+
+
+async def _failed_proof(principal: Principal, db: Database) -> None:
+    """A signed-in person (or whoever holds their session) got the current code wrong when changing the factor or
+    asking for recovery codes. That is guessing, and is counted like any other: at the limit the account is locked
+    and every session of the person ends, so a stolen session cannot go on guessing."""
+    locked = await _count_failure(db, principal.user_id)
+    await audit.record(
+        "auth", principal.actor, subject="mfa_proof_failed", detail={"locked": locked}, db=db
+    )
+    if locked:
+        await db.execute(
+            "UPDATE sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL",
+            (principal.user_id,),
+        )
+
+
 async def complete_mfa_login(
     challenge: str, code: str, *, client_ip: str | None = None, db: Database | None = None
 ) -> tuple[str, Principal, datetime, str, mfa.Verified, str]:
@@ -287,7 +320,6 @@ async def complete_mfa_login(
     Returns ``(token, principal, expires_at, csrf, verified, transport)``. Every refusal is
     :class:`InvalidCredentials`, and a wrong code counts toward the same lock-out as a wrong password."""
     db = db or get_db()
-    settings = get_settings()
     try:
         who, transport = mfa.read_challenge(challenge, realm="user", kind="verify")
     except mfa.InvalidChallenge:
@@ -298,17 +330,7 @@ async def complete_mfa_login(
         try:
             verified = await mfa.verify(who, code, db=db)
         except mfa.InvalidCode:
-            await db.execute(
-                """
-                UPDATE users
-                   SET failed_attempts = failed_attempts + 1,
-                       locked_until = CASE WHEN failed_attempts + 1 >= %s
-                                           THEN now() + make_interval(mins => %s)
-                                           ELSE locked_until END
-                 WHERE id = %s
-                """,
-                (settings.LOGIN_MAX_FAILURES, settings.LOGIN_LOCKOUT_MINUTES, user["id"]),
-            )
+            await _count_failure(db, user["id"])
             await audit.record(
                 "auth", f"user:{user['email']}", subject="login_failed",
                 detail={"reason": "bad_second_factor", "ip": client_ip}, db=db,
@@ -418,10 +440,20 @@ async def mfa_status(principal: Principal, *, db: Database | None = None) -> mfa
     )
 
 
-async def begin_mfa_enrolment(principal: Principal, *, db: Database | None = None) -> mfa.Enrolment:
-    """Set up a factor from a signed-in session. Replacing a factor that is already active needs a session
-    that showed it when it was made: the password alone never changes a second factor."""
-    return await mfa.begin(who_is(principal), replace=principal.mfa_verified, db=db)
+async def begin_mfa_enrolment(
+    principal: Principal, code: str | None = None, *, db: Database | None = None
+) -> mfa.Enrolment:
+    """Set up a factor from a signed-in session. Replacing a factor that is already active needs a session that showed
+    it AND a code from the current authenticator now (``code``): a stolen session cannot swap in its own device. A wrong
+    code counts toward the lock-out."""
+    db = db or get_db()
+    try:
+        return await mfa.begin(
+            who_is(principal), replace=principal.mfa_verified, current_code=code, db=db
+        )
+    except mfa.InvalidCode:
+        await _failed_proof(principal, db)
+        raise
 
 
 async def confirm_mfa_enrolment(
@@ -440,7 +472,12 @@ async def confirm_mfa_enrolment(
 async def regenerate_mfa_recovery_codes(
     principal: Principal, code: str, *, db: Database | None = None
 ) -> list[str]:
-    return await mfa.regenerate_recovery_codes(who_is(principal), code, db=db)
+    db = db or get_db()
+    try:
+        return await mfa.regenerate_recovery_codes(who_is(principal), code, db=db)
+    except mfa.InvalidCode:
+        await _failed_proof(principal, db)
+        raise
 
 
 async def reset_user_mfa(

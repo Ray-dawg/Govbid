@@ -257,10 +257,50 @@ async def mfa_status(staff: StaffPrincipal, *, db: Database | None = None) -> mf
     return await mfa.status(who_is(staff), required=True, db=db)
 
 
+async def _count_failure(db: Database, staff_id: str) -> bool:
+    """A wrong code counts toward the same lock-out as a wrong password. True if the member is now locked out."""
+    settings = get_settings()
+    with platform_scope(actor="system:session"):
+        row = await db.fetch_one(
+            """
+            UPDATE platform_users
+               SET failed_attempts = failed_attempts + 1,
+                   locked_until = CASE WHEN failed_attempts + 1 >= %s
+                                       THEN now() + make_interval(mins => %s)
+                                       ELSE locked_until END
+             WHERE id = %s
+            RETURNING (locked_until IS NOT NULL AND locked_until > now()) AS locked
+            """,
+            (settings.LOGIN_MAX_FAILURES, settings.LOGIN_LOCKOUT_MINUTES, staff_id),
+        )
+    return bool(row and row["locked"])
+
+
+async def _failed_proof(staff: StaffPrincipal, db: Database) -> None:
+    """A signed-in member (or whoever holds their session) got the current code wrong when changing the factor or
+    asking for recovery codes: that is guessing. Counted; at the limit the account is locked and every session ends."""
+    locked = await _count_failure(db, staff.staff_id)
+    with platform_scope(actor=staff.actor):
+        await audit.record(
+            "auth", staff.actor, subject="mfa_proof_failed", detail={"locked": locked}, db=db
+        )
+        if locked:
+            await db.execute(
+                "UPDATE platform_sessions SET revoked_at = now() WHERE staff_id = %s AND revoked_at IS NULL",
+                (staff.staff_id,),
+            )
+
+
 async def begin_mfa_enrolment(
-    staff: StaffPrincipal, *, db: Database | None = None
+    staff: StaffPrincipal, code: str | None = None, *, db: Database | None = None
 ) -> mfa.Enrolment:
-    return await mfa.begin(who_is(staff), replace=staff.mfa_verified, db=db)
+    """Replacing an active factor needs a code from the current authenticator now, not just a session that showed one."""
+    db = db or get_db()
+    try:
+        return await mfa.begin(who_is(staff), replace=staff.mfa_verified, current_code=code, db=db)
+    except mfa.InvalidCode:
+        await _failed_proof(staff, db)
+        raise
 
 
 async def confirm_mfa_enrolment(
@@ -279,7 +319,12 @@ async def confirm_mfa_enrolment(
 async def regenerate_mfa_recovery_codes(
     staff: StaffPrincipal, code: str, *, db: Database | None = None
 ) -> list[str]:
-    return await mfa.regenerate_recovery_codes(who_is(staff), code, db=db)
+    db = db or get_db()
+    try:
+        return await mfa.regenerate_recovery_codes(who_is(staff), code, db=db)
+    except mfa.InvalidCode:
+        await _failed_proof(staff, db)
+        raise
 
 
 async def staff_for_token(token: str, *, db: Database | None = None) -> StaffPrincipal | None:

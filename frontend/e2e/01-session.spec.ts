@@ -52,6 +52,7 @@ test("a change made without the CSRF token is refused, with it is accepted", asy
 })
 
 test("signing out ends the session at the server, not just in the page", async ({ page, context }) => {
+  test.setTimeout(150_000) // two sign-ins as one person: the second needs a later code, so it waits for the clock
   await signInWithFactor(page, SESSION_OWNER)
   const before = (await context.cookies()).find((c) => c.name === "govbid_session")!.value
   await page.getByRole("button", { name: "Sign out" }).click()

@@ -1015,7 +1015,11 @@ Every item is **PLATFORM**. Each was checked against the code when it was writte
      five-minute challenge, and the session exists only after a code from an authenticator app (or a recovery code)
      is shown. A person who must have one and has none sets one up first (a setup key, then a code, then ten
      recovery codes shown once). A code works once (the step is recorded atomically), is accepted one step either
-     side of the server's clock, and a wrong one counts toward the same lock-out as a wrong password. The secret is
+     side of the server's clock (a phone more than about half a minute off the server will not work), and a wrong one
+     counts toward the same lock-out as a wrong password. **Replacing the authenticator or asking for new recovery codes
+     needs a code from the current authenticator now** (a session that showed one at sign-in is not enough: a stolen
+     session could otherwise swap in its own device), and a wrong code there counts toward the lock-out too: at the
+     limit the account is locked and every session of the person ends. The secret is
      sealed with `CREDENTIAL_ENCRYPTION_KEY` together with whose it is (a sealed secret copied into another person's
      row is refused); recovery codes are stored only as salted hashes. *Who must:* computed from who the person is,
      not stored, and checked on **every request**, so a person who is made an owner or given the release permission
@@ -1049,6 +1053,9 @@ Every item is **PLATFORM**. Each was checked against the code when it was writte
      has not been run here. The API and the worker keep documents on a local disk that both must see, which one
      Railway volume cannot give two services: run the worker inside the API (`WORKER_ENABLED=true`, the supported
      single-process form) or move documents to object storage (not built).
+     *Measured on the images:* the web app's server forwards a client's `X-Forwarded-For` **untouched** and adds nothing of
+     its own, so `TRUSTED_PROXY_HOPS` must count only edge proxies in front of it that append the connecting address (one
+     edge proxy: 1; none: 0); set too high, a client chooses its own rate-limit address. The compose stack uses 0.
 
 120. **[PLATFORM] Q111 in plain language.** *The defect:* when a drafting run saves a section it refuses if somebody else
      changed that section after the run began, except that it deliberately ignores changes made by the *same* agent.

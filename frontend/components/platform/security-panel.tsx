@@ -7,7 +7,7 @@ import { platformApi } from "@/lib/platform-api"
 
 const platformSecurityApi: SecurityApi = {
   status: async () => (await platformApi.me()).second_factor,
-  begin: () => platformApi.mfaBegin(),
+  begin: (code) => platformApi.mfaBegin(code),
   confirm: (code) => platformApi.mfaConfirm(code),
   newCodes: (code) => platformApi.mfaRecoveryCodes(code),
 }

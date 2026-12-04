@@ -245,13 +245,31 @@ class CodeBody(BaseModel):
     code: str = Field(min_length=1, max_length=64)
 
 
+class BeginBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # a code from the CURRENT authenticator: needed only to replace one that is already set up
+    code: str = Field(default="", max_length=64)
+
+
 @router.post("/auth/mfa/enrol/begin", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
-async def mfa_enrol_begin(principal: Principal = Depends(require_user)):
-    """Set up (or replace) one's own second factor. Replacing needs a session that showed the current one."""
+async def mfa_enrol_begin(
+    body: BeginBody | None = None, principal: Principal = Depends(require_user)
+):
+    """Set up (or replace) one's own second factor. Replacing needs a session that showed the current one AND a code
+    from it now: a stolen session cannot swap in its own device."""
     try:
-        return _enrolment_body(await service.begin_mfa_enrolment(principal))
+        return _enrolment_body(
+            await service.begin_mfa_enrolment(principal, (body.code if body else "") or None)
+        )
     except ConfigError as exc:
         raise _refuse(exc) from None
+    except mfa.CodeRequired:
+        raise HTTPException(
+            status_code=422, detail="Enter a code from your current authenticator to replace it."
+        ) from None
+    except mfa.InvalidCode:
+        raise HTTPException(status_code=422, detail="That code did not work") from None
     except mfa.AlreadyEnrolled:
         raise HTTPException(
             status_code=409,

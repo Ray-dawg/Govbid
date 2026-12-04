@@ -25,6 +25,7 @@ import {
 // account here is its own person, so no spec spends another's one-time codes.
 
 test("an owner with no second factor is made to set one up before they are in, and is asked for a code from then on", async ({ page, context }) => {
+  test.setTimeout(180_000) // four codes as one person in a row: each needs a later one, so it waits for the clock
   await signIn(page, FRESH_OWNER) // the right password
   await expect(page.getByText("Set up your second factor")).toBeVisible()
   expect((await context.cookies()).filter((c) => c.name === "govbid_session"), "no session before the factor is set up").toHaveLength(0)
@@ -103,6 +104,7 @@ test("new recovery codes need a current code, and replace the old ones", async (
 })
 
 test("an owner resets a colleague's second factor: the colleague is signed out and must set one up again", async ({ browser }) => {
+  test.setTimeout(120_000)
   // the colleague is signed in, with their factor
   const colleague = await browser.newContext()
   const theirs = await colleague.newPage()
@@ -146,6 +148,7 @@ test("an owner resets a colleague's second factor: the colleague is signed out a
 })
 
 test("platform staff need a second factor too: the password gets a setup screen first, and a code ever after", async ({ page, context }) => {
+  test.setTimeout(120_000)
   await page.goto("/platform")
   await page.getByLabel("Email").fill(FRESH_STAFF)
   await page.getByLabel("Password").fill(PASSWORD)

@@ -29,9 +29,11 @@ x-api: &api
     BACKUP_SIGNING_KEY: ${BACKUP_SIGNING_KEY:-local-backup-key-not-a-secret}
     # plain http on a local machine: a real deployment is behind HTTPS and keeps this on
     SESSION_COOKIE_SECURE: "false"
-    # the web app's server sits in front of the API: one trusted hop, so a person's address (not the web
-    # container's) is what the rate limits and the audit log see
-    TRUSTED_PROXY_HOPS: "1"
+    # Nothing in this stack sits in front of the web app. Its server passes a client's X-Forwarded-For through
+    # untouched (measured: a header the client invents is what the API receives), so trusting it here would let any
+    # client choose its own rate-limit address. 0 = ignore the header: every request looks like the web container's.
+    # Behind a real edge proxy that APPENDS the connecting address, set this to the number of such proxies (1 for one).
+    TRUSTED_PROXY_HOPS: "0"
     CORS_ORIGINS: http://127.0.0.1:${WEB_PORT:-3000},http://localhost:${WEB_PORT:-3000}
     WORKER_ENABLED: "false"       # the worker is its own service below
     SCHEDULER_ENABLED: "false"    # on exactly one instance: the API below
