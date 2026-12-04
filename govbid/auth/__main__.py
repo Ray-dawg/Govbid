@@ -5,6 +5,10 @@ Creates a user in one business (tenant), by its slug. The password is read from 
 history or process lists. ``create-admin`` is the same with the role ``owner``.
 
 Platform staff and businesses are created with ``python -m govbid.tenancy``.
+
+``reset-mfa`` is the operator's last resort for a person who lost both their authenticator and their recovery codes
+(see :mod:`govbid.auth.mfa`): it removes the second factor, signs the person out everywhere, leaves the password alone,
+and writes who did it, why and how the identity was confirmed to the audit trails.
 """
 
 from __future__ import annotations
@@ -40,9 +44,68 @@ async def _create_user(slug: str, email: str, password: str, role: str) -> int:
     return 0
 
 
+async def _reset_mfa(email: str, by: str, reason: str, identity: str, staff: bool) -> int:
+    """The last way back for someone who lost their authenticator AND their recovery codes, and has no other owner
+    to reset it for them. Needs the deployment's own credentials (this runs where the service runs), a name, a
+    reason and a statement of how the person's identity was confirmed. A support grant is not consulted and could
+    not do this: it is read-only and is not a credential of the deployment."""
+    from govbid.auth import mfa
+    from govbid.safety import audit
+
+    note = f"{reason.strip()} (identity confirmed by: {identity.strip()})"
+    actor = f"operator:{by.strip()}"
+    await open_db(get_settings().require_database_url(), min_size=1, max_size=2)
+    try:
+        db = get_db()
+        if staff:
+            with platform_scope(actor=actor):
+                row = await db.fetch_one(
+                    "SELECT id, email FROM platform_users WHERE lower(email) = lower(%s)", (email,)
+                )
+            if row is None:
+                print(f"error: there is no staff account for {email!r}", file=sys.stderr)
+                return 1
+            who = mfa.Who("staff", str(row["id"]), row["email"])
+            removed = await mfa.remove(who, by=actor, reason=note, via="operator", db=db)
+        else:
+            user = await db.fetch_one("SELECT * FROM auth_find_user(%s)", (email,))
+            if user is None:
+                print(f"error: there is no user {email!r} in any business", file=sys.stderr)
+                return 1
+            who = mfa.Who("user", str(user["id"]), user["email"], str(user["tenant_id"]))
+            removed = await mfa.remove(who, by=actor, reason=note, via="operator", db=db)
+            with platform_scope(actor=actor):  # and the platform's own trail
+                await audit.record(
+                    "auth", actor, subject="mfa_reset_operator",
+                    detail={"tenant_id": who.tenant_id, "target": who.email, "reason": note[:500]}, db=db,
+                )  # fmt: skip
+    finally:
+        await close_db()
+    print(
+        f"second factor of {email} removed ({'it had one' if removed else 'it had none'}); their sessions are "
+        "ended and their password is unchanged. They set up a new factor at their next sign-in. Recorded in the "
+        "audit trail" + ("." if staff else "s of the business and the platform.")
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="govbid.auth")
     sub = parser.add_subparsers(dest="command", required=True)
+    reset = sub.add_parser(
+        "reset-mfa",
+        help="remove someone's second factor (they lost the device AND the recovery codes)",
+    )
+    reset.add_argument("--email", required=True, help="the person who lost their factor")
+    reset.add_argument(
+        "--staff", action="store_true", help="a member of the platform staff, not a business user"
+    )
+    reset.add_argument("--by", required=True, help="your name, for the audit trail")
+    reset.add_argument("--reason", required=True, help="why")
+    reset.add_argument(
+        "--confirmed-identity", required=True,
+        help="how you confirmed it is really them (a call back to a number you already had, a video call...)",
+    )  # fmt: skip
     for name, help_ in (
         ("create-user", "create a user in a business"),
         ("create-admin", "create an owner in a business"),
@@ -54,6 +117,18 @@ def main(argv: list[str] | None = None) -> int:
         if name == "create-user":
             p.add_argument("--role", choices=service.ROLES, default="viewer")
     args = parser.parse_args(argv)
+    if args.command == "reset-mfa":
+        for flag, value in (
+            ("--by", args.by),
+            ("--reason", args.reason),
+            ("--confirmed-identity", args.confirmed_identity),
+        ):
+            if len(value.strip()) < 3:
+                print(f"error: {flag} must say something", file=sys.stderr)
+                return 2
+        return asyncio.run(
+            _reset_mfa(args.email, args.by, args.reason, args.confirmed_identity, args.staff)
+        )
     role = getattr(args, "role", "owner")
 
     if args.password_stdin:

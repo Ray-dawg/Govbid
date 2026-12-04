@@ -46,8 +46,17 @@ export interface TenantRef {
 }
 
 /** GET /api/auth/me */
+/** Whether the signed-in person has a second factor (an authenticator app), and whether they must. */
+export interface SecondFactorState {
+  enrolled: boolean
+  /** an owner, anyone with the release permission, and every member of the platform staff must have one */
+  required: boolean
+  recovery_codes_left: number
+}
+
 export interface Me extends User {
   tenant: TenantRef
+  second_factor?: SecondFactorState
 }
 
 /** POST /api/auth/login. The session itself is an HttpOnly cookie; the browser gets no access token. */
@@ -57,6 +66,27 @@ export interface LoginResponse {
   csrf_token: string
   user: User
   tenant: TenantRef
+}
+
+/**
+ * A correct password does not sign a person in when they have, or must have, a second factor: the server answers with
+ * a challenge instead, and no session cookie. "verify" = show a code from the authenticator (or a recovery code);
+ * "enrol" = they must have one and have none, so set one up first.
+ */
+export interface MfaChallenge {
+  kind: "verify" | "enrol"
+  challenge: string
+  expires_in: number
+}
+
+export type LoginOutcome = LoginResponse | { mfa: MfaChallenge }
+
+/** What an authenticator app needs. Shown once, when a factor is being set up, and never again. */
+export interface Enrolment {
+  secret: string
+  uri: string
+  issuer: string
+  account: string
 }
 
 /** A row of GET /api/bids (the bare tender plus its stage). */

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { OWNER, signIn } from "./helpers"
+import { OWNER, saveSessionPath } from "./helpers"
 
 // The Content-Security-Policy, in a real browser, on the production build: scripts run only with this request's
 // one-time nonce, and a script written into the page does not run.
@@ -28,21 +28,30 @@ test("every page load gets its own nonce, in the header, on the scripts the page
   await page.goto("/")
 })
 
-test("the app runs under the policy with no violations, signed out and signed in", async ({ page }) => {
+test("the app runs under the policy with no violations, signed out and signed in", async ({ browser }) => {
+  // signed out, then signed in with the session made for real at the start of the run (password and a code)
+  const ctx = await browser.newContext({ storageState: saveSessionPath(OWNER) })
+  const page = await ctx.newPage()
   const problems: string[] = []
   page.on("console", (m) => {
     if (/content security policy|refused to (execute|load|apply)/i.test(m.text())) problems.push(m.text())
   })
   page.on("pageerror", (e) => problems.push(String(e)))
   await page.goto("/")
-  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible()
-  await signIn(page, OWNER)
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible()
+  const signedOut = await browser.newPage()
+  signedOut.on("console", (m) => {
+    if (/content security policy|refused to (execute|load|apply)/i.test(m.text())) problems.push(m.text())
+  })
+  await signedOut.goto("/")
+  await expect(signedOut.getByRole("button", { name: "Sign in" })).toBeVisible()
+  await signedOut.close()
   for (const hash of ["#/queue", "#/pipeline", "#/settings", "#/knowledge"]) {
     await page.evaluate((h) => (window.location.hash = h), hash)
     await page.waitForTimeout(400)
   }
   expect(problems).toEqual([])
+  await ctx.close()
 })
 
 test("HTML an attacker gets into the page, a script or an event handler, is blocked and does not run", async ({ page }) => {

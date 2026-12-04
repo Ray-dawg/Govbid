@@ -20,6 +20,7 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from govbid.auth import secretbox
 from govbid.config import ConfigError, get_settings
 from govbid.db import Database, Jsonb, get_db
 from govbid.db.scope import require_tenant_id
@@ -46,15 +47,8 @@ def domain_of(address: str) -> str:
 
 
 def _fernet() -> Fernet:
-    key = get_settings().CREDENTIAL_ENCRYPTION_KEY.strip()
-    if not key:
-        raise ConfigError(
-            "CREDENTIAL_ENCRYPTION_KEY is not set, so a mailbox password cannot be stored or used."
-        )
-    try:
-        return Fernet(key.encode("ascii"))
-    except (ValueError, UnicodeEncodeError):
-        raise ConfigError("CREDENTIAL_ENCRYPTION_KEY is not a valid Fernet key.") from None
+    # one place reads the key: the second-factor secrets (govbid.auth.secretbox) use the same one
+    return secretbox.fernet("a mailbox password")
 
 
 def encrypt_secret(secret: str, *, kind: str) -> str:

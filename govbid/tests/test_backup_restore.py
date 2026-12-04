@@ -24,8 +24,10 @@ from pathlib import Path
 import httpx
 import psycopg
 import pytest
+from cryptography.fernet import Fernet
 from psycopg import sql
 
+from govbid.auth import mfa, totp
 from govbid.config import get_settings
 from govbid.db import Database
 from govbid.db.scope import tenant_scope
@@ -48,6 +50,7 @@ def store(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DOCUMENT_STORE_DIR", str(tmp_path / "docs"))
     monkeypatch.setenv("PG_BIN_DIR", str(Path(pgserver.__file__).parent / "pginstall" / "bin"))
     monkeypatch.setenv("BACKUP_SIGNING_KEY", KEY)
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
     get_settings.cache_clear()
     (tmp_path / "docs").mkdir()
     yield tmp_path / "docs"
@@ -138,6 +141,13 @@ async def drill(db: Database, store: Path, tmp_path: Path):
             "VALUES ('15145550199', %s, 'a', now(), 'staff')",
             (a.id,),
         )
+    # the owner has a second factor, and recovery codes, at the moment of the backup (a restore must not bring
+    # either back: a code spent since would be good again and the replay counter would roll back)
+    with tenant_scope(a.id):
+        owner_id = await db.fetch_val("SELECT id FROM users WHERE role = 'owner'")
+    who = mfa.Who("user", str(owner_id), a.email, str(a.id))
+    enrolment = await mfa.begin(who, db=db)
+    await mfa.confirm(who, totp.code_at(enrolment.secret), db=db)
     out = tmp_path / "backup-1"
     body = ops.backup(db.owner_dsn, store, out)  # type: ignore[attr-defined]
     return a, b, out, body
@@ -281,6 +291,11 @@ async def test_a_restore_never_brings_back_access_or_in_flight_work(
             ).fetchone()[0]
             == 1
         )
+        assert conn.execute(
+            "SELECT (SELECT count(*) FROM user_mfa WHERE tenant_id = %s), "
+            "(SELECT count(*) FROM user_recovery_codes WHERE tenant_id = %s)",
+            (a.id, a.id),
+        ).fetchone() == (1, 10)
         assert (
             conn.execute("SELECT can_release FROM users WHERE tenant_id = %s", (a.id,)).fetchone()[
                 0
@@ -308,6 +323,12 @@ async def test_a_restore_never_brings_back_access_or_in_flight_work(
             ).fetchone()[0]
             == 0
         )
+        # no second factor and no recovery code came back: everyone sets up a fresh one
+        assert conn.execute(
+            "SELECT (SELECT count(*) FROM user_mfa WHERE tenant_id = %s), "
+            "(SELECT count(*) FROM user_recovery_codes WHERE tenant_id = %s)",
+            (a.id, a.id),
+        ).fetchone() == (0, 0)
         # nobody is let in, nobody may release, and no password from the backup works
         assert conn.execute(
             "SELECT count(*) FILTER (WHERE is_active), count(*) FILTER (WHERE can_release), "
@@ -359,6 +380,7 @@ async def test_a_restore_never_brings_back_access_or_in_flight_work(
     assert len(mine) == 1 and len(theirs) == 1 and mine[0][0] == "operator:ops@platform.test"
     note = mine[0][1]
     assert note["sessions_restored"] == 0 and note["support_grants_restored"] == 0
+    assert note["second_factors_restored"] == 0
     assert (
         note["kill_switch_set"]
         and note["dry_run_set"]
@@ -411,6 +433,28 @@ async def test_the_operator_lets_one_named_owner_back_with_a_new_password_and_no
         assert (
             controls["kill_switch"] is True and controls["dry_run"] is True
         )  # it comes back halted
+
+
+async def test_the_returning_owner_must_set_up_a_new_second_factor_not_use_the_one_in_the_backup(
+    drill, db: Database, store: Path, monkeypatch: pytest.MonkeyPatch
+):
+    a, _, out, _ = drill
+    wipe(db, a.id, store)
+    restore(db, out, store, reactivate_owner=a.email, owner_password=NEW_PASSWORD)
+    monkeypatch.setenv("MFA_ALLOW_UNENROLLED", "false")  # as shipped
+    get_settings.cache_clear()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=make_app()), base_url="http://t"
+    ) as c:
+        r = await c.post(
+            "/api/auth/login",
+            json={"email": a.email, "password": NEW_PASSWORD, "transport": "bearer"},
+        )
+    assert r.status_code == 200
+    assert r.json()["mfa"]["kind"] == "enrol", (
+        "a restored owner starts again; the old factor is not theirs"
+    )
+    assert "access_token" not in r.json()
 
 
 async def test_a_restored_business_carries_on_with_the_chain_unbroken(

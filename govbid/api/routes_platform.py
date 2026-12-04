@@ -21,9 +21,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from govbid.api.deps import SAFE_METHODS, client_ip, rate_limit
+from govbid.auth import mfa
 from govbid.auth.passwords import WeakPassword
-from govbid.auth.service import InvalidCredentials, token_hash
-from govbid.config import get_settings
+from govbid.auth.service import InvalidCredentials, MfaRequired, token_hash
+from govbid.config import ConfigError, get_settings
 from govbid.db import get_db
 from govbid.db.scope import platform_scope, tenant_scope
 from govbid.safety import audit
@@ -80,20 +81,15 @@ class StaffLogin(BaseModel):
     transport: Literal["cookie", "bearer"] = "cookie"
 
 
-@router.post("/auth/login", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
-async def staff_login(body: StaffLogin, request: Request, response: Response):
-    try:
-        token, staff, expires_at, csrf = await platform_auth.login(
-            body.email, body.password, client_ip=client_ip(request)
-        )
-    except InvalidCredentials:
-        raise HTTPException(status_code=401, detail="Invalid email or password") from None
+def _staff_session_body(
+    staff: StaffPrincipal, expires_at, csrf: str, token: str, transport: str, response: Response
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "expires_at": expires_at,
         "csrf_token": csrf,
         "staff": {"id": staff.staff_id, "email": staff.email},
     }
-    if body.transport == "bearer":
+    if transport == "bearer":
         out["access_token"] = token
     else:
         s = get_settings()
@@ -109,6 +105,134 @@ async def staff_login(body: StaffLogin, request: Request, response: Response):
     return out
 
 
+def _sign_in_unavailable(exc: ConfigError) -> HTTPException:
+    return HTTPException(status_code=503, detail=f"Sign-in is not available: {exc}")
+
+
+@router.post("/auth/login", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
+async def staff_login(body: StaffLogin, request: Request, response: Response):
+    """A staff member's password makes no session: every staff member must show a second factor, so this answers
+    with the challenge for the next step (``/auth/mfa/verify``, or ``/auth/mfa/challenge/enrol/*`` the first time)."""
+    try:
+        token, staff, expires_at, csrf = await platform_auth.login(
+            body.email, body.password, client_ip=client_ip(request), transport=body.transport
+        )
+    except MfaRequired as step:
+        return {
+            "mfa": {"kind": step.kind, "challenge": step.challenge, "expires_in": step.expires_in}
+        }
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except InvalidCredentials:
+        raise HTTPException(status_code=401, detail="Invalid email or password") from None
+    return _staff_session_body(staff, expires_at, csrf, token, body.transport, response)
+
+
+class StaffChallengeCode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(min_length=20, max_length=4000)
+    code: str = Field(min_length=1, max_length=64)
+
+
+class StaffChallengeOnly(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(min_length=20, max_length=4000)
+
+
+class StaffCode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=64)
+
+
+def _enrolment_body(e: mfa.Enrolment) -> dict[str, Any]:
+    return {"secret": e.secret, "uri": e.uri, "issuer": e.issuer, "account": e.account}
+
+
+@router.post("/auth/mfa/verify", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
+async def staff_mfa_verify(body: StaffChallengeCode, request: Request, response: Response):
+    try:
+        (
+            token,
+            staff,
+            expires_at,
+            csrf,
+            verified,
+            transport,
+        ) = await platform_auth.complete_mfa_login(
+            body.challenge, body.code, client_ip=client_ip(request)
+        )
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except InvalidCredentials:
+        raise HTTPException(status_code=401, detail="That code did not work") from None
+    out = _staff_session_body(staff, expires_at, csrf, token, transport, response)
+    out["second_factor"] = {
+        "method": verified.method,
+        "recovery_codes_left": verified.recovery_codes_left,
+    }
+    return out
+
+
+@router.post(
+    "/auth/mfa/challenge/enrol/begin", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")]
+)
+async def staff_mfa_challenge_enrol_begin(body: StaffChallengeOnly, request: Request):
+    try:
+        who, _, _ = await platform_auth.enrolment_for_challenge(
+            body.challenge, client_ip=client_ip(request)
+        )
+        return _enrolment_body(await mfa.begin(who, replace=False))
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except InvalidCredentials:
+        raise HTTPException(
+            status_code=401, detail="That sign-in has expired; start again"
+        ) from None
+    except mfa.AlreadyEnrolled:
+        raise HTTPException(
+            status_code=409, detail="A second factor is already set up: sign in with it"
+        ) from None
+
+
+@router.post(
+    "/auth/mfa/challenge/enrol/confirm", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")]
+)
+async def staff_mfa_challenge_enrol_confirm(
+    body: StaffChallengeCode, request: Request, response: Response
+):
+    try:
+        (
+            token,
+            staff,
+            expires_at,
+            csrf,
+            codes,
+            transport,
+        ) = await platform_auth.complete_enrolment_login(
+            body.challenge, body.code, client_ip=client_ip(request)
+        )
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except InvalidCredentials:
+        raise HTTPException(
+            status_code=401, detail="That sign-in has expired; start again"
+        ) from None
+    except (mfa.InvalidCode, mfa.NothingToConfirm):
+        raise HTTPException(
+            status_code=422, detail="That code did not match; try the next one"
+        ) from None
+    except mfa.AlreadyEnrolled:
+        raise HTTPException(
+            status_code=409, detail="A second factor is already set up: sign in with it"
+        ) from None
+    out = _staff_session_body(staff, expires_at, csrf, token, transport, response)
+    out["recovery_codes"] = codes
+    return out
+
+
 @protected.post("/auth/logout")
 async def staff_logout(response: Response, staff: StaffPrincipal = Depends(require_staff)):
     await platform_auth.logout(staff)
@@ -119,7 +243,56 @@ async def staff_logout(response: Response, staff: StaffPrincipal = Depends(requi
 
 @protected.get("/auth/me")
 async def staff_me(staff: StaffPrincipal = Depends(require_staff)):
-    return {"id": staff.staff_id, "email": staff.email}
+    st = await platform_auth.mfa_status(staff)
+    return {
+        "id": staff.staff_id,
+        "email": staff.email,
+        "second_factor": {
+            "enrolled": st.enrolled,
+            "required": st.required,
+            "recovery_codes_left": st.recovery_codes_left,
+        },
+    }
+
+
+@protected.post("/auth/mfa/enrol/begin", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
+async def staff_mfa_enrol_begin(staff: StaffPrincipal = Depends(require_staff)):
+    """Replace one's own second factor (needs a session that showed the current one)."""
+    try:
+        return _enrolment_body(await platform_auth.begin_mfa_enrolment(staff))
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except mfa.AlreadyEnrolled:
+        raise HTTPException(
+            status_code=409,
+            detail="A second factor is already set up. To replace it, sign in again with it first.",
+        ) from None
+
+
+@protected.post("/auth/mfa/enrol/confirm", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
+async def staff_mfa_enrol_confirm(body: StaffCode, staff: StaffPrincipal = Depends(require_staff)):
+    try:
+        codes = await platform_auth.confirm_mfa_enrolment(staff, body.code)
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except (mfa.InvalidCode, mfa.NothingToConfirm):
+        raise HTTPException(
+            status_code=422, detail="That code did not match; try the next one"
+        ) from None
+    except mfa.AlreadyEnrolled:
+        raise HTTPException(status_code=409, detail="A second factor is already set up") from None
+    return {"recovery_codes": codes}
+
+
+@protected.post("/auth/mfa/recovery-codes", dependencies=[rate_limit("login", "RATE_LIMIT_LOGIN")])
+async def staff_mfa_recovery_codes(body: StaffCode, staff: StaffPrincipal = Depends(require_staff)):
+    try:
+        codes = await platform_auth.regenerate_mfa_recovery_codes(staff, body.code)
+    except ConfigError as exc:
+        raise _sign_in_unavailable(exc) from None
+    except mfa.InvalidCode:
+        raise HTTPException(status_code=422, detail="That code did not work") from None
+    return {"recovery_codes": codes}
 
 
 # ------------------------------------------------------------------------------ tenants

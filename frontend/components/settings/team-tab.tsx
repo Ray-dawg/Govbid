@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { ErrorNote, Loading, Note, Panel, Pill } from "@/components/kit"
 import { Field, SELECT_CLASS } from "@/components/settings/bits"
 import { Button } from "@/components/ui/button"
@@ -21,6 +22,16 @@ const ROLE_HELP: Record<Role, string> = {
 }
 
 function UserRow({ u, isOwner, isMe, onChanged }: { u: TeamUser; isOwner: boolean; isMe: boolean; onChanged: () => Promise<void> }) {
+  const [resetting, setResetting] = useState(false)
+  const [reason, setReason] = useState("")
+  const reset = useAction(async () => {
+    await api.post<{ reset: boolean }>(`/tenant/users/${encodeURIComponent(u.id)}/mfa/reset`, { reason: reason.trim() })
+    await onChanged()
+    setResetting(false)
+    setReason("")
+    toast.success(`Second factor of ${u.email} reset. They set up a new one at their next sign-in.`)
+    return true
+  })
   const change = useAction(async (changes: { role?: Role; is_active?: boolean; can_release?: boolean }) => {
     await api.patch<{ user: TeamUser }>(`/tenant/users/${encodeURIComponent(u.id)}`, changes)
     await onChanged()
@@ -73,20 +84,69 @@ function UserRow({ u, isOwner, isMe, onChanged }: { u: TeamUser; isOwner: boolea
           )}
         </td>
         <td className="px-3 py-2.5">
+          {u.mfa_enrolled ? (
+            <Pill tone="ok">Set up</Pill>
+          ) : u.mfa_required ? (
+            <Pill tone="warn" title="Must set one up at their next sign-in">
+              Required, not set up
+            </Pill>
+          ) : (
+            <span className="text-xs text-ink50">Optional</span>
+          )}
+        </td>
+        <td className="px-3 py-2.5">
           <Pill tone={u.is_active ? "ok" : "muted"}>{u.is_active ? "Active" : "Deactivated"}</Pill>
         </td>
         <td className="whitespace-nowrap px-3 py-2.5 text-xs text-ink70">{u.last_login_at ? fmtDateTime(u.last_login_at) : "Never signed in"}</td>
         <td className="px-3 py-2.5 text-right">
           {isOwner && (
-            <Button size="sm" variant="outline" disabled={change.busy} onClick={() => void change.run({ is_active: !u.is_active })}>
-              {change.busy ? "Saving…" : u.is_active ? "Deactivate" : "Reactivate"}
-            </Button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {!isMe && u.mfa_enrolled && (
+                <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setResetting(true)} aria-label={`Reset the second factor of ${u.email}`}>
+                  Reset second factor
+                </Button>
+              )}
+              <Button size="sm" variant="outline" disabled={change.busy} onClick={() => void change.run({ is_active: !u.is_active })}>
+                {change.busy ? "Saving…" : u.is_active ? "Deactivate" : "Reactivate"}
+              </Button>
+            </div>
           )}
+          <ConfirmDialog
+            open={resetting}
+            onOpenChange={(o) => {
+              setResetting(o)
+              if (!o) reset.clear()
+            }}
+            title={`Reset the second factor of ${u.email}?`}
+            description={
+              <>
+                <p>
+                  Use this only if they have lost their phone <strong>and</strong> their recovery codes, and you have checked it is really them. They are signed out everywhere and must set up a new
+                  authenticator the next time they sign in. Their password does not change. This is written to your audit log with your reason.
+                </p>
+                <p>Platform support cannot do this for you, and neither can anyone with a support grant.</p>
+              </>
+            }
+            confirmLabel="Reset second factor"
+            busyLabel="Resetting…"
+            busy={reset.busy}
+            error={reset.error}
+            onConfirm={() => void reset.run()}
+            confirmDisabled={reason.trim().length < 3}
+            danger
+          >
+            <div className="grid gap-1.5">
+              <label htmlFor={`reset-reason-${u.id}`} className="text-xs font-medium text-ink80">
+                Why (kept in the audit log)
+              </label>
+              <Input id={`reset-reason-${u.id}`} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+            </div>
+          </ConfirmDialog>
         </td>
       </tr>
       {change.error && (
         <tr>
-          <td colSpan={6} className="px-3 pb-2">
+          <td colSpan={7} className="px-3 pb-2">
             <ErrorNote error={change.error} />
           </td>
         </tr>
@@ -176,6 +236,7 @@ export function TeamTab() {
                   <th scope="col" className="px-3 py-2 font-medium">Email</th>
                   <th scope="col" className="px-3 py-2 font-medium">Role</th>
                   <th scope="col" className="px-3 py-2 font-medium">Can release bids</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Second factor</th>
                   <th scope="col" className="px-3 py-2 font-medium">State</th>
                   <th scope="col" className="px-3 py-2 font-medium">Last sign-in</th>
                   <th scope="col" className="px-3 py-2 font-medium">

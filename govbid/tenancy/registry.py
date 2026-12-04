@@ -24,6 +24,7 @@ TENANT = frozenset(
         "proposal_sections", "rate_card", "rfp_chunks", "sessions", "submission_packages",
         "submissions", "system_controls", "templates", "user_preferences", "users",
         "whatsapp_seen", "tenant_settings", "tenant_channels", "tenant_matches", "support_grants",
+        "user_mfa", "user_recovery_codes",
     }
 )  # fmt: skip
 MIXED = frozenset(
@@ -42,6 +43,7 @@ PLATFORM = frozenset(
     {
         "tenants", "platform_users", "platform_sessions", "platform_audit_log",
         "platform_controls", "tender_bid_registry", "whatsapp_numbers",
+        "platform_user_mfa", "platform_recovery_codes",
     }
 )  # fmt: skip
 SYSTEM = frozenset({"schema_migrations"})

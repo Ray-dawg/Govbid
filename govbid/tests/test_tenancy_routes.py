@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
+from cryptography.fernet import Fernet
 
 from govbid.config import get_settings
 from govbid.db import Database
@@ -31,6 +32,18 @@ MARKER = "ALPHA-SECRET-8c1f"
 # Routes that are not about a business's own data, with the reason. Everything else is swept.
 EXEMPT = {
     ("POST", "/api/auth/login"): "signs in; it takes no identifier of any data",
+    (
+        "POST",
+        "/api/auth/mfa/verify",
+    ): "finishes a sign-in with the sealed challenge; no identifier of any data",
+    (
+        "POST",
+        "/api/auth/mfa/challenge/enrol/begin",
+    ): "the same, for first-time setup; no identifier of any data",
+    (
+        "POST",
+        "/api/auth/mfa/challenge/enrol/confirm",
+    ): "the same, for first-time setup; no identifier of any data",
     ("POST", "/api/auth/logout"): "ends B's own session",
     ("GET", "/api/health"): "public, no data",
     ("GET", "/api/whatsapp/webhook"): "Meta's handshake",
@@ -68,6 +81,7 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/api/kb/rates/{rate_id}/verify"): {"source": "B verifies it"},
     ("POST", "/api/kb/rates/{rate_id}/unverify"): {"reason": "B un-verifies"},
     ("PATCH", "/api/tenant/users/{user_id}"): {"is_active": False, "role": "viewer"},
+    ("POST", "/api/tenant/users/{user_id}/mfa/reset"): {"reason": "B tries to reset A's owner"},
     ("DELETE", "/api/tenant/support-grants/{grant_id}"): {},
 }
 FILES = {
@@ -195,6 +209,8 @@ async def test_business_b_cannot_read_change_or_detect_business_as_data_through_
     # the sweep asks hundreds of questions from one address: the rate limits are not what is being tested
     for name in ("RATE_LIMIT_DEFAULT", "RATE_LIMIT_EXPENSIVE", "RATE_LIMIT_LOGIN"):
         monkeypatch.setenv(name, "100000/minute")
+    # the second-factor routes seal a secret, which needs the key (without it they refuse, which is not what is swept)
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
     get_settings.cache_clear()
     a, b, ids = world
     before = snapshot(owner_dsn, a.id)

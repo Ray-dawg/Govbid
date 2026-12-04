@@ -10,6 +10,7 @@ import { usePlatformAction } from "./hooks"
 import { IngestionPanel } from "./ingestion-panel"
 import { OverlapsPanel } from "./overlaps-panel"
 import { PLATFORM_PAGES, platformHref, usePlatformRoute } from "./route"
+import { PlatformSecurityPanel } from "./security-panel"
 import { PlatformSessionProvider, usePlatformSession } from "./session"
 import { PlatformSignIn } from "./sign-in"
 import { SupportPanel } from "./support-panel"
@@ -68,6 +69,8 @@ function Screens() {
         return <IngestionPanel />
       case "support":
         return <SupportPanel tenantId={route.arg} />
+      case "security":
+        return <PlatformSecurityPanel />
     }
   })()
 

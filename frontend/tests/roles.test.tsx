@@ -93,7 +93,7 @@ describe("approval card", () => {
 })
 
 describe("settings: what each role sees", () => {
-  const ownerTabs = ["Controls", "Setup", "Team", "Mailboxes and alerts", "Preferences", "Support access", "Export"]
+  const ownerTabs = ["Controls", "Setup", "Team", "Security", "Mailboxes and alerts", "Preferences", "Support access", "Export"]
 
   it("an owner sees every section", async () => {
     install({ ...SYS, "GET /api/controls": controlsBody() })
@@ -102,11 +102,11 @@ describe("settings: what each role sees", () => {
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(ownerTabs)
   })
 
-  it.each(["approver", "viewer"] as const)("a %s sees only the controls, setup and team, and not the owner-only sections", async (role) => {
+  it.each(["approver", "viewer"] as const)("a %s sees only the controls, setup, team and their own security, and not the owner-only sections", async (role) => {
     install({ ...SYS, "GET /api/controls": controlsBody() })
     render(sys(<SettingsPage />), as(role))
     const nav = await screen.findByRole("navigation", { name: "Settings sections" })
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Controls", "Setup", "Team"])
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Controls", "Setup", "Team", "Security"])
   })
 
   it("an approver who types an owner-only address gets a refusal in words and no request for that data", async () => {

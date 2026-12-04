@@ -20,6 +20,7 @@ const reuse = !!process.env.E2E_REUSE
 
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/global-setup.ts", // signs the accounts that need a second factor in, once, for real
   fullyParallel: false, // the specs share one database and change it (approvals are decided once)
   workers: 1,
   retries: 0,

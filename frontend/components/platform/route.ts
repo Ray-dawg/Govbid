@@ -14,6 +14,7 @@ export const PLATFORM_PAGES = [
   { id: "audit", label: "Audit" },
   { id: "ingestion", label: "Ingestion" },
   { id: "support", label: "Support" },
+  { id: "security", label: "Security" },
 ] as const
 
 export type PlatformPage = (typeof PLATFORM_PAGES)[number]["id"]

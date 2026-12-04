@@ -78,6 +78,9 @@ function withQuery(path: string, query?: Query): string {
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
 
+/** Paths whose 401 answers the caller ("wrong password", "that code did not work", "not signed in yet"). */
+const OWN_401 = new Set(["/auth/login", "/auth/me", "/auth/mfa/verify", "/auth/mfa/challenge/enrol/begin", "/auth/mfa/challenge/enrol/confirm"])
+
 async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
   const headers: Record<string, string> = {}
   if (!SAFE_METHODS.has(method)) {
@@ -116,9 +119,10 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
     throw new PlatformError(502, "The server's answer could not be read, so nothing is shown. Try again.")
   }
   if (!res.ok) {
-    // 401 on sign-in means "wrong password"; 401 on the start-up check means "not signed in yet". Neither is
-    // a session that ended. Anywhere else it is, and the whole area goes back to the sign-in screen.
-    if (res.status === 401 && path !== "/auth/login" && path !== "/auth/me" && typeof window !== "undefined") {
+    // 401 on sign-in means "wrong password" (or "that code did not work" on its second step); 401 on the start-up
+    // check means "not signed in yet". None of these is a session that ended. Anywhere else it is, and the whole
+    // area goes back to the sign-in screen.
+    if (res.status === 401 && !OWN_401.has(path) && typeof window !== "undefined") {
       window.dispatchEvent(new Event(PLATFORM_UNAUTHORIZED_EVENT))
     }
     const fallback =
@@ -141,12 +145,30 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
 export interface PlatformStaff {
   id: string
   email: string
+  /** every member of the staff must have one */
+  second_factor?: { enrolled: boolean; required: boolean; recovery_codes_left: number }
 }
 
 export interface LoginAnswer {
   expires_at: string
   csrf_token?: string
   staff: PlatformStaff
+}
+
+/** A correct password does not sign staff in: the server answers with a challenge for the second step instead. */
+export interface PlatformMfaChallenge {
+  kind: "verify" | "enrol"
+  challenge: string
+  expires_in: number
+}
+
+export type PlatformLoginOutcome = LoginAnswer | { mfa: PlatformMfaChallenge }
+
+export interface PlatformEnrolment {
+  secret: string
+  uri: string
+  issuer: string
+  account: string
 }
 
 export type TenantStatus = "active" | "suspended" | "terminated" | "deleted"
@@ -259,7 +281,15 @@ export type IngestionFeed = "open" | "new"
 // ------------------------------------------------------------------------------------------ endpoints
 
 export const platformApi = {
-  login: (email: string, password: string) => request<LoginAnswer>("POST", "/auth/login", { email, password }),
+  login: (email: string, password: string) => request<PlatformLoginOutcome>("POST", "/auth/login", { email, password }),
+  mfaVerify: (challenge: string, code: string) => request<LoginAnswer>("POST", "/auth/mfa/verify", { challenge, code }),
+  mfaEnrolBegin: (challenge: string) => request<PlatformEnrolment>("POST", "/auth/mfa/challenge/enrol/begin", { challenge }),
+  mfaEnrolConfirm: (challenge: string, code: string) =>
+    request<LoginAnswer & { recovery_codes: string[] }>("POST", "/auth/mfa/challenge/enrol/confirm", { challenge, code }),
+  // for a signed-in member of the staff (the Security screen)
+  mfaBegin: () => request<PlatformEnrolment>("POST", "/auth/mfa/enrol/begin", {}),
+  mfaConfirm: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/enrol/confirm", { code }),
+  mfaRecoveryCodes: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/recovery-codes", { code }),
   me: () => request<PlatformStaff>("GET", "/auth/me"),
   logout: () => request<Record<string, unknown>>("POST", "/auth/logout"),
 

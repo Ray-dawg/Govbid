@@ -28,6 +28,15 @@ PUBLIC = {
     ("GET", "/api/health"),
     ("POST", "/api/auth/login"),
     ("POST", "/api/platform/auth/login"),  # platform staff sign in (a separate kind of account)
+    # The second step of a sign-in. None has a session to check (the person is not signed in yet); each needs the sealed,
+    # five-minute CHALLENGE that a correct password produced, and does nothing without a valid one (test_mfa.py:
+    # an old, a made-up, a wrong-purpose and a wrong-door challenge are all refused).
+    ("POST", "/api/auth/mfa/verify"),
+    ("POST", "/api/auth/mfa/challenge/enrol/begin"),
+    ("POST", "/api/auth/mfa/challenge/enrol/confirm"),
+    ("POST", "/api/platform/auth/mfa/verify"),
+    ("POST", "/api/platform/auth/mfa/challenge/enrol/begin"),
+    ("POST", "/api/platform/auth/mfa/challenge/enrol/confirm"),
     ("GET", "/api/whatsapp/webhook"),  # Meta handshake: verify token
     ("POST", "/api/whatsapp/webhook"),  # HMAC signature + sender allowlist
     # Prometheus scrape: no session (a scraper has none) but a bearer METRICS_TOKEN, compared in constant time, and
@@ -66,6 +75,8 @@ async def test_every_route_is_closed_unless_explicitly_public(
     # routes than the default per-minute limit, which would answer 429 instead of the 401 being checked: the limit
     # is tested on its own (test_rate_limits), so it is out of the way here.
     monkeypatch.setenv("RATE_LIMIT_DEFAULT", "100000/minute")
+    # (the routes that take a code share the sign-in limit, which is checked before the session is: out of the way too)
+    monkeypatch.setenv("RATE_LIMIT_LOGIN", "100000/minute")
     get_settings.cache_clear()
     checked: list[tuple[str, str]] = []
     for method, path, _ in _operations():
@@ -395,6 +406,8 @@ async def test_security_headers_and_docs_are_off_in_production(
 ):
     # the test harness lets the mailbox check reach loopback; production refuses that setting outright
     monkeypatch.delenv("SMTP_ALLOW_PRIVATE_HOSTS")
+    # ... and so does the development waiver of the second-factor requirement
+    monkeypatch.delenv("MFA_ALLOW_UNENROLLED")
     async with await _client(monkeypatch, APP_ENV="production") as c:
         r = await c.get("/api/health")
         assert (await c.get("/docs")).status_code == 404

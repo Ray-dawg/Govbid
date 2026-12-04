@@ -311,6 +311,10 @@ def main() -> int:
     os.environ["SESSION_COOKIE_SECURE"] = "false"  # plain http on localhost; production keeps it on
     os.environ["CREDENTIAL_ENCRYPTION_KEY"] = credential_key()
     os.environ["APP_ENV"] = "development"
+    # Nothing real is reachable here, and the printed accounts have only a password: an owner may sign in with it.
+    # (A person who sets up a second factor is still asked for it. The browser suite and the container stack do NOT
+    # waive this: they run as production does.)
+    os.environ["MFA_ALLOW_UNENROLLED"] = "true"
     os.environ["DOCUMENT_STORE_DIR"] = str(DATA / "documents")
     os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
     # a worker in this process so the queue moves; it can still do nothing without a model and a budget

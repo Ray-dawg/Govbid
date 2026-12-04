@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { SessionContext, type Session } from "@/lib/session"
+import { businessFactorApi, SessionContext, type Session } from "@/lib/session"
 import type { Role } from "@/lib/types"
 
 // A fixed signed-in session for component tests. The HTTP boundary is still faked per test; this only says who
@@ -14,6 +14,10 @@ export function fakeSession(role: Role | null = "owner", over: Partial<Session> 
     signIn: async () => {},
     signOut: async () => {},
     notice: null,
+    mfa: null,
+    factorApi: businessFactorApi,
+    completeSignIn: () => {},
+    cancelSignIn: () => {},
     ...over,
   }
 }

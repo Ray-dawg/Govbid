@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { APPROVER, OWNER, VIEWER, apiAs, signedInPage } from "./helpers"
+import { APPROVER, OWNER, PASSWORD, VIEWER, apiAs, setUpFactorOnPage, signedInPage } from "./helpers"
 
 // Who may do what at the queue, in a real browser, and the story of the final send gate: a plain approver cannot
 // release a bid; the owner names them; from then on they can. Dry-run is on throughout, so what is approved is a
@@ -42,7 +42,12 @@ test("an approver without the release permission cannot approve the final send, 
   await ctx.close()
 })
 
-test("the owner names the approver; they can then release, and it is a rehearsal that sends nothing", async ({ browser }) => {
+test("the owner names the approver; they must set up a second factor, and can then release, as a rehearsal that sends nothing", async ({ browser }) => {
+  // the approver is working with a plain session: a password is all an approver without the permission needs
+  const person = await signedInPage(browser, APPROVER)
+  await person.page.goto("/#/queue")
+  await expect(person.page.getByRole("article", { name: FINAL })).toBeVisible()
+
   const owner = await signedInPage(browser, OWNER)
   await owner.page.goto("/#/settings?tab=team")
   const box = owner.page.getByLabel(`${APPROVER} may release bids`)
@@ -50,8 +55,19 @@ test("the owner names the approver; they can then release, and it is a rehearsal
   await box.click() // the box follows the server: it is ticked once the change is saved
   await expect(box).toBeChecked()
   await expect(owner.page.getByText("May release").first()).toBeVisible()
+  await expect(owner.page.getByText("Required, not set up").first()).toBeVisible() // and the page says what they now owe
 
-  const person = await signedInPage(browser, APPROVER)
+  // the permission makes a second factor REQUIRED, so the session they already had stops working at once
+  await person.page.reload()
+  await expect(person.page.getByRole("button", { name: "Sign in" })).toBeVisible()
+  await expect(person.page.getByRole("button", { name: "Sign out" })).toHaveCount(0)
+
+  // the password gets them the setup screen, not the app; once set up, they are in
+  await person.page.getByLabel("Email").fill(APPROVER)
+  await person.page.getByLabel("Password").fill(PASSWORD)
+  await person.page.getByRole("button", { name: "Sign in" }).click()
+  await setUpFactorOnPage(person.page, APPROVER)
+  await expect(person.page.getByRole("button", { name: "Sign out" })).toBeVisible()
   await person.page.goto("/#/queue")
   const card = person.page.getByRole("article", { name: FINAL })
   await expect(card.getByText("Dry-run is on.", { exact: true })).toBeVisible() // a rehearsal, said in words on the card

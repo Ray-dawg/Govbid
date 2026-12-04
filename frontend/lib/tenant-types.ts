@@ -31,6 +31,10 @@ export interface TeamUser {
   is_active: boolean
   last_login_at: string | null
   created_at: string
+  /** has set up a second factor */
+  mfa_enrolled?: boolean
+  /** must have one: an owner, or anyone with the release permission */
+  mfa_required?: boolean
 }
 
 export type ChannelKind = "bid_email" | "notify" | "whatsapp"

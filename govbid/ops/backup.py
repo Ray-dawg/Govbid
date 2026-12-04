@@ -29,7 +29,8 @@ What restoring one business does (it lost or damaged its data; the others are fi
 A restore never brings back ACCESS or IN-FLIGHT WORK. A backup is a picture of an earlier moment: since then a person
 may have been deactivated, a grant revoked, a password rotated, a bid sent. So:
 
-  * sessions and support grants are not restored at all;
+  * sessions, support grants and second factors (with their recovery codes) are not restored at all: everyone sets up
+    a fresh factor at their next sign-in;
   * every restored user comes back DEACTIVATED with an unusable password, and the release permission is taken away from
     everyone; only the ONE owner the operator names comes back, with a NEW password the operator supplies;
   * the business comes back with its kill switch ON and dry-run ON, with every channel disabled, its jobs cancelled,
@@ -65,8 +66,10 @@ SKIP_TABLES = (
     "tenants",
     "platform_audit_log",
 )  # the business's own row, and the platform's trail about it
-# Access, not data: never restored (a session or a grant from the past must not come back to life).
-ACCESS_TABLES = ("sessions", "support_grants")
+# Access, not data: never restored (a session or a grant from the past must not come back to life; and neither may a
+# second factor: a recovery code spent after the backup would be good again, the replay counter would roll back, and
+# the person may have replaced the device since). Everyone sets up a fresh factor at their next sign-in.
+ACCESS_TABLES = ("sessions", "support_grants", "user_mfa", "user_recovery_codes")
 # Columns a restore sets afresh (who may sign in, what may run), so they are left out of the fingerprint comparison.
 VOLATILE_COLUMNS: dict[str, list[str]] = {
     "users": [
@@ -513,6 +516,7 @@ def restore_tenant(
                         "rows_restored": sum(v["rows"] for v in want["tables"].values()),
                         "sessions_restored": 0,
                         "support_grants_restored": 0,
+                        "second_factors_restored": 0,
                         "users_deactivated": True,
                         "owner_reactivated": reactivate_owner,
                         "kill_switch_set": True,

@@ -7,6 +7,7 @@ anyone signed in; changing anything is for an OWNER. Passwords and mailbox secre
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -164,6 +165,35 @@ async def change_user(
     if row is None:
         raise HTTPException(status_code=404, detail="No such user")
     return {"user": row}
+
+
+class MfaResetBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=3, max_length=500)  # why: kept in the business's audit log
+
+
+@router.post("/tenant/users/{user_id}/mfa/reset")
+async def reset_user_mfa(
+    user_id: str, body: MfaResetBody, principal: Principal = Depends(require_owner)
+):
+    """An owner takes a colleague's second factor away because they lost it and have no recovery code. The
+    colleague is signed out everywhere and sets a new one up at their next sign-in. Never one's own (that is what
+    the recovery codes are for), and never something platform staff can do: support access is read-only."""
+    try:
+        target = uuid.UUID(user_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="No such user") from None
+    if str(target) == principal.user_id:
+        raise HTTPException(
+            status_code=422,
+            detail="You cannot reset your own second factor here: sign in with a recovery code, "
+            "or ask another owner.",
+        )
+    removed = await auth.reset_user_mfa(target, actor=principal.actor, reason=body.reason)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="No such user")
+    return {"reset": True, "had_second_factor": removed}
 
 
 # ------------------------------------------------------------------------------ support access

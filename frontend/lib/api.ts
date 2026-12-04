@@ -83,8 +83,16 @@ export function isSuspended(e: unknown): boolean {
   return e instanceof ApiError && e.status === 403 && e.detail.startsWith(SUSPENDED_PREFIX)
 }
 
-/** Paths whose 401 is an answer to the caller, not "your session ended" (the session screen handles those itself). */
-const OWN_401 = new Set(["/auth/login", "/auth/me", "/auth/logout"])
+/** Paths whose 401 is an answer to the caller, not "your session ended" (the session screen handles those itself).
+ *  The second step of a sign-in is one: "that code did not work" is not a session that ended. */
+const OWN_401 = new Set([
+  "/auth/login",
+  "/auth/me",
+  "/auth/logout",
+  "/auth/mfa/verify",
+  "/auth/mfa/challenge/enrol/begin",
+  "/auth/mfa/challenge/enrol/confirm",
+])
 
 function failure(res: Response, path: string, data: unknown, fallbackOverride?: string): ApiError {
   const fallback =

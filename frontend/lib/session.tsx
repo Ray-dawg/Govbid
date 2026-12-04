@@ -1,8 +1,9 @@
 "use client"
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { ChallengeApi } from "@/components/second-factor"
 import { api, ApiError, isSuspended, SUSPENDED_EVENT, UNAUTHORIZED_EVENT } from "./api"
-import type { LoginResponse, Me, Role, TenantRef, User } from "./types"
+import type { Enrolment, LoginOutcome, LoginResponse, Me, MfaChallenge, Role, TenantRef, User } from "./types"
 
 // The session lives on the server, in an HttpOnly cookie script cannot read. What this module keeps in memory is
 // only who the server says is signed in (GET /api/auth/me): no token, nothing written to any browser storage.
@@ -15,10 +16,27 @@ export interface Session {
   tenant: TenantRef | null
   /** the server's own sentence when the business is suspended; the whole app then shows the suspended screen */
   suspended: string | null
+  /** Sends the password. Resolves signed in, or with `mfa` set when the person must still show (or set up) a second factor. */
   signIn: (email: string, password: string) => Promise<void>
   signOut: () => Promise<void>
   /** why the session ended, if the server ended it (shown on the sign-in screen) */
   notice: string | null
+  /** the password was right and no session exists yet: the second step of the sign-in is waiting */
+  mfa: MfaChallenge | null
+  /** how the second step talks to the server (the sign-in screen hands this to <SecondFactorStep>) */
+  factorApi: ChallengeApi<LoginResponse>
+  /** the second step finished: the person is in */
+  completeSignIn: (answer: LoginResponse) => void
+  /** give up on the second step and go back to the password */
+  cancelSignIn: () => void
+}
+
+/** The three calls of the second step, for the business's door. */
+export const businessFactorApi: ChallengeApi<LoginResponse> = {
+  verify: (challenge, code) => api.post<LoginResponse>("/auth/mfa/verify", { challenge, code }),
+  begin: (challenge) => api.post<Enrolment>("/auth/mfa/challenge/enrol/begin", { challenge }),
+  confirm: (challenge, code) =>
+    api.post<LoginResponse & { recovery_codes: string[] }>("/auth/mfa/challenge/enrol/confirm", { challenge, code }),
 }
 
 export const SessionContext = createContext<Session | null>(null)
@@ -65,6 +83,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [tenant, setTenant] = useState<TenantRef | null>(null)
   const [suspended, setSuspended] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [mfa, setMfa] = useState<MfaChallenge | null>(null)
   const statusRef = useRef<Status>("checking")
   const setBoth = useCallback((s: Status) => {
     statusRef.current = s
@@ -78,7 +97,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .get<Me>("/auth/me")
       .then((me) => {
         if (!alive) return
-        setUser({ id: me.id, email: me.email, role: me.role })
+        setUser({ id: me.id, email: me.email, role: me.role, can_release: me.can_release })
         setTenant(me.tenant)
         setBoth("signed_in")
       })
@@ -105,6 +124,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setUser(null)
       setTenant(null)
       setSuspended(null)
+      setMfa(null)
       setBoth("signed_out")
       setNotice("Your session has ended. Sign in again.")
     }
@@ -123,9 +143,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(SUSPENDED_EVENT, on)
   }, [])
 
-  const signIn = useCallback(
-    async (email: string, password: string) => {
-      const r = await api.post<LoginResponse>("/auth/login", { email, password })
+  const completeSignIn = useCallback(
+    (r: LoginResponse) => {
+      setMfa(null)
       setUser(r.user)
       setTenant(r.tenant)
       setSuspended(null)
@@ -134,6 +154,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     },
     [setBoth],
   )
+
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const r = await api.post<LoginOutcome>("/auth/login", { email, password })
+      if ("mfa" in r) {
+        // The password was right but nobody is signed in yet: the second step is next.
+        setNotice(null)
+        setMfa(r.mfa)
+        return
+      }
+      completeSignIn(r)
+    },
+    [completeSignIn],
+  )
+
+  const cancelSignIn = useCallback(() => setMfa(null), [])
 
   const signOut = useCallback(async () => {
     let note: string | null = null
@@ -153,8 +189,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [setBoth])
 
   const value = useMemo<Session>(
-    () => ({ status, user, tenant, suspended, signIn, signOut, notice }),
-    [status, user, tenant, suspended, signIn, signOut, notice],
+    () => ({ status, user, tenant, suspended, signIn, signOut, notice, mfa, factorApi: businessFactorApi, completeSignIn, cancelSignIn }),
+    [status, user, tenant, suspended, signIn, signOut, notice, mfa, completeSignIn, cancelSignIn],
   )
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

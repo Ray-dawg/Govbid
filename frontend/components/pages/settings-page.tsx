@@ -4,6 +4,7 @@ import { ChannelsTab } from "@/components/settings/channels-tab"
 import { ControlsTab } from "@/components/settings/controls-tab"
 import { ExportTab } from "@/components/settings/export-tab"
 import { PreferencesTab } from "@/components/settings/preferences-tab"
+import { SecurityTab } from "@/components/settings/security-tab"
 import { SetupTab } from "@/components/settings/setup-tab"
 import { SupportTab } from "@/components/settings/support-tab"
 import { TeamTab } from "@/components/settings/team-tab"
@@ -20,6 +21,7 @@ const TABS = [
   { id: "controls", label: "Controls", owner: false },
   { id: "setup", label: "Setup", owner: false },
   { id: "team", label: "Team", owner: false },
+  { id: "security", label: "Security", owner: false },
   { id: "channels", label: "Mailboxes and alerts", owner: true },
   { id: "preferences", label: "Preferences", owner: true },
   { id: "support", label: "Support access", owner: true },
@@ -65,6 +67,7 @@ export function SettingsPage() {
       {active === "controls" && <ControlsTab />}
       {active === "setup" && <SetupTab />}
       {active === "team" && <TeamTab />}
+      {active === "security" && <SecurityTab />}
       {active === "channels" && isOwner && <ChannelsTab />}
       {active === "preferences" && isOwner && <PreferencesTab />}
       {active === "support" && isOwner && <SupportTab />}

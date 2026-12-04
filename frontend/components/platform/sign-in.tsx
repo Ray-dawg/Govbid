@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react"
 import { ErrorNote, Note } from "@/components/kit"
+import { SecondFactorStep } from "@/components/second-factor"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -10,7 +11,7 @@ import { usePlatformSession } from "./session"
 
 /** Sign-in for platform staff. A different account from any business's users; it opens nothing in the tenant app. */
 export function PlatformSignIn() {
-  const { signIn, notice } = usePlatformSession()
+  const { signIn, notice, mfa, factorApi, completeSignIn, cancelSignIn } = usePlatformSession()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const login = usePlatformAction(signIn)
@@ -18,6 +19,29 @@ export function PlatformSignIn() {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     await login.run(email.trim(), password)
+  }
+
+  // The password was right, but nobody is signed in until the second step is done (every member of the staff has one).
+  if (mfa) {
+    return (
+      <main className="flex flex-1 items-center justify-center p-6">
+        <div className="w-full max-w-sm rounded-lg border border-ink15 bg-card p-6" aria-labelledby="platform-login-title">
+          <h1 id="platform-login-title" className="mb-4 text-base font-semibold text-ink95">
+            Platform staff sign-in
+          </h1>
+          <SecondFactorStep
+            kind={mfa.kind}
+            challenge={mfa.challenge}
+            api={factorApi}
+            onSignedIn={completeSignIn}
+            onStartOver={() => {
+              setPassword("")
+              cancelSignIn()
+            }}
+          />
+        </div>
+      </main>
+    )
   }
 
   return (

@@ -19,7 +19,7 @@ test("each business sees only its own bids, in the page", async ({ browser }) =>
   await b.ctx.close()
 })
 
-test("another business's bid, approval and files cannot be read, guessed or changed by id", async () => {
+test("another business's bid, approval and documents cannot be read, guessed or changed by id", async () => {
   const mine = await apiAs(OWNER)
   const theirs = await apiAs(OTHER_OWNER)
   const bids = (await (await mine.get("/bids", { params: { limit: 100 } })).json()).bids as { id: string; solicitation_number: string }[]
@@ -87,6 +87,8 @@ test("a business's session opens nothing in the platform area, and platform staf
   expect([401, 403]).toContain((await mine.get("http://127.0.0.1:8765/api/platform/metering?start=2026-01-01&end=2026-02-01")).status())
   const staff = await request.post("http://127.0.0.1:8765/api/platform/auth/login", { data: { email: "staff@example.test", password: "dev-only-password-not-a-secret-42" } })
   expect(staff.status()).toBe(200)
+  expect(Object.keys(await staff.json())).toEqual(["mfa"]) // the password gets staff a challenge, never a session
+  expect(staff.headers()["set-cookie"]).toBeUndefined()
   const asBusiness = await request.post("http://127.0.0.1:8765/api/auth/login", { data: { email: "staff@example.test", password: "dev-only-password-not-a-secret-42", transport: "bearer" } })
   expect(asBusiness.status()).toBe(401) // a staff account is not a business user
 })
