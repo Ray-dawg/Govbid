@@ -3,4 +3,4 @@
 
 
 def test_trial_a_cross_tenant_leak_is_detected():
-    assert False, "trial: pretend business B could read business A's data"
+    raise AssertionError("trial: pretend business B could read business A's data")
