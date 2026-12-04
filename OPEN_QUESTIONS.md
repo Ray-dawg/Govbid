@@ -10,7 +10,7 @@ within a phase.
 > **[TENANT]** (each business decides; it is a tenant setting or tenant-owned data with the conservative default
 > shown) or **[OBSOLETE]** (answered or no longer applies; kept for the record). Items 1-94 were classified in this
 > phase and 95-108 were added by it: **77 PLATFORM, 22 TENANT, 9 OBSOLETE** (108 in
-> all). **Phase 10 decided 95, 97, 98, 102, 106 and 108 (the owner's answers are written into them) and added 109-116, all PLATFORM** (so 116 in all: 85 PLATFORM, 22 TENANT, 9 OBSOLETE). Where a TENANT item says a setting is "not built", the default shown is what happens today.
+> all). **Phase 10 decided 95, 97, 98, 102, 106 and 108 (the owner's answers are written into them) and added 109-116, all PLATFORM** (116 in all: 85 PLATFORM, 22 TENANT, 9 OBSOLETE). **Phase 11 built the second factor (107, 117) and added 117-120, all PLATFORM** (so 120 in all: 89 PLATFORM, 22 TENANT, 9 OBSOLETE). Where a TENANT item says a setting is "not built", the default shown is what happens today.
 > The checklists that replace `DEFERRED_TO_DEPLOYMENT.md` are `PLATFORM_OPERATOR_CHECKLIST.md` and
 > `TENANT_ONBOARDING_CHECKLIST.md`.
 
@@ -923,9 +923,10 @@ businesses, so the owner decides once. Each was checked against the code when it
      business revokes the grants it gave. A single staff member is enough on the platform's side; there is no
      second approver. *Owner:* decide whether a second staff approval is required.
 
-107. **[PLATFORM] No forced password change.** The platform admin or a business owner sets a new user's
-     password, and nothing makes the user change it at first login. Strength is checked when it is set.
-     *Owner:* decide whether to force a change and whether to add multi-factor sign-in before launch.
+107. **[PLATFORM] A second factor is required of the people who can do the most (built in Phase 11); a forced
+     first-login password change is not.** See 117 for how the second factor works and what it does not cover. The
+     platform admin or a business owner still sets a new user's password and nothing makes the user change it at
+     first login. Strength is checked when it is set. *Owner:* decide whether to force a change at first sign-in.
 
 108. **[PLATFORM] Who may do what.** **DECIDED and built (Phase 10): the final send gate needs the owner, or a
      person the owner gave the release permission to by name.** Owner: everything, including users, settings,
@@ -974,7 +975,7 @@ Every item is **PLATFORM**. Each was checked against the code when it was writte
      section's `updated_at` with the run's start on the application's clock, so a database on another host with a
      clock seconds away could allow or refuse wrongly at the edges; keep the hosts' clocks in step). *Not covered:*
      two runs of the SAME agent overwriting each other (the job queue allows one active job per bid, so they do not
-     run at once).
+     run at once). *Phase 11 wrote this up in plain language: see 120.*
 
 112. **[PLATFORM] Backups outlive deletion.** Deleting a business removes it from the live database and the live
      store. A backup taken before that still contains it until the backup is rotated out. *Owner and lawyer:* make
@@ -1007,6 +1008,60 @@ Every item is **PLATFORM**. Each was checked against the code when it was writte
      its secrets and requiring a reviewer for production are settings in GitHub that no file can make. The
      Railway service names (`govbid-api`, `govbid-api-staging`) are assumed. CI has never run (nothing has been
      pushed), and the Docker images have never been built here (no Docker daemon).
+
+117. **[PLATFORM] Second factor (TOTP) with recovery codes, required of every platform staff member, every business
+     owner and everyone who holds the release permission.** Built in Phase 11 (`govbid/auth/totp.py`, `mfa.py`,
+     migration 021). *How it works:* the password alone never makes a session for such a person; it makes a sealed
+     five-minute challenge, and the session exists only after a code from an authenticator app (or a recovery code)
+     is shown. A person who must have one and has none sets one up first (a setup key, then a code, then ten
+     recovery codes shown once). A code works once (the step is recorded atomically), is accepted one step either
+     side of the server's clock, and a wrong one counts toward the same lock-out as a wrong password. The secret is
+     sealed with `CREDENTIAL_ENCRYPTION_KEY` together with whose it is (a sealed secret copied into another person's
+     row is refused); recovery codes are stored only as salted hashes. *Who must:* computed from who the person is,
+     not stored, and checked on **every request**, so a person who is made an owner or given the release permission
+     while signed in loses that session at their next request and must set one up to get back in. *Losing it:* three
+     ways back and none is "support": a recovery code; another owner of the same business resets it (audited, the
+     person is signed out everywhere); the operator at the deployment's command line
+     (`python -m govbid.auth reset-mfa`, which needs the service's own credentials, a name, a reason and how the
+     identity was confirmed, and is written to both audit trails). **A support grant is read-only, is consulted by
+     none of them, and could perform none of them; platform staff cannot reset a business user's factor or one
+     another's** (a test tries every route staff have, with a live grant). A restore from backup does not bring any
+     factor or recovery code back (a code spent since the backup would be good again): everyone sets up a fresh one.
+     `MFA_ALLOW_UNENROLLED` (development and tests only, refused in production) waives the requirement for someone who
+     has not set one up; someone who has is always asked. *Known limits:* the first setup is protected only by the
+     password (nothing earlier exists to ask for); there is no QR code (the key is shown to type, or a link for a
+     phone); no SMS and no passkeys; a viewer cannot set one up (a viewer can change nothing); a person alone as
+     their business's only owner who loses the phone AND the codes needs the operator; there is no waiting period or
+     notice to the business before an owner's reset. *Owner:* decide whether to (a) require it of every approver, (b)
+     add passkeys, (c) require a second operator, or a delay and an email to the business, for the operator's reset.
+
+118. **[PLATFORM] The images are built from unpinned dependencies.** `requirements.txt` lists minimum versions only,
+     so each build installs whatever is newest (the first image built here picked up FastAPI 0.165, openai 3 and
+     anthropic 2, newer than the development environment's). CI and the image therefore agree with each other, but a
+     build tomorrow can differ from the one tested today, and a new release of a library can break a deploy that
+     passed. *Fix when you decide:* a lock file (`pip-compile --generate-hashes`) used by CI and the Dockerfile, and a
+     scheduled job that proposes upgrades. Not done: it changes how every dependency is updated.
+
+119. **[PLATFORM] What the deploy workflow does not do, and what its target needs.** Reviewed in Phase 11 against the
+     built images (the list the owner must act on is in `PRODUCTION_READINESS.md`, Part 3.2). In short: it migrates and
+     deploys **only the API** (`govbid-api`), not the web app or the worker, builds from source on the host rather
+     than shipping the image CI tested, and assumes Railway's behaviour for ports, volumes and health checks, which
+     has not been run here. The API and the worker keep documents on a local disk that both must see, which one
+     Railway volume cannot give two services: run the worker inside the API (`WORKER_ENABLED=true`, the supported
+     single-process form) or move documents to object storage (not built).
+
+120. **[PLATFORM] Q111 in plain language.** *The defect:* when a drafting run saves a section it refuses if somebody else
+     changed that section after the run began, except that it deliberately ignores changes made by the *same* agent.
+     So if two runs of the same writing agent ever work on one bid at once, the second to finish silently replaces
+     the first's text. *What could go wrong:* a machine draft replaces an earlier machine draft the second never saw;
+     nothing a person wrote is lost (a person's edit is always refused against), and nothing approved changes without
+     being asked about again (an approval is bound to the exact version). The only time two such runs can overlap is
+     when a worker is slow enough to lose its lease and another picks the job up while the first is still going; the
+     check also reads the application's clock against the database's, so a server whose clock is seconds off can
+     refuse or allow wrongly at the edges. *What fixing it takes:* have each run remember the version of every section
+     it read, and save only if the version is unchanged (the same compare-and-set a person's save already uses): a
+     few hours to a day, changes the read and save tools, adds tests with two simultaneous runs, and removes the clock
+     dependency. The cost of not fixing it is low; the cost of fixing it is a change to how every drafting run saves.
 
 ## Environment notes (not decisions)
 

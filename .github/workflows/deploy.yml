@@ -31,6 +31,10 @@ jobs:
   deploy:
     name: Deploy to ${{ inputs.environment || 'staging' }}
     needs: ci
+    # "Run workflow" lets whoever presses it pick any branch. Production is only ever what is on main: a branch that has
+    # not been merged is never deployed there, whatever environment settings GitHub has (set those too: see the
+    # operator checklist, "deployment branches").
+    if: ${{ (inputs.environment || 'staging') != 'production' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'staging' }}
     concurrency:

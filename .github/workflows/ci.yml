@@ -186,11 +186,53 @@ jobs:
           docker inspect --format '{{json .Config.Healthcheck}}' govbid-api:ci | grep -q Test
       - name: Build the web image
         run: docker build -t govbid-web:ci frontend
+      # What the tests cannot see: the image has everything the service imports (it once did not: `httpx`).
+      - name: The image's own libraries are enough to load the application
+        run: docker run --rm --entrypoint python govbid-api:ci -c "import govbid.main"
+
+  # The whole service from its two images (database, migrations, the application's own login, API, worker, web),
+  # signed in to and attacked through a real browser. This is what a deployment is: if it passes, the images work.
+  images-e2e:
+    name: Browser end-to-end on the Docker images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      # Builds both images, starts the stack (production settings: no waivers), seeds the same people the browser
+      # suite uses, runs every spec, and removes everything.
+      - name: Run the browser suite against the images
+        run: python scripts/e2e_images.py
+
+      - name: Keep the traces of a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-e2e-traces
+          path: frontend/test-results
+          retention-days: 7
 
   gate:
     name: CI gate
     if: always()
-    needs: [backend, tenant-isolation, frontend, e2e, docker]
+    needs: [backend, tenant-isolation, frontend, e2e, docker, images-e2e]
     runs-on: ubuntu-latest
     steps:
       # The single check to require before merging: it fails unless EVERY job above succeeded (a skipped or
