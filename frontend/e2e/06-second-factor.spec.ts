@@ -41,11 +41,13 @@ test("an owner with no second factor is made to set one up before they are in, a
 
   // signing in again: the password is not enough, and a code works once
   await page.getByRole("button", { name: "Sign out" }).click()
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible() // signed out for real before going on (a navigation would cancel the request)
   await signIn(page, FRESH_OWNER)
   const code = await freshCode(FRESH_OWNER, secret)
   await secondStep(page, FRESH_OWNER, code)
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible()
   await page.getByRole("button", { name: "Sign out" }).click()
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible() // signed out for real before going on (a navigation would cancel the request)
   await signIn(page, FRESH_OWNER)
   await secondStep(page, FRESH_OWNER, code) // the very same code, again
   await expect(problem(page)).toContainText("That code did not work")
@@ -82,6 +84,7 @@ test("a recovery code gets someone in once, and says how many are left", async (
   await expect(page.getByText("Recovery codes left")).toBeVisible()
   await expect(page.locator("dd", { hasText: /^9$/ })).toBeVisible()
   await page.getByRole("button", { name: "Sign out" }).click()
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible() // signed out for real before going on
   // the same code, again, is worth nothing
   await signIn(page, RECOVERY_OWNER)
   await secondStep(page, RECOVERY_OWNER, codes[0])

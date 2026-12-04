@@ -27,7 +27,120 @@ verified in this environment.
 | 8 | Deadlines, notifications, tracking (W18) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-8-tracking` |
 | 9 | Frontend (W19) | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9-frontend` |
 | 9M | Multi-tenancy | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-9m-multitenancy` |
-| 10 | Hardening, CI/CD, docs (W20, W21, W24, W26), plus the 9M follow-ups | **Complete on its branch; not merged (nothing is pushed or merged to main)** | `phase-10-hardening` |
+| 10 | Hardening, CI/CD, docs (W20, W21, W24, W26), plus the 9M follow-ups | **Complete on its branch; not merged** | `phase-10-hardening` |
+| 11 | Shakedown: the images, CI on GitHub, the deploy review, a second factor | **Complete; pushed to GitHub; CI results below; not merged** | `phase-11-shakedown` |
+
+## Phase 11: Shakedown
+
+Branch `phase-11-shakedown` (on top of `phase-10-hardening`), **pushed to GitHub** as asked; nothing merged to `main`.
+Scope: close the items listed as never run (the Docker images, CI on GitHub, the deploy workflow), add a second sign-in
+factor, summarise Q111. No real send, no production credential, no remote database, nothing deployed. The only changes to the
+GitHub repository were the branch pushed and a throwaway trial (below) that was fully removed; `main` was not touched.
+
+### 1. The browser-suite test for a cross-tenant attempt
+
+`frontend/e2e/03-cross-tenant.spec.ts` has four. The one that attacks by id is **"another business's bid, approval and
+documents cannot be read, guessed or changed by id"**: signed in as business B it tries nine reads and changes against A's real
+bid and pending final-send approval (read, sections, price, package, documents, write a section, approve, reject, switch on
+autodrive), requires each to be refused, requires A's bid and approval to be unchanged, and requires a foreign id to look exactly
+like a made-up one. The others: pages show only their own business's bids; an address edited to another's bid shows nothing; a
+business session opens nothing on the platform side. **Correction made:** its title said "files", but it never attacked a file
+download route (`/documents/{id}/download`, `/bids/{id}/package/files/{name}`); those are attacked in
+`test_tenancy_files.py` (real database, two businesses, path-traversal attempts), not in the browser. The title now says
+"documents". **[V]**
+
+### 2. The Docker images, run for real
+
+| Result | Evidence |
+|---|---|
+| Both images build first time. API uid 10001, worker the same image, web uid 1000, each with a health check | `docker build`, `docker image inspect`, `docker exec ... id` **[V]** |
+| The stack from the images (database, migrations, the application's own login, API, worker, web; production settings, no waivers; dry-run on, budgets 0) passes **all the browser specs** | `scripts/e2e_images.py` locally; CI job *Browser end-to-end on the Docker images* **[V]** |
+| Migrations 000-021 apply on a real `pgvector/pgvector:pg16` as the table owner | the compose run **[V]** |
+| Database stopped under the running stack: API container unhealthy at ~90 s, worker at ~160 s, web stays healthy by design; all healthy again ~20 s after the database returned | timed drill **[V]** |
+
+What running them found (the tests could not have): **(1)** the API image could not start, `httpx` and `cryptography` were
+imported by the service but not in `requirements.txt` (now a test: `test_requirements.py`; CI loads the image's application);
+**(2)** a worker started from the API image inherits a health check for a port it does not serve, and a worker that lost its
+database looked healthy: it now leaves a heartbeat and has `--health`; **(3)** with the database stopped `/api/health` hung
+instead of answering 503: bounded to 3 s; **(4)** the existing `docker-compose.yml` had never been run and could not work (its API
+connected as the table owner): rewritten; **(5)** the web server forwards a client's `X-Forwarded-For` untouched, so one
+"trusted hop" let a client choose its own rate-limit address: the compose stack uses 0 and the checklist now says what the
+setting counts (my earlier note, "2", was wrong); **(6)** the containers' clock runs 2.7 s behind the host's, which broke my test
+helper's use of the next code step (it now uses only the current one) and is a fair picture of real phones and servers.
+Unpinned dependencies mean the image picked up much newer libraries than development had (Q118).
+
+### 3. CI on GitHub
+
+The branch was pushed and **CI ran on GitHub** (Ubuntu runners, Python 3.12, a `pgvector/pgvector:pg16` service, Node 22).
+Its first run **failed**, which is the pipeline doing its job, and each failure was a real thing to fix:
+
+| Run | What happened |
+|---|---|
+| 1 (`9d6fd4e`) | Backend failed at `ruff format --check` (two files I had edited after my last local format); **CI gate went red**, with *Docker images build* skipped because it needs the backend. Cross-tenant isolation, both browser suites and the frontend passed |
+| 2 (`8fbf2f4`) | Backend: **1536 passed, 4 failed**: the OCR tests drew their scanned pages with `arial.ttf`, a Windows font. A test assumption, not a product defect: fixed with a fallback to a font Pillow ships |
+| 3 (`bac0b2d`) | **Everything green:** backend **1540 passed** (6.5 min on Linux), **Cross-tenant isolation 288 passed**, frontend 238 tests, **browser suite 26 passed on the embedded stack and 26 passed on the Docker images**, *Docker images build* (non-root, health check, the image loads the application), and **CI gate** |
+
+**The cross-tenant suite runs in CI, and a failure in it blocks a merge: shown, not assumed.** `main` has **no branch
+protection and no rulesets today** (checked), so right now nothing on GitHub stops a merge there. To prove the mechanism without
+touching `main`, a throwaway trial: a stand-in base branch protected the way `main` should be (requires **CI gate**), and a pull
+request into it carrying one deliberately failing test named like a cross-tenant test. Result: *Cross-tenant isolation* failed,
+*CI gate* failed, GitHub reported the PR `BLOCKED`, and `gh pr merge` answered "**the base branch policy prohibits the merge**".
+(The first attempt failed at lint instead, since ruff rejects `assert False`: the trial test was made lint-clean so it failed in
+the right job.) The trial PR, its protection and both branches were then deleted. **Putting the same rule on `main` is your
+decision and a setting only an administrator can make; the command is in `PRODUCTION_READINESS.md`, "Deploying".** **[V]**
+
+### 4. The deploy workflow: reviewed, not run
+
+The exact list of what the owner must configure is in `PRODUCTION_READINESS.md`, Part 3 ("Deploying: what the owner must
+configure"). The headline: it deploys **only the API** (not the web app, not the worker), builds from source on the host rather
+than shipping the tested image, and assumes Railway for ports, volumes and health checks (none of which could be tried here); the
+API and the worker need one document disk that two Railway services cannot share. One change made: production now deploys only
+from `main`, whichever branch the button is pressed on (tested). **[R]** for the review, **[V]** for the guard.
+
+### 5. A second factor (TOTP) with recovery codes
+
+Required of every platform staff member, every business owner and everyone with the release permission. A password never makes
+a session for them: it makes a sealed five-minute challenge, and the session exists only after a code. A code works once (two
+requests at once, one wins); wrong codes lock like wrong passwords, on the signed-in routes too (the review that found that
+also found that replacing the authenticator needed no fresh code: fixed, both); the requirement is checked on **every request**,
+so naming someone a releaser ends their old session at once (a browser spec does exactly that story); the secret is sealed to
+its owner, recovery codes are salted hashes; a restore brings no factor back.
+**Losing a factor is not recoverable by a support grant:** the ways back are a recovery code, another owner of the same
+business, or the operator at the command line (`python -m govbid.auth reset-mfa`, a name, a reason, how identity was confirmed,
+both audit trails); no staff route touches a factor; a test gives staff a live grant and tries every route they have.
+Evidence: `test_totp.py` (RFC 6238/4226 vectors), `test_mfa.py` (36 tests; three protections broken one at a time, the tests
+failed each time), `test_backup_restore.py`, `frontend/tests/second-factor.test.tsx`, `frontend/e2e/06-second-factor.spec.ts`
+(forced setup, single use, lock-out, recovery code, owner reset, staff, support grant). **[V]** Not verified: a real phone app.
+
+### 6. Q111 in plain language
+
+Written in `OPEN_QUESTIONS.md` 120 and `PRODUCTION_READINESS.md` Part 2: the same-agent exception lets one run of the writer
+overwrite another's draft; no person's edit is lost and nothing approved changes silently; fixing it is a compare-and-set on the
+version each run read, a few hours to a day. **[R]**
+
+### Exit evidence
+
+| Check | Result |
+|---|---|
+| Backend, whole suite, real PostgreSQL, Windows, Python 3.11, one uninterrupted run on a clean tree | **1540 passed in 1984 s, exit 0** (1447 at the end of Phase 10, plus 93) |
+| The same on GitHub (Ubuntu, Python 3.12, `pgvector` service) | **1540 passed in 6.5 min**; *Cross-tenant isolation* **288 passed** |
+| `ruff check .` and `ruff format --check .` | clean |
+| Frontend typecheck, lint, unit tests, production build | exit 0; **0 errors, 31 warnings (unchanged)**; **238 passed** (212 at the end of Phase 10); build exit 0 |
+| Browser suite on the embedded stack (real Chromium) | **26 passed** (18 at the end of Phase 10), locally and on GitHub |
+| Browser suite **against the Docker images** | **26 passed**, locally (with the containers' clock 2.7 s behind) and on GitHub |
+| CI on GitHub, the final run (`bac0b2d`) | all seven jobs green including **CI gate**; runs 1 and 2 failed for real reasons (above) |
+
+Three browser-spec races found by running against slower stacks and fixed (all in the specs, none in the product): an
+ambiguous "Email" locator, navigating before a sign-out had finished, and using a time step the server's clock may not have
+reached. The second-factor code could be wrong by the clock of a phone half a minute off the server; nothing else depends on it.
+
+### What was not verified
+
+The deploy workflow and everything on its host (Railway); a real authenticator app; migration 019 on populated data; a real
+model, mailbox and WhatsApp; multi-process behaviour; screen readers and browsers other than Chromium. `main` has no branch
+protection (see CI above).
+
+---
 
 ## Phase 10: Hardening, delivery, operations
 

@@ -129,7 +129,23 @@ and `TENANT_ONBOARDING_CHECKLIST.md`.
 
 ### CI on GitHub (Phase 11)
 
-CI_PLACEHOLDER
+The branch was pushed and **CI ran on GitHub** (Ubuntu runners, Python 3.12, a `pgvector/pgvector:pg16` service, Node 22).
+Its first run **failed**, which is the pipeline doing its job, and each failure was a real thing to fix:
+
+| Run | What happened |
+|---|---|
+| 1 (`9d6fd4e`) | Backend failed at `ruff format --check` (two files I had edited after my last local format); **CI gate went red**, with *Docker images build* skipped because it needs the backend. Cross-tenant isolation, both browser suites and the frontend passed |
+| 2 (`8fbf2f4`) | Backend: **1536 passed, 4 failed**: the OCR tests drew their scanned pages with `arial.ttf`, a Windows font. A test assumption, not a product defect: fixed with a fallback to a font Pillow ships |
+| 3 (`bac0b2d`) | **Everything green:** backend **1540 passed** (6.5 min on Linux), **Cross-tenant isolation 288 passed**, frontend 238 tests, **browser suite 26 passed on the embedded stack and 26 passed on the Docker images**, *Docker images build* (non-root, health check, the image loads the application), and **CI gate** |
+
+**The cross-tenant suite runs in CI, and a failure in it blocks a merge: shown, not assumed.** `main` has **no branch
+protection and no rulesets today** (checked), so right now nothing on GitHub stops a merge there. To prove the mechanism without
+touching `main`, a throwaway trial: a stand-in base branch protected the way `main` should be (requires **CI gate**), and a pull
+request into it carrying one deliberately failing test named like a cross-tenant test. Result: *Cross-tenant isolation* failed,
+*CI gate* failed, GitHub reported the PR `BLOCKED`, and `gh pr merge` answered "**the base branch policy prohibits the merge**".
+(The first attempt failed at lint instead, since ruff rejects `assert False`: the trial test was made lint-clean so it failed in
+the right job.) The trial PR, its protection and both branches were then deleted. **Putting the same rule on `main` is your
+decision and a setting only an administrator can make; the command is in `PRODUCTION_READINESS.md`, "Deploying".** **[V]**
 
 ### Deploying: what the owner must configure for `deploy.yml` to work
 
